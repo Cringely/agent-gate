@@ -50,6 +50,15 @@ describe("parseConfig", () => {
     expect(() => parse(change)).toThrow("config-invalid");
   });
 
+  // ssh reads "%d" as the home folder and "${HOME}" as a variable, and a shell reads the way to the worker.
+  test("a path that ssh or a shell would change refuses", () => {
+    const places: ((c: any, path: string) => void)[] = [(c, p) => { c.ssh.program = p; }, (c, p) => { c.ssh.keyFile = p; }, (c, p) => { c.ssh.knownHostsFile = p; }, (c, p) => { c.paths.stateDir = p; }];
+    for (const put of places) {
+      for (const name of ['a"b', "%d", "${HOME}", "$(id)", "`id`"]) expect(() => parse((c) => put(c, join(ROOT, name)))).toThrow("config-invalid");
+      expect(() => parse((c) => put(c, join(ROOT, "a b")))).not.toThrow();
+    }
+  });
+
   // checkSeconds and the lease are far enough apart here that only the limit under test can refuse.
   test.each([["leaseMinutes", 27, 1440], ["maxInFlight", 1, 16], ["maxFailures", 1, 100], ["maxFailedRuns", 1, 10], ["checkSeconds", 60, 7200]] as const)(
     "%s holds whole numbers from %i to %i", (name, min, max) => {

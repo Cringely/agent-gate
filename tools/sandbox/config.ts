@@ -36,8 +36,10 @@ const text = (accepts: (value: string) => boolean = () => true): Check<string> =
 const matching = (pattern: RegExp) => text((value) => pattern.test(value));
 const list = <T>(check: Check<T>): Check<T[]> => (value) => (Array.isArray(value) && value.length > 0 ? value.map(check) : no());
 
-// Three of these go into an ssh config between quotes, so no path may hold one.
 const path = text((value) => isAbsolute(value) && !value.includes('"'));
+// These go between quotes into the ssh config that remote.ts writes. ssh replaces % and ${...} in them, and on Linux it
+// hands the program and the state folder to a shell, which replaces $ and ` too.
+const sshPath = text((value) => isAbsolute(value) && !/["%$`]/.test(value));
 // A name or an address. It may not begin with a hyphen, which ssh would read as an option.
 const host = matching(/^[A-Za-z0-9][A-Za-z0-9.:-]*$/);
 // Only https, a host and a port. The Proxmox token is sent there, and a login part would hide the real host.
@@ -57,7 +59,7 @@ const parseShape = object({
     caFile: path,
     secretCommand: list(text()),
   }),
-  ssh: object({ program: path, gateway: host, worker: host, keyFile: path, knownHostsFile: path }),
+  ssh: object({ program: sshPath, gateway: host, worker: host, keyFile: sshPath, knownHostsFile: sshPath }),
   probe: object({ host, port: whole(1, 65_535) }),
   // The first four are the lease, and broker/lease.ts holds the same limits for them.
   limits: object({
@@ -68,7 +70,7 @@ const parseShape = object({
     maxFailedRuns: whole(1, 10),
     checkSeconds: whole(60, 7200),
   }),
-  paths: object({ stateDir: path, publishHome: path }),
+  paths: object({ stateDir: sshPath, publishHome: path }),
 });
 export type SandboxConfig = ReturnType<typeof parseShape>;
 
