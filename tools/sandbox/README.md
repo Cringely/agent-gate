@@ -16,6 +16,7 @@ What is here now:
 - `states.ts`, `store.ts`, `verdict.ts` and `line.ts` hold what the runner decides, remembers and prints. See "The runner's store".
 - `proxmox.ts` rolls the worker's machine back, starts it and stops it. See "The Proxmox client".
 - `remote.ts` sends the gateway and the worker their commands over SSH. See "SSH to the machines".
+- `checks.ts` runs the git hooks and a few checks of its own on a change before it is pushed. See "Checks before the push".
 - `codes.ts`, `errors.ts` and `json.ts` are shared by the later parts.
 - `fakes.ts` holds local stand-ins for outside services, for tests.
 
@@ -90,6 +91,16 @@ The git identity, the pinned clone, the term list, the diff limit, the required 
 - The file in `knownHostsFile` has to list the two machines as `sandbox-gateway` and `sandbox-worker`, not by address. A machine with another key or none there is refused.
 - `ssh.worker` has to be the worker's address as the gateway's setup got it, because the gateway forwards to that one only.
 - `gateway-down` and `worker-down` say which machine gave no usable answer, and the log gets no word of what it said. To see more, run `<ssh program> -F <stateDir>/ssh_config sandbox-gateway status` by hand. The way to the worker leads through the gateway, so with the gateway down the worker is down too.
+
+## Checks before the push
+
+`checks.ts` makes the commit from the gate's tree and holds it against the `pre-commit`, `commit-msg` and `pre-push` hooks of the operator's clone of agent-harness-core. Nothing calls it yet, and it has run only on made-up repositories.
+
+- Each run first plants a token, a name, a term and a session line in a throwaway repository. A hook that lets one through gives `canary-missed`, and so does one that refuses for another reason.
+- The operator's identity file has to list at least one name, and the term list at least one term that holds none of the names. Otherwise no check can be proved, and nothing is published.
+- `vale` may not lie in the same folder as git or the shell, because `pre-commit` would then start it on the worker's text. That gives `check-setup`.
+- A name in the body is not looked for here. The publish tool does that before it opens the pull request.
+- `fixtures/hooks/` holds copies of the hooks for the tests. When a hook's wording changes, the words in `checks.ts` that tell the refusals apart have to follow, or every run ends with `canary-missed`.
 
 ## The host scripts
 

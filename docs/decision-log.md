@@ -115,3 +115,14 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: the text of `why` in a task may not hold a closing keyword either, because it goes into the pull request's body. Only `closes` names issues.
 - Rejected: leaving `publish` as a known command that answers `not-collected`, because that reads as if a repeat could help.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: what counts as a proof that a hook works (agent-harness-core #236)
+
+- Choice: a planted fault counts as caught only when the hook names the right kind of hit, not on exit code 1 alone.
+- Why: `pre-commit` also ends with 1 when its library is missing or it cannot read a file. Such a hook would look proved and has searched nothing.
+- Choice: the planted term is the first one that holds none of the listed names. `pre-commit` looks for names first, so a term with a name in it would never reach the search for terms.
+- Choice: `commit-msg` gets the title twice, the second time without leading `#` signs and spaces. The hook skips such lines, and a commit made with `git commit-tree` keeps them.
+- Choice: a hook that ends in an unknown way gives `check-setup`, which can be repeated. The one exception is `pre-commit` with exit code 1 and no known words, which gives `secret`.
+- Accepted: a change to the hooks' wording stops every publish until `checks.ts` follows.
+- Rejected: folders of links that leave `vale` out, because on Windows links need a right the runner may not have. A machine with `vale` beside git is refused instead.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.

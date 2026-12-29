@@ -1,0 +1,178 @@
+// The checks a change passes before it is pushed. The git hooks of the operator's own clone do most of it. A fresh clone
+// has none of them, and each one passes in silence when something it needs is missing. So a hook's word counts only
+// after it has caught a planted fault in the same run, with the same environment.
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import type { Code } from "./codes";
+import type { Borrowed } from "./config";
+import { SandboxRefusal } from "./errors";
+import { stripHidden } from "./gate/gate";
+import { childEnv, containsTerm, loadTerms } from "./guard";
+import { isRecord } from "./json";
+import { runBounded } from "./proc";
+
+// base is the default branch commit the gate judged the change against, and paths is the gate's whole list. parent is
+// the commit the new one stands on. In a later round that is the pull request's head.
+export interface CheckInput { hooks: string; gitDir: string; tree: string; base: string; parent: string; paths: string[]; branch: string; title: string; body: string; owner: Borrowed["owner"]; termsFile: string; identityHome: string }
+
+const GIT_LIMIT_MS = 60_000, HOOK_LIMIT_MS = 600_000, MAX_OUTPUT = 1_048_576;
+const TERMS_KEY = "harness.personalTermsFile";
+const bytes = (text: string) => new TextEncoder().encode(text);
+
+// The words each hook prints with a refusal, from core/claude/hooks in agent-harness-core at
+// bb50244ced89f4c20fc330210d4b18eb76c03171.
+const WORDS: readonly [string, Code][] = [
+  ["carries an identifying string", "identity"],
+  ["carries a term from the personal-terms list", "term"],
+  ["carries a provider-shaped token or a private key", "secret"],
+  ["commit-msg: refused.", "attribution"],
+];
+type Said = Code | "unexplained";   // "ok", the class of the hit, or a refusal without any of these words
+
+// The patterns of pre-commit there, lines 305 to 309. The one token that hook allows, an example key from AWS's
+// documentation, is refused here.
+const TOKEN_RE = new RegExp([
+  /gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,}|(AKIA|ASIA)[0-9A-Z]{16}/,
+  /xox[baprs]-[A-Za-z0-9-]{10,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}/,
+  /AIza[0-9A-Za-z_-]{35}|(sk|rk)_live_[0-9A-Za-z]{24,}|npm_[A-Za-z0-9]{36}|ops_eyJ[A-Za-z0-9+\/=_-]{20,}/,
+  /-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY( BLOCK)?-----\r?$/,
+  /-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY( BLOCK)?-----\\n[A-Za-z0-9+\/=]{20,}/,
+].map((part) => part.source).join("|"), "m");
+export const holdsToken = (text: string): boolean => TOKEN_RE.test(stripHidden(text));
+
+// The same pattern as in runner.ts, which checks a task with it.
+const CLOSING_KEYWORD_RE =
+  /(close[sd]?|fix(e[sd])?|resolve[sd]?)[ \t]*:?[ \t]*(?:(?:[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)?#|https?:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/(?:issues|pull)\/)[0-9]+/i;
+
+const setup = () => new SandboxRefusal("check-setup");
+
+// The names the hooks look for. A file that names nobody is refused, although the hooks take one with only an email.
+function listedNames(home: string): string[] {
+  try {
+    const file: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(join(home, ".claude-account-identity.json"))));
+    if (isRecord(file) && Array.isArray(file.names)) {
+      const names = file.names.filter((name): name is string => typeof name === "string" && name.trim() !== "");
+      if (names.length > 0) return names;
+    }
+  } catch {}
+  throw setup();
+}
+
+// The shell, and the folders a hook finds git and its tools in. Nothing else of this process's PATH gets there, because
+// pre-commit opens changed markdown with Vale when it finds it. On Windows both come with git, and test/posix-sh.ts
+// finds that shell the same way.
+function hookTools(): { git: string; sh: string; path: string } {
+  const which = (name: string) => Bun.which(name, { PATH: process.env.PATH ?? "" });
+  const git = which("git");
+  if (git === null) throw setup();
+  let sh = which("sh"), folders = [dirname(git), "/usr/bin", "/bin"];
+  if (process.platform === "win32") {
+    const core = Bun.spawnSync([git, "--exec-path"], { env: childEnv(process.env), stdout: "pipe", stderr: "ignore" }).stdout.toString().trim();
+    const root = core.replace(/[\\/](?:mingw\d*|usr|clang\d*)[\\/]libexec[\\/]git-core[\\/]?$/i, "");
+    sh = join(root, "usr", "bin", "sh.exe");
+    folders = [dirname(sh), join(core, "..", "..", "bin")];
+  }
+  if (sh === null || !existsSync(sh)) throw setup();
+  // A folder that holds both cannot be left out.
+  if (folders.some((folder) => existsSync(join(folder, "vale")) || existsSync(join(folder, "vale.exe")))) throw setup();
+  return { git, sh, path: folders.join(process.platform === "win32" ? ";" : ":") };
+}
+
+export async function runChecks(i: CheckInput): Promise<{ commit: string }> {
+  const names = listedNames(i.identityHome), list = loadTerms(i.termsFile);
+  if (!list.ok) throw setup();
+  const terms = list.terms, tools = hookTools();
+  const dir = mkdtempSync(join(tmpdir(), "sandbox-checks-"));
+
+  const envFor = (gitDir: string, index: string) => childEnv(process.env, {
+    PATH: tools.path, HOME: i.identityHome, USERPROFILE: i.identityHome,
+    // The hooks look for these two as well. Left empty, a hook asks the machine itself.
+    USERNAME: process.env.USERNAME ?? "", COMPUTERNAME: process.env.COMPUTERNAME ?? "",
+    // As Git for Windows starts a hook.
+    LC_ALL: "C.UTF-8",
+    GIT_DIR: gitDir, GIT_INDEX_FILE: join(dir, index), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0",
+    GIT_AUTHOR_NAME: i.owner.gitName, GIT_AUTHOR_EMAIL: i.owner.gitEmail, GIT_COMMITTER_NAME: i.owner.gitName, GIT_COMMITTER_EMAIL: i.owner.gitEmail,
+  });
+  type Env = ReturnType<typeof envFor>;
+  async function git(env: Env, args: string[], stdin?: string): Promise<string> {
+    const end = await runBounded([tools.git, ...args], { cwd: dir, env, stdin: stdin === undefined ? undefined : bytes(stdin), timeoutMs: GIT_LIMIT_MS, maxBytes: MAX_OUTPUT });
+    if (end.failure !== null || end.code !== 0) throw setup();
+    return new TextDecoder().decode(end.stdout).replace(/\n$/, "");
+  }
+  async function hook(env: Env, name: string, args: string[] = [], stdin?: string): Promise<Said> {
+    const end = await runBounded([tools.sh, `${i.hooks.replaceAll("\\", "/")}/${name}`, ...args], { cwd: dir, env, stdin: stdin === undefined ? undefined : bytes(stdin), timeoutMs: HOOK_LIMIT_MS, maxBytes: MAX_OUTPUT });
+    if (end.failure !== null || (end.code !== 0 && end.code !== 1)) throw setup();
+    if (end.code === 0) return "ok";
+    const text = new TextDecoder().decode(end.stderr);
+    return WORDS.find(([words]) => text.includes(words))?.[1] ?? "unexplained";
+  }
+  // Without the key, the hooks skip the terms in silence.
+  async function setTerms(env: Env): Promise<void> {
+    await git(env, ["config", "--local", TERMS_KEY, i.termsFile]);
+    if ((await git(env, ["config", "--local", "--type=path", "--get", TERMS_KEY])) !== i.termsFile) throw setup();
+  }
+  // commit-msg skips lines that start with "#" or two spaces, and git keeps them here, so it reads the message again without.
+  async function commitMsg(env: Env, file: string, message: string): Promise<Said> {
+    writeFileSync(join(dir, file), `${message}\n${message.replace(/^[#\s]+/, "")}\n`);
+    return hook(env, "commit-msg", [join(dir, file).replaceAll("\\", "/")]);
+  }
+  const prePush = (env: Env, branch: string, commit: string, parent: string) =>
+    hook(env, "pre-push", ["origin", ""], `refs/heads/${branch} ${commit} refs/heads/${branch} ${parent}\n`);
+
+  async function canaries(): Promise<void> {
+    const repo = join(dir, "canary.git"), main = envFor(repo, "canary.index");
+    await git(main, ["init", "-q", "--bare", repo]);
+    await setTerms(main);
+    const empty = await git(main, ["hash-object", "-t", "tree", "-w", "--stdin"], "");
+    const base = await git(main, ["commit-tree", empty], "canary\n");
+    await git(main, ["update-ref", "--no-deref", "HEAD", base]);
+    const staged = async (index: string, text: string) => {
+      const env = envFor(repo, index), blob = await git(env, ["hash-object", "-w", "--stdin"], `x ${text} x\n`);
+      await git(env, ["update-index", "--add", "--cacheinfo", `100644,${blob},canary.txt`]);
+      return hook(env, "pre-commit");
+    };
+    // The hook looks for names first, so a term that holds one would prove nothing about the terms. With no other term
+    // there is nothing to plant, and that refuses.
+    const term = terms.find((t) => !names.some((name) => containsTerm(t, name)));
+    const planted: [Code, Promise<Said>][] = [
+      ["secret", staged("token.index", ["gh", "p_", "0aZ9".repeat(9)].join(""))],
+      ["identity", staged("name.index", names[0]!)],
+      ["term", term === undefined ? Promise.resolve<Said>("ok") : staged("term.index", term)],
+      ["attribution", commitMsg(main, "canary-message", `docs: canary\n\nClaude-Session: ${"0".repeat(8)}`)],
+      ["identity", git(main, ["commit-tree", "-p", base, empty], `canary ${names[0]}\n`).then((commit) => prePush(main, "canary", commit, base))],
+    ];
+    // All of them end before the folder is removed.
+    const caught = await Promise.allSettled(planted.map(([, said]) => said));
+    if (caught.some((end, n) => end.status === "rejected" || end.value !== planted[n]![0])) throw new SandboxRefusal("canary-missed");
+  }
+
+  try {
+    await canaries();
+
+    const env = envFor(i.gitDir, "index");
+    await setTerms(env);
+    await git(env, ["update-ref", "--no-deref", "HEAD", i.base]);
+    await git(env, ["read-tree", i.tree]);
+    const staged = (await git(env, ["diff", "--cached", "--name-only", "--no-renames", "-z"])).split("\0").filter((path) => path !== "");
+    if (staged.sort().join("\0") !== [...i.paths].sort().join("\0")) throw new SandboxRefusal("path-mismatch");
+
+    const refuse = (said: Said, unexplained: Code) => {
+      if (said !== "ok") throw new SandboxRefusal(said === "unexplained" ? unexplained : said);
+    };
+    refuse(await hook(env, "pre-commit"), "secret");
+    const commit = await git(env, ["commit-tree", "-p", i.parent, i.tree], `${i.title}\n`);
+    refuse(await commitMsg(env, "message", i.title), "attribution");
+    refuse(await prePush(env, i.branch, commit, i.parent), "check-setup");
+
+    // No hook sees the body, and the terms are looked for here without hidden characters in between.
+    for (const text of [i.title, i.body, i.branch]) {
+      if (terms.some((term) => containsTerm(text, term))) throw new SandboxRefusal("term");
+      if (holdsToken(text)) throw new SandboxRefusal("secret");
+    }
+    if (CLOSING_KEYWORD_RE.test(i.title)) throw new SandboxRefusal("closing-keyword");
+    return { commit };
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}
