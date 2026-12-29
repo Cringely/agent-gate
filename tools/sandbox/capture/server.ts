@@ -1,7 +1,7 @@
 // The capture server. It stands where the model provider would, writes down every request Claude Code sends and
 // answers from a script, so that a run reaches the tool calls whose requests need to be seen.
 //   bun capture/server.ts --out <dir> --port <n> --scenario <name>
-// Each request goes to <dir>/<n>.json, values included, so that folder never goes into a repository. SIGTERM
+// Each request goes to <dir>/<n>.json and its body as sent to <dir>/<n>.body, values included, so that folder never goes into a repository. SIGTERM
 // prints the shape of all of them, which holds names only. Nothing else is printed on stdout.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -97,6 +97,8 @@ const FIRST: Record<string, (tools: string[]) => Block | null> = {
   bash,
   subagent: (tools) => agentCall(tools, {}),
   "subagent-fable": (tools) => agentCall(tools, { model: "fable" }),
+  // What agent-harness-core's own hooks demand of an agent call. Without it they refuse, and no subagent runs.
+  "subagent-payload": (tools) => agentCall(tools, { model: "fable", isolation: "worktree", prompt: "BASE-SHA: 0000000\nSay done." }),
   websearch: () => use("WebSearch", { query: "x" }),
   "count-missing": bash,
 };
@@ -156,10 +158,12 @@ function serve(out: string, port: number, scenario: string): void {
     hostname: "127.0.0.1", port, idleTimeout: 0,
     fetch: async (req) => {
       const url = new URL(req.url);
-      const body = parsed(await req.text());
+      const text = await req.text();
+      const body = parsed(text);
       const recorded: Recorded = { method: req.method, path: url.pathname, query: url.search, headers: Object.fromEntries(req.headers), body };
       requests.push(recorded);
       writeFileSync(join(out, `${requests.length}.json`), JSON.stringify(recorded, null, 2));
+      writeFileSync(join(out, `${requests.length}.body`), text);
       return reply(recorded);
     },
   });

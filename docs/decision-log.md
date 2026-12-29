@@ -5,7 +5,7 @@ One entry per consequential choice, written when the choice is made. Entries nam
 ## 2026-12-29: CI starts with two checks (agent-harness-core #236)
 
 - Choice: `bun test` and the Gitleaks scan are the required checks, copied from agent-harness-core with the scan's test. CodeQL is required once it has code to scan.
-- Rejected: agent-harness-core's two Pester jobs, because there is no PowerShell here. A register of security controls now, because there is one control so far. The first sandbox pull request adds it.
+- Rejected: agent-harness-core's two Pester jobs, because there is no PowerShell here. A register of security controls now, because there is one control so far. The pull request that adds the broker brings it.
 - Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
 
 ## 2026-12-29: the sandbox code is owned from the change that makes it usable (agent-harness-core #236)

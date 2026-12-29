@@ -5,23 +5,31 @@
 # <out dir> must be new and stays root's own, because root writes into it. Only its requests folder belongs to the
 # capture user, who could otherwise swap a file there for a link and have root write through it.
 set -euo pipefail
-claude=$1 model=$2 out=$3 scenario=$4 var=$5 server= code=0
+claude=$1 model=$2 out=$3 scenario=$4 var=$5 home= work= code=0
 here=$(cd "$(dirname "$0")" && pwd)
 bun=/usr/local/bin/bun   # must be readable by the capture user
 id capture >/dev/null 2>&1 || useradd --create-home --shell /bin/bash capture
+mkdir "$out"; mkdir "$out/requests"
+stop() {
+  pkill -TERM -u capture -f capture/server.ts || true
+  ip netns del sbxcap 2>/dev/null || true
+  [ -z "$home" ] || rm -rf "$home"
+  [ -z "$work" ] || rm -rf "$work"
+}
+trap stop EXIT
 home=$(mktemp -d /tmp/capture-home.XXXXXX)
 work=$(mktemp -d /tmp/capture-work.XXXXXX)
 [ -z "${6:-}" ] || cp -a "$6/." "$home/"
 [ -z "${7:-}" ] || cp -a "$7/." "$work/"
-mkdir "$out" "$out/requests"; chown -R capture: "$home" "$work" "$out/requests"
+chown -R capture: "$home" "$work" "$out/requests"
 ip netns del sbxcap 2>/dev/null || true
-trap '[ -z "$server" ] || kill "$server" 2>/dev/null || true; ip netns del sbxcap; rm -rf "$home" "$work"' EXIT
 ip netns add sbxcap
 ip -n sbxcap link set lo up
 inside() { ip netns exec sbxcap runuser -u capture -- env -i HOME="$home" PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 "$@"; }
-inside "$bun" "$here/server.ts" --out "$out/requests" --port 8787 --scenario "$scenario" > "$out/shape.json" & server=$!
+inside "$bun" "$here/server.ts" --out "$out/requests" --port 8787 --scenario "$scenario" > "$out/shape.json" &
 sleep 1
-mapfile -t vars < <(grep -v '^ANTHROPIC_AUTH_TOKEN=' "$here/../image/claude.env")
+vars=$(grep -v '^ANTHROPIC_AUTH_TOKEN=' "$here/../image/claude.env")   # on its own, so that a failure stops the script
+mapfile -t vars <<< "$vars"
 mapfile -t args < "$here/../image/claude.args"
 cd "$work"
 echo 'Run the command the tool asks for, then say done.' |

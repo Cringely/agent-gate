@@ -26,3 +26,21 @@ test("a tool's own input is not read as request structure", () => {
   expect(Object.keys(shape.sources)).toEqual([]);
   expect(Object.keys(shape.blocks)).toEqual(["tool_use"]);
 });
+
+test("a name is found in every place a request can hold one", () => {
+  const cache_control = { type: "ephemeral" };
+  const shape = shapeOf([request({
+    model: "m", cache_control: { in_body: 1 }, output_config: { effort: "e" }, tool_choice: { name: "n" }, metadata: { user_id: "u" },
+    system: [{ type: "in_system", cache_control }],
+    messages: [{ role: "user", in_message: 1, content: [
+      { type: "tool_result", content: [{ type: "in_result" }] },
+      { type: "document", source: { type: "content", content: [{ type: "in_source" }] } },
+    ] }],
+    tools: [{ name: "n", in_tool: 1, cache_control: { on_tool: 1 } }],
+  })]);
+  expect(shape.bodyFields).toEqual(["cache_control", "messages", "metadata", "model", "output_config", "system", "tool_choice", "tools"]);
+  expect(shape.messageFields).toEqual(["content", "in_message", "role"]);
+  expect(shape.toolFields).toEqual(["cache_control", "in_tool", "name"]);
+  expect(Object.keys(shape.blocks)).toEqual(["document", "in_result", "in_source", "in_system", "tool_result"]);
+  expect(shape.inner).toEqual({ cache_control: ["in_body", "on_tool", "type"], metadata: ["user_id"], output_config: ["effort"], tool_choice: ["name"] });
+});

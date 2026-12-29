@@ -22,6 +22,7 @@ The fifth argument names the variable that holds the dummy.
 - Give every path in full, because the script changes folder part way.
 - The script runs Claude Code as the user `capture` and creates it if needed. That user must be able to read the checkout, the binary, bun and the folder you start from.
 - The out dir must not exist yet. The script makes it.
+- Run one at a time. Two would use the same network namespace.
 - The turn limit is 6. `sudo TURNS=1 ...` changes it.
 
 | Scenario | What the server answers |
@@ -29,23 +30,25 @@ The fifth argument names the variable that holds the dummy.
 | `bash` | A Bash call, then text |
 | `subagent` | A call of the agent tool, then text |
 | `subagent-fable` | The same, asking for the `fable` model |
+| `subagent-payload` | The same with worktree isolation, which agent-harness-core's own hooks demand |
 | `websearch` | A WebSearch call, then text |
 | `count-missing` | As `bash`, with 404 on `count_tokens` |
 | `status-400`, `status-401`, `status-403`, `status-429`, `status-529` | That status every time, with `x-should-retry: false` |
 
-The out dir gets `shape.json`, `claude.jsonl`, `claude.err` and `exit`. Its `requests` folder gets one `<n>.json` per request and `connect.log`. `shape.json` holds names and no values. Treat every other file as private and keep it out of every repository: the requests hold a system prompt.
+The out dir gets `shape.json`, `claude.jsonl`, `claude.err` and `exit`. Its `requests` folder gets `<n>.json` for each request, `<n>.body` with the body exactly as sent, and `connect.log`. `shape.json` holds names and no values. Treat every other file as private and keep it out of every repository: the requests hold a system prompt.
 
 ## What the capture showed
 
-Claude Code 2.1.358 on Linux x64, 2026-12-29, a dummy credential, 35 requests. Opus 5.6, Sonnet 5.6, Haiku 5.5, every scenario above, and three runs with the agent-harness-core payload installed.
+Claude Code 2.1.358 on Linux x64, 2026-12-29, a dummy credential, 18 runs, 34 requests: Opus 5.6, Sonnet 5.6, Haiku 5.5, a turn limit of 1, every scenario above, and two runs with the agent-harness-core payload installed.
 
 - **Endpoint:** only `POST /v1/messages?beta=true`. `count_tokens` was never called.
-- **Beta values:** the same three for every model. `CLAUDE_CODE_OAUTH_TOKEN` adds `oauth-2025-04-20`.
+- **Beta values:** the same three for every model. `CLAUDE_CODE_OAUTH_TOKEN` adds `oauth-2025-04-20`, and one more tool, `RemoteTrigger`.
 - **Tools:** none that the provider runs. WebSearch was not in the list, and asking for it sent no such tool.
+- **Roles:** `user`, `assistant` and also `system` inside `messages`. A role check that forgets the last one would refuse every request.
 - **Refusals:** 401, 403, 429 and 529 end the run after one request when the answer says not to retry. 400 costs one more request. All of them exit 1.
 - **Turn limit:** a run stopped by it exits 1.
-- **Subagents:** they send `x-claude-code-agent-id`. The `fable` alias asked for `claude-fable-5-2`, so `claude.env` now points it at an allowed model.
-- **Payload:** it added no field, header or beta value. Its plugins look up a name through DNS, which got no answer.
-- **Identifiers:** `metadata.user_id` holds a device id, a session id and an account id field. The account id is empty with a dummy.
+- **Subagents:** they send `x-claude-code-agent-id`. The `fable` alias asks for a Fable model by default, so `claude.env` points it at Opus.
+- **Payload:** neither the main agent nor a subagent sent a new field, header or beta value. Something in it looks up a name through DNS, and the lookup failed.
+- **Identifiers:** `metadata.user_id` holds a device id, a session id, an account id and the entry point. The account id is empty with a dummy.
 
-Not seen, because the scripted answers never cause them: thinking blocks sent back, images, documents, and a conversation long enough to be compacted.
+Not seen, because the scripted answers never cause them: thinking blocks sent back, images, documents, and a conversation long enough to be compacted. Every run used the default effort, `medium`.

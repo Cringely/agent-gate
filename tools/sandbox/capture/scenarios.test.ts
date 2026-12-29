@@ -52,6 +52,7 @@ test.each([
   ["bash", BASH],
   ["subagent", { tool: "Agent", input: AGENT_INPUT }],
   ["subagent-fable", { tool: "Agent", input: { ...AGENT_INPUT, model: "fable" } }],
+  ["subagent-payload", { tool: "Agent", input: { ...AGENT_INPUT, model: "fable", isolation: "worktree", prompt: "BASE-SHA: 0000000\nSay done." } }],
   ["websearch", { tool: "WebSearch", input: { query: "x" } }],
 ])("%s: the first request with tools gets the tool call, later ones get text", async (scenario, first) => {
   const { post } = await capture(scenario);
@@ -96,10 +97,21 @@ test("each request is written down whole, numbered in the order it came", async 
   const { post, out } = await capture("bash");
   await post("/v1/messages?beta=true", main);
   expect((await post("/v1/other", { a: 1 })).status).toBe(404);
+  expect(readFileSync(join(out, "1.body"), "utf8")).toBe(JSON.stringify(main));
   const read = (n: number) => JSON.parse(readFileSync(join(out, `${n}.json`), "utf8"));
   expect(read(1)).toMatchObject({ method: "POST", path: "/v1/messages", query: "?beta=true", body: main });
   expect(read(1).headers.host).toStartWith("127.0.0.1:");
   expect(read(2)).toMatchObject({ path: "/v1/other", query: "", body: { a: 1 } });
+});
+
+test.each([
+  ["no scenario", ["--out", "x", "--port", "1"]],
+  ["an unknown scenario", ["--out", "x", "--port", "1", "--scenario", "nope"]],
+  ["a port that is no number", ["--out", "x", "--port", "a", "--scenario", "bash"]],
+])("%s is refused", (_, args) => {
+  const run = Bun.spawnSync([process.execPath, join(import.meta.dir, "server.ts"), ...args]);
+  expect(run.exitCode).toBe(2);
+  expect(run.stderr.toString()).toContain("usage:");
 });
 
 // Windows ends a process on SIGTERM without running its handler, so this runs on Linux, where captures run.
