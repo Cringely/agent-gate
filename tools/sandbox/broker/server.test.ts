@@ -51,10 +51,10 @@ test("a provider tool never reaches the provider and counts as a refusal", async
 });
 test("spend is the last usage at list price, cache included", async () => {
   lease.open(ARGS);
-  provider.respond = (b) => messageStream(b.model, { type: "text", text: "x" }, { output_tokens: 10, cache_read_input_tokens: 1000 });
+  provider.respond = (b) => messageStream(b.model, { type: "text", text: "x" }, { output_tokens: 10, cache_read_input_tokens: 1000, cache_creation_input_tokens: 500 });
   await (await broker()(post())).text();
   const p = RULES.models[MODEL]!;
-  expect(lease.status().spentMicroUsd).toBeCloseTo(100 * p.input + 1000 * p.cacheRead + 10 * p.output);
+  expect(lease.status().spentMicroUsd).toBeCloseTo(100 * p.input + 1000 * p.cacheRead + 500 * p.cacheWrite + 10 * p.output);
   expect(lease.status().succeeded).toBe(1);
 });
 test("a second large request waits until the first has ended", async () => {
@@ -129,6 +129,16 @@ test("a closed lease and a ninth upload are answered without waiting for the bod
   for (let i = 0; i < 8; i++) void fetch(endless());
   expect((await fetch(endless())).status).toBe(429);
   expect(log.map((e) => e.code)).toEqual(["lease-closed", "busy"]);
+});
+test("uploads that never finish give their places back, and do not count against a later lease", async () => {
+  lease.open(ARGS); const fetch = broker({ readMs: 50 });
+  const stuck = Array.from({ length: 8 }, () => fetch(endless()));
+  lease.close(); lease.open({ ...ARGS, run: "b".repeat(12) });
+  expect((await fetch(post())).status).toBe(429);
+  for (const res of await Promise.all(stuck)) expect(res.status).toBe(RULES.refusalStatus);
+  expect(log.filter((e) => e.code === "slow-body")).toHaveLength(8);
+  expect(lease.status()).toMatchObject({ state: "open", refused: 0, errors: 0 });
+  const res = await fetch(post()); expect(res.status).toBe(200); await res.text();
 });
 test("ten requests one after the other all get through", async () => {
   lease.open(ARGS); const fetch = broker();

@@ -3,12 +3,16 @@ import { checkRequest, type Price, type Rules } from "./rules";
 
 export type CredentialKind = "api-key" | "subscription";
 export interface LogEntry { at: string; path: string; status: number; code: string; bytes: number }
-export interface BrokerOptions { rules: Rules; lease: Lease; upstream: string; kind: CredentialKind; secret: string; log: (entry: LogEntry) => void }
+export interface BrokerOptions { rules: Rules; lease: Lease; upstream: string; kind: CredentialKind; secret: string; log: (entry: LogEntry) => void; readMs?: number }
 export interface GatewayFacts { kind: CredentialKind; ageDays: () => number }
 
 const RESPONSE_HEADERS = ["content-type", "retry-after", "x-should-retry", "request-id"];
 // Bodies being read at once. Eight of the largest size are 256 MB, and the gateway has 1 GB.
 const MAX_READING = 8;
+// The longest one body may take to arrive. A worker that is cut off in the middle of an upload sends no end, so without
+// a limit its eight places would stay taken for every later run. Ending the reads with the lease was rejected: a worker
+// could then still block its own run for good with eight uploads that never finish.
+const READ_MS = 60_000;
 
 // Bun's own error page shows the error to the client, and it is on unless development is false.
 export const SERVER = { idleTimeout: 0, development: false, error: () => new Response(null, { status: 500 }) } as const;
@@ -81,8 +85,15 @@ export function brokerFetch(o: BrokerOptions): (req: Request) => Promise<Respons
     if (o.lease.turnedAway()) return deny(o.rules.refusalStatus, "lease-closed", 0);
     if (reading >= MAX_READING) return deny(429, "busy", 0);
     let body: Uint8Array;
+    const late = Promise.withResolvers<null>();
+    const timer = setTimeout(() => late.resolve(null), o.readMs ?? READ_MS);
     reading++;
-    try { body = new Uint8Array(await req.arrayBuffer()); } finally { reading--; }
+    try {
+      const read = await Promise.race([req.arrayBuffer(), late.promise]);
+      // Not counted by the lease, because the upload may have begun under an earlier one.
+      if (read === null) return deny(o.rules.refusalStatus, "slow-body", 0);
+      body = new Uint8Array(read);
+    } finally { clearTimeout(timer); reading--; }
 
     const checked = checkRequest({ method: req.method, path: url.pathname, query: url.search, headers: req.headers, body }, o.rules);
     if (!checked.ok) { o.lease.refused(); return deny(o.rules.refusalStatus, checked.code, body.length); }
