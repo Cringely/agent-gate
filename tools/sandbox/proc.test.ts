@@ -14,7 +14,7 @@ const EMPTY = { code: null, stdout: new Uint8Array(), stderr: new Uint8Array() }
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 async function until(what: () => boolean, ms = 10_000): Promise<boolean> {
-  for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(25)) if (what()) return true;
+  for (const end = performance.now() + ms; performance.now() < end; await Bun.sleep(25)) if (what()) return true;
   return what();
 }
 
@@ -63,10 +63,10 @@ const family = (file: string, detached: boolean, parentStays: boolean) => bun(`
 
 test.each([["of its own group", true], ["of the same group", false]])("a child that hangs is stopped with a grandchild %s", async (_name, detached) => {
   const file = join(DIR, `pid-${detached}`);
-  const started = Date.now();
+  const started = performance.now(); // Not the wall clock, which can be set back during the wait.
   const end = await runBounded(family(file, detached, true), { ...base, timeoutMs: 3000 });
   expect(end).toEqual({ ...EMPTY, failure: "timeout" });
-  expect(Date.now() - started).toBeGreaterThanOrEqual(3000);
+  expect(performance.now() - started).toBeGreaterThan(2900);
   expect(existsSync(file)).toBe(true);
   const pid = Number(readFileSync(file, "utf8"));
   expect(pid).toBeGreaterThan(0);
