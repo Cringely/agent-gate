@@ -14,6 +14,7 @@ What is here now:
 - `guard.ts`, `proc.ts` and `config.ts` are the first parts of the runner. See "The runner's config".
 - `states.ts`, `store.ts`, `verdict.ts` and `line.ts` hold what the runner decides, remembers and prints. See "The runner's store".
 - `proxmox.ts` rolls the worker's machine back, starts it and stops it. See "The Proxmox client".
+- `remote.ts` sends the gateway and the worker their commands over SSH. See "SSH to the machines".
 - `codes.ts`, `errors.ts` and `json.ts` are shared by the later parts.
 - `fakes.ts` holds local stand-ins for outside services, for tests.
 
@@ -58,6 +59,14 @@ The git identity, the pinned clone, the term list, the diff limit, the required 
 
 - `worker-locked` means that something on the host holds the machine. A rollback that failed leaves such a lock, and every later start then refuses. The token cannot clear it. Look at the task on the host first, then run `qm unlock <number>` there.
 - `caFile` holds the authority behind the host's certificate. The address in `url` has to be one that the certificate names.
+
+## SSH to the machines
+
+`remote.ts` starts the ssh program of the config with a config file of its own, `ssh_config` in `stateDir`, which it writes again before each command. No command uses it yet, and it has not met a real machine.
+
+- The file in `knownHostsFile` has to list the two machines as `sandbox-gateway` and `sandbox-worker`, not by address. A machine with another key or none there is refused.
+- `ssh.worker` has to be the worker's address as the gateway's setup got it, because the gateway forwards to that one only.
+- `gateway-down` and `worker-down` say which machine gave no usable answer, and the log gets no word of what it said. To see more, run `<ssh program> -F <stateDir>/ssh_config sandbox-gateway status` by hand. The way to the worker leads through the gateway, so with the gateway down the worker is down too.
 
 ## The host scripts
 

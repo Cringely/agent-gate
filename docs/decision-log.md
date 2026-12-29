@@ -96,3 +96,12 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Why: the API answers at once with a task id, whatever becomes of the task. A machine that was not reset would carry one run's files into the next.
 - Rejected: comparing the whole config, because a rollback writes a new machine id each time. Trusting the task's `OK` alone.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: what the runner makes of an SSH answer (agent-harness-core #236)
+
+- Choice: an error from the gateway or the worker names the command and the exit code and nothing the far side printed, not even in the detail for the log. ssh's own message is lost with it, so the README says how to run the same command by hand.
+- Choice: a second `open` refuses with `lease-open`, and settings that the gateway will not take refuse with `config-invalid`. The list of codes has no closer one.
+- Choice: a file is missing only when the worker's command ends with exit code 1. Any other failure is `worker-down`, so a lost connection during `collect` does not count as a failed run.
+- Choice: the config refuses `%`, `$` and a backtick in the four paths that go into the ssh config.
+- Rejected: passing ssh's stderr on without hidden characters, because the worker can write to it and a crash would print it where a model reads. Escaping the three characters, because ssh has no escape for a variable in a path.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.

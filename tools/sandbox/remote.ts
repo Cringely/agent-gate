@@ -1,0 +1,140 @@
+// Talks to the gateway and the worker through the ssh program, in fixed words only. What comes back is untrusted: it is
+// compared with the few answers that make sense, and no text of it goes into an error.
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { LeaseStatus, OpenArgs } from "./broker/lease";
+import type { CredentialKind, SandboxConfig } from "./config";
+import { SandboxError, SandboxRefusal } from "./errors";
+import { childEnv } from "./guard";
+import { hasShape, isWhole, parseStrict, type Test } from "./json";
+import { runBounded, type ProcEnd } from "./proc";
+
+export type WorkerFile = "status.json" | "patch.diff" | "report.txt" | "check.log";
+export interface GatewayStatus extends LeaseStatus { gatewayAgeDays: number; kind: CredentialKind }
+export interface Remote {
+  openLease(args: OpenArgs): Promise<LeaseStatus>;
+  closeLease(): Promise<LeaseStatus>;
+  leaseStatus(): Promise<GatewayStatus>;
+  probeGateway(): Promise<"answered" | "blocked">;
+  probeWorker(): Promise<"answered" | "blocked">;
+  waitForWorker(timeoutMs: number): Promise<void>;
+  put(name: "base.tar" | "task.json" | "feedback.txt", bytes: Uint8Array): Promise<void>;
+  startJob(): Promise<void>;
+  jobDone(): Promise<boolean>;
+  get(name: WorkerFile, maxBytes: number): Promise<Uint8Array | null>;   // null when over the limit or missing
+}
+
+const GATEWAY = "sandbox-gateway", WORKER = "sandbox-worker", SBX = "/opt/sandbox/sbx";
+const SMALL_LIMIT_MS = 15_000, FILE_LIMIT_MS = 120_000, WAIT_BETWEEN_TRIES_MS = 1000;
+const SMALL_ANSWER_BYTES = 65_536;
+
+const oneOf = (...allowed: readonly unknown[]): Test => (value) => allowed.includes(value);
+const LEASE = {
+  state: oneOf("closed", "open"),
+  run: (value) => value === null || (typeof value === "string" && /^[0-9a-f]{12}$/.test(value)),
+  reason: oneOf(null, "never-opened", "runner", "deadline", "budget", "failures", "server-tool"),
+  cutOff: oneOf(true, false),
+  succeeded: isWhole, refused: isWhole, errors: isWhole,
+  spentMicroUsd: (value) => Number.isFinite(value) && (value as number) >= 0,   // a price can be a fraction of one
+  minutesLeft: isWhole,
+} satisfies Record<keyof LeaseStatus, Test>;
+// An age below zero means that the gateway's clock is wrong. Taken as it is, it would pass every limit on the age.
+const GATEWAY_STATUS = { ...LEASE, gatewayAgeDays: isWhole, kind: oneOf("api-key", "subscription") } satisfies Record<keyof GatewayStatus, Test>;
+
+// config.ts refuses the characters that ssh or a shell would read as more than a part of a path. The backslash is left,
+// which ssh takes as an escape in some places. Windows takes a slash as well.
+const quoted = (path: string) => `"${process.platform === "win32" ? path.replaceAll("\\", "/") : path}"`;
+
+// file is where this text will lie, because the way to the worker starts ssh a second time with the same file. ssh keeps
+// the first value it reads for an option, so nothing here can be undone further down.
+export function sshConfigText(c: SandboxConfig["ssh"], file: string): string {
+  return `Host ${GATEWAY}
+  HostName ${c.gateway}
+  User gate
+  HostKeyAlias ${GATEWAY}
+Host ${WORKER}
+  HostName ${c.worker}
+  User root
+  HostKeyAlias ${WORKER}
+  ProxyCommand ${quoted(c.program)} -F ${quoted(file)} -W %h:%p ${GATEWAY}
+Host *
+  IdentityFile ${quoted(c.keyFile)}
+  IdentitiesOnly yes
+  IdentityAgent none
+  ForwardAgent no
+  BatchMode yes
+  StrictHostKeyChecking yes
+  UserKnownHostsFile ${quoted(c.knownHostsFile)}
+  PermitLocalCommand no
+  ConnectTimeout 10
+  ServerAliveInterval 15
+  ServerAliveCountMax 2
+`;
+}
+
+export function openRemote(c: SandboxConfig, run: typeof runBounded = runBounded): Remote {
+  const file = join(c.paths.stateDir, "ssh_config");
+
+  async function call(host: string, words: string, { stdin, timeoutMs = SMALL_LIMIT_MS, maxBytes = SMALL_ANSWER_BYTES }: { stdin?: Uint8Array; timeoutMs?: number; maxBytes?: number } = {}): Promise<ProcEnd> {
+    try {
+      writeFileSync(file, sshConfigText(c.ssh, file));
+    } catch (error) {
+      throw new SandboxError("internal", `the ssh config cannot be written: ${(error as { code?: unknown }).code}`);
+    }
+    return run([c.ssh.program, "-F", file, host, words], { cwd: c.paths.stateDir, env: childEnv(process.env), stdin, timeoutMs, maxBytes });
+  }
+  const broke = (host: string, words: string, end: ProcEnd) =>
+    new SandboxError(host === GATEWAY ? "gateway-down" : "worker-down", `${words}: no usable answer, ${end.failure ?? `exit ${end.code}`}`);
+
+  // broker/gatectl.ts prints one JSON object and ends with 0 when it was done, 2 when it was refused.
+  async function askGateway(word: "open" | "close" | "status" | "probe", shape: Record<string, Test>, args?: OpenArgs): Promise<unknown> {
+    const end = await call(GATEWAY, word, { stdin: args && new TextEncoder().encode(JSON.stringify(args)) });
+    let answer: unknown;
+    try { answer = parseStrict(end.stdout); } catch {}
+    if (end.code === 0 && hasShape(answer, shape)) return answer;
+    if (end.code === 2 && hasShape(answer, { error: oneOf("already-open") })) throw new SandboxRefusal("lease-open");
+    // The gateway has limits of its own, and these settings are over them.
+    if (end.code === 2 && hasShape(answer, { error: oneOf("bad-request") })) throw new SandboxRefusal("config-invalid");
+    throw broke(GATEWAY, word, end);
+  }
+
+  async function askWorker<T extends string>(word: "probe" | "done", allowed: readonly T[], timeoutMs?: number): Promise<T> {
+    const end = await call(WORKER, `${SBX} ${word}`, { timeoutMs });
+    const answer = end.code === 0 ? allowed.find((one) => Buffer.from(`${one}\n`).equals(end.stdout)) : undefined;
+    if (answer === undefined) throw broke(WORKER, word, end);
+    return answer;
+  }
+  async function tellWorker(words: string, options?: Parameters<typeof call>[2]): Promise<void> {
+    const end = await call(WORKER, `${SBX} ${words}`, options);
+    if (end.code !== 0) throw broke(WORKER, words, end);
+  }
+
+  return {
+    openLease: async (args) => (await askGateway("open", LEASE, args)) as LeaseStatus,
+    closeLease: async () => (await askGateway("close", LEASE)) as LeaseStatus,
+    leaseStatus: async () => (await askGateway("status", GATEWAY_STATUS)) as GatewayStatus,
+    probeGateway: async () => ((await askGateway("probe", { probe: oneOf("answered", "blocked") })) as { probe: "answered" | "blocked" }).probe,
+    probeWorker: () => askWorker("probe", ["answered", "blocked"]),
+    async waitForWorker(timeoutMs) {
+      for (const end = performance.now() + timeoutMs; ; ) {
+        try {
+          await askWorker("done", ["yes", "no"], Math.min(SMALL_LIMIT_MS, end - performance.now()));
+          return;
+        } catch (error) {
+          if (!(error instanceof SandboxError) || error.code !== "worker-down" || performance.now() + WAIT_BETWEEN_TRIES_MS >= end) throw error;
+        }
+        await Bun.sleep(WAIT_BETWEEN_TRIES_MS);
+      }
+    },
+    put: (name, bytes) => tellWorker(`put ${name}`, { stdin: bytes, timeoutMs: FILE_LIMIT_MS }),
+    startJob: () => tellWorker("start"),
+    jobDone: async () => (await askWorker("done", ["yes", "no"])) === "yes",
+    async get(name, maxBytes) {
+      const words = `get ${name}`, end = await call(WORKER, `${SBX} ${words}`, { timeoutMs: FILE_LIMIT_MS, maxBytes });
+      // 1 is what the worker's script ends with when the file is missing. ssh's own failures end with 255.
+      if (end.failure === "output" || end.code === 1) return null;
+      if (end.code !== 0) throw broke(WORKER, words, end);
+      return end.stdout;
+    },
+  };
+}
