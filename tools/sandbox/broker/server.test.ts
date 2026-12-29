@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { FakeProvider, messageStream } from "../fakes";
 import { Lease } from "./lease";
 import { RULES } from "./rules";
-import { SERVER, brokerFetch, controlFetch, type BrokerOptions, type LogEntry } from "./server";
+import { SERVER, brokerFetch, controlFetch, parseConfig, type BrokerOptions, type LogEntry } from "./server";
 
 const MODEL = Object.keys(RULES.models)[0]!;
 const ARGS = { run: "a".repeat(12), minutes: 60, budgetUsd: 1, maxInFlight: 2, maxFailures: 3 };
@@ -233,4 +233,33 @@ test("a control request that is not JSON or has wrong values is refused and open
     expect(res.status).toBe(409); expect(await res.json()).toEqual({ error: "bad-request" });
   }
   expect(lease.status().state).toBe("closed");
+});
+
+const CONFIG = { listen: "192.0.2.1", port: 8787, kind: "api-key", builtAt: "2026-12-29T00:00:00Z" };
+test("a good gateway config is read, in either mode", () => {
+  untouched = true;
+  expect(parseConfig(CONFIG, RULES)).toEqual({ listen: "192.0.2.1", port: 8787, kind: "api-key", builtAt: Date.parse(CONFIG.builtAt) });
+  expect(parseConfig({ ...CONFIG, kind: "subscription" }, RULES).kind).toBe("subscription");
+});
+test.each([
+  ["not an object", null],
+  ["no address to listen on", { ...CONFIG, listen: undefined }],
+  ["an empty address", { ...CONFIG, listen: "" }],
+  ["an address that is not text", { ...CONFIG, listen: 1 }],
+  ["no port", { ...CONFIG, port: undefined }],
+  ["port 0, which means any port", { ...CONFIG, port: 0 }],
+  ["a port over the range", { ...CONFIG, port: 65536 }],
+  ["a port as text", { ...CONFIG, port: "8787" }],
+  ["no kind", { ...CONFIG, kind: undefined }],
+  ["an unknown kind", { ...CONFIG, kind: "other" }],
+  ["no build time", { ...CONFIG, builtAt: undefined }],
+  ["a build time that is no time", { ...CONFIG, builtAt: "soon" }],
+  ["a build time that is not text", { ...CONFIG, builtAt: 1 }],
+])("a gateway config is refused: %s", (_, value) => {
+  untouched = true;
+  expect(() => parseConfig(value, RULES)).toThrow("config is not usable");
+});
+test("subscription mode is refused while the rules hold no beta value for it", () => {
+  untouched = true;
+  expect(() => parseConfig({ ...CONFIG, kind: "subscription" }, { ...RULES, oauthBeta: "" })).toThrow("oauthBeta");
 });

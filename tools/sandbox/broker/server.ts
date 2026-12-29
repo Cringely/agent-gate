@@ -1,3 +1,4 @@
+import { isRecord } from "../json";
 import { LeaseError, parseOpen, type Lease } from "./lease";
 import { checkRequest, type Price, type Rules } from "./rules";
 
@@ -5,6 +6,7 @@ export type CredentialKind = "api-key" | "subscription";
 export interface LogEntry { at: string; path: string; status: number; code: string; bytes: number }
 export interface BrokerOptions { rules: Rules; lease: Lease; upstream: string; kind: CredentialKind; secret: string; log: (entry: LogEntry) => void; readMs?: number }
 export interface GatewayFacts { kind: CredentialKind; ageDays: () => number }
+export interface GatewayConfig { listen: string; port: number; kind: CredentialKind; builtAt: number }
 
 const RESPONSE_HEADERS = ["content-type", "retry-after", "x-should-retry", "request-id"];
 // Bodies being read at once. Eight of the largest size are 256 MB, and the gateway has 1 GB.
@@ -16,6 +18,17 @@ const READ_MS = 60_000;
 
 // Bun's own error page shows the error to the client, and it is on unless development is false.
 export const SERVER = { idleTimeout: 0, development: false, error: () => new Response(null, { status: 500 }) } as const;
+
+// Reads what gateway-setup.sh wrote, already parsed. Without an address Bun would listen on every card, the home
+// network's included, and without a port it would pick one.
+export function parseConfig(value: unknown, rules: Rules): GatewayConfig {
+  const { listen, port, kind, builtAt } = isRecord(value) ? value : {};
+  const built = typeof builtAt === "string" ? Date.parse(builtAt) : NaN;
+  if (typeof listen !== "string" || listen === "" || !Number.isInteger(port) || (port as number) < 1 || (port as number) > 65535 ||
+    (kind !== "api-key" && kind !== "subscription") || Number.isNaN(built)) throw new Error("the gateway's config is not usable");
+  if (kind === "subscription" && rules.oauthBeta === "") throw new Error("subscription mode needs oauthBeta in rules.json");
+  return { listen, port: port as number, kind, builtAt: built };
+}
 
 function refuse(status: number, code: string): Response {
   const body = { type: "error", error: { type: "permission_error", message: `sandbox broker: ${code}` } };
