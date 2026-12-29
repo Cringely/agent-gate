@@ -68,3 +68,10 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: the kinds of sources and the code that checks them stay, although no block on the lists can carry one now. The day pictures are let in again, an address must not come in with them.
 - Choice: only a successful messages request sets the count of failures in a row back. A successful `count_tokens` is free, so a hostile worker could use one after each failure and never reach the limit.
 - Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: the firewall probe has three words (agent-harness-core #236)
+
+- Choice: `broker/probe.ts` says `answered` only for a connection that was made, `refused` for one that failed and `blocked` for silence. A check of a firewall accepts only `blocked`, and the control that shows the device is on accepts only `answered`.
+- Why: Bun 1.3.14 reports a missing route as a refused connection. When a refusal counted as an answer, a control that could not reach the device passed, and the silence of a device that was off then looked like a firewall.
+- Rejected: counting a refusal as `blocked`, because an open way to a device that refuses would then pass for a firewall. A parameter that says who asks, because the caller can compare a word just as well.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.

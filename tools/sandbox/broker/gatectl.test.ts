@@ -20,5 +20,5 @@ test("more than 1024 bytes are refused, not cut short", () =>
 // There is no broker on the machine that runs the tests.
 test.each(["open", "close", "status"])("%s without a broker says so and ends with exit 1", (command) =>
   expect(run(command, "{}")).toEqual({ exit: 1, out: line({ error: "broker" }) }));
-test("a probe that could not be sent is an error, never blocked", () =>
+test("a probe without its config is an error, never blocked", () =>
   expect(run("probe")).toEqual({ exit: 1, out: line({ error: "probe" }) }));
