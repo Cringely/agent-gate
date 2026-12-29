@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# run.sh <claude binary> <model> <out dir> <scenario> <variable that holds the dummy> [home to copy] [work folder to copy]
+# Runs Claude Code against the capture server with no route out, as an ordinary user. The home is empty unless
+# one is given. TURNS sets the turn limit. The exit code goes to <out dir>/exit.
+set -euo pipefail
+claude=$1 model=$2 out=$3 scenario=$4 var=$5 server= code=0
+here=$(cd "$(dirname "$0")" && pwd)
+bun=/usr/local/bin/bun   # must be readable by the capture user
+id capture >/dev/null 2>&1 || useradd --create-home --shell /bin/bash capture
+home=$(mktemp -d /tmp/capture-home.XXXXXX)
+work=$(mktemp -d /tmp/capture-work.XXXXXX)
+[ -z "${6:-}" ] || cp -a "$6/." "$home/"
+[ -z "${7:-}" ] || cp -a "$7/." "$work/"
+mkdir -p "$out"; chown -R capture: "$home" "$work" "$out"
+ip netns del sbxcap 2>/dev/null || true
+trap '[ -z "$server" ] || kill "$server" 2>/dev/null || true; ip netns del sbxcap; rm -rf "$home" "$work"' EXIT
+ip netns add sbxcap
+ip -n sbxcap link set lo up
+inside() { ip netns exec sbxcap runuser -u capture -- env -i HOME="$home" PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 "$@"; }
+inside "$bun" "$here/server.ts" --out "$out" --port 8787 --scenario "$scenario" > "$out/shape.json" & server=$!
+sleep 1
+mapfile -t vars < <(grep -v '^ANTHROPIC_AUTH_TOKEN=' "$here/../image/claude.env")
+mapfile -t args < "$here/../image/claude.args"
+cd "$work"
+echo 'Run the command the tool asks for, then say done.' |
+  inside "${vars[@]}" "$var=sandbox-dummy" ANTHROPIC_BASE_URL=http://127.0.0.1:8787 \
+    strace -f -qq -e trace=connect -o "$out/connect.log" \
+    "$claude" "${args[@]}" --model "$model" --max-turns "${TURNS:-6}" > "$out/claude.jsonl" 2> "$out/claude.err" || code=$?
+echo "$code" > "$out/exit"
+pkill -TERM -u capture -f capture/server.ts
+sleep 1
