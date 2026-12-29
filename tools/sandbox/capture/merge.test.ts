@@ -1,10 +1,10 @@
 // Runs merge.ts as the operator does, so what is tested is what would land in the committed file.
 import { afterAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { shapeOf } from "./server";
-import { checkOutsideCheckout } from "./terms";
+import { checkOutsideCheckout, containsTerm } from "./terms";
 
 const root = mkdtempSync(join(tmpdir(), "capture-merge-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -51,9 +51,34 @@ test.each<[string, object]>([
   ["a beta value", { ...PLAIN, betas: ["moonflower-2025-01-01"] }],
   ["a type string", { ...PLAIN, blocks: { moonflower_block: ["type"] } }],
   ["a name inside a block", { ...PLAIN, blocks: { text: ["moonflower"] } }],
-  ["a header name, split by a character that does not show", { ...PLAIN, headers: [`moon${String.fromCharCode(0x200b)}flower`] }],
 ])("a listed term in %s is refused", (_, planted) => {
   refused(merge(LIST, file(JSON.stringify(PLAIN)), file(JSON.stringify(planted))), "hold a listed term");
+});
+
+// merge.ts refuses such a string before it asks the matcher, so the matcher is asked here.
+test("the matcher finds a term that is split by a character it strips", () =>
+  expect(containsTerm(`moon${String.fromCodePoint(0x200b)}flower`, TERM)).toBe(true));
+
+// Neither spelling is found by the matcher.
+const SPLIT = `moon${String.fromCodePoint(0xad)}flower`, FULLWIDTH = `${String.fromCodePoint(0xff4d)}oonflower`;
+test.each<[string, object]>([
+  ["a soft hyphen in a header name", { ...PLAIN, headers: [SPLIT] }],
+  ["a soft hyphen in a type string", { ...PLAIN, blocks: { [SPLIT]: ["type"] } }],
+  ["a fullwidth letter in a model id", { ...PLAIN, models: [FULLWIDTH] }],
+  ["a fullwidth letter inside a block", { ...PLAIN, blocks: { text: [FULLWIDTH] } }],
+  ["a line feed in a beta value", { ...PLAIN, betas: [`one${String.fromCodePoint(10)}`] }],
+  ["a delete character in a beta value", { ...PLAIN, betas: [`one${String.fromCodePoint(127)}`] }],
+])("%s is refused", (_, planted) => {
+  const run = merge(LIST, file(JSON.stringify(PLAIN)), file(JSON.stringify(planted)));
+  refused(run, "not printable ASCII");
+  for (const text of [SPLIT, FULLWIDTH]) expect(run.err).not.toContain(text);
+});
+
+test("the committed shape is in the form that merge.ts prints", () => {
+  const committed = join(import.meta.dir, "shape.json");
+  const run = merge(LIST, committed);
+  expect(run.err).toBe("");
+  expect(run.out).toBe(readFileSync(committed, "utf8"));
 });
 
 test.each<[string, () => string, string]>([
