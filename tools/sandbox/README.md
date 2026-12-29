@@ -1,11 +1,12 @@
 # Sandbox
 
-For running an unattended agent in a virtual machine that holds no credential and reaches only a model broker. **It is not usable yet.** There is no broker, patch gate, runner or machine image.
+For running an unattended agent in a virtual machine that holds no credential and reaches only a model broker. **It is not usable yet.** There is no patch gate, runner or machine image.
 
 What is here now:
 
 - `capture/` records what Claude Code sends, so that the broker's rules can be written from it. `capture/shape.json` is the merged result of the runs below.
 - `image/claude.env` and `image/claude.args` are the environment and flags that the capture and the worker image share.
+- `broker/` is the model broker: its rules, the lease and the server. See "Broker rules", "Broker lease" and "Broker server".
 - `codes.ts`, `errors.ts` and `json.ts` are shared by the later parts.
 - `fakes.ts` holds local stand-ins for outside services, for tests.
 
