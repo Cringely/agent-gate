@@ -110,8 +110,9 @@ export function openPublishTools({ repo, paths: { stateDir, publishHome } }: San
       const helper = `!f() { echo username=${owner.ghUser}; echo "password=$SANDBOX_GIT_TOKEN"; }; f`, ref = `refs/heads/${branch}`;
       const end = await run([
         ...git([`credential.https://github.com.helper=${helper}`, `core.hooksPath=${hooksOf(toolClone)}`]),
-        // The first push of a run may only make the branch. A later one may only add to it.
-        "push", "-q", "--no-follow-tags", ...(isNew ? [`--force-with-lease=${ref}:`] : []),
+        // The first push of a run may only make the branch. A later one goes only onto the commit that this one stands on,
+        // so it can only add, and never makes a branch again that was deleted. A plain push would.
+        "push", "-q", "--no-follow-tags", `--force-with-lease=${ref}:${isNew ? "" : `${commit}^`}`,
         // By name, not by address. pre-push leaves out what the refs under refs/remotes/<name>/ hold, and with an address
         // it would read the whole history again.
         "origin", `${commit}:${ref}`,

@@ -288,12 +288,23 @@ describe("the far side", () => {
     expect(await codeOf(publish(d, tools))).toBe("head-mismatch");
     expect(run().state).toBe("publishing"); expect(times("publishTool")).toBe(0);
   });
-  test("a pull request with another head refuses, and so does one that is not there after all", async () => {
+  test("a pull request with another head refuses", async () => {
     tools.findPull = async () => ({ number: 7, head: base });
     expect(await codeOf(publish(d, tools))).toBe("head-mismatch");
+    expect(run().state).toBe("publishing"); expect(store.read().pulls).toEqual({});
+  });
+  test("a pull request that is not there after all refuses", async () => {
     tools.findPull = async () => null;
     expect(await codeOf(publish(d, tools))).toBe("publish-failed");
     expect(run()).toMatchObject({ state: "publishing", pr: null }); expect(store.read().pulls).toEqual({});
+  });
+  test.each<[string, () => void]>([["closed", () => {}], ["closed and its branch deleted", () => git(far, "update-ref", "-d", `refs/heads/${BRANCH}`)]])("a first pull request that was %s before the repeat is not replaced", async (_name, change) => {
+    once("publishTool", (usual) => (args) => { revision = "a".repeat(40); return usual(args); });
+    expect(await codeOf(publish(d, tools))).toBe("tool-moved");
+    revision = base; tools.findPull = async () => null; change();
+    const head = headOf(BRANCH);
+    expect(await codeOf(publish(d, tools))).toBe("unknown-pr");
+    expect(headOf(BRANCH)).toBe(head); expect(times("push")).toBe(1); expect(times("publishTool")).toBe(1); expect(run()).toMatchObject({ state: "publishing", pr: 7 });
   });
   test("a second round adds a commit to the branch and edits the pull request", async () => {
     await publish(d, tools);
@@ -310,6 +321,50 @@ describe("the far side", () => {
     expect(store.read().pulls["7"]).toMatchObject({ base, head: run().commit! });
     // The first round's new file is still one that the default branch does not have.
     expect(line).toMatchObject({ changed: 2, added: 1, paths: ["README.md", "docs/a.md"] });
+  });
+});
+
+describe("a later round", () => {
+  let first: string;
+  // The first round is published, and the second one was collected.
+  beforeEach(async () => {
+    await publish(d, tools);
+    first = run().commit!;
+    await d.repo.export(BRANCH);
+    git(work, "fetch", "-q", far, BRANCH); git(work, "reset", "-q", "--hard", first);
+    returned({ "docs/new.md": `newer${LF}` });
+    change({ state: "collected", onto: first, tree: null, commit: null, gate: null });
+    calls.length = 0;
+  });
+  const deleteBranch = () => git(far, "update-ref", "-d", `refs/heads/${BRANCH}`);
+  const stopped = (pushes: number) => { expect(times("push")).toBe(pushes); expect(times("publishTool")).toBe(0); expect(run().state).toBe("publishing"); expect(store.read().failedInARow).toBe(0); };
+
+  test.each<[string, () => Promise<{ number: number; head: string } | null>]>([["was closed or merged", async () => null], ["has another number now", async () => ({ number: 8, head: first })]])("whose pull request %s refuses before the push, and a repeat does too", async (_name, findPull) => {
+    tools.findPull = findPull;
+    for (let n = 0; n < 2; n++) expect(await codeOf(publish(d, tools))).toBe("unknown-pr");
+    stopped(0); expect(headOf(BRANCH)).toBe(first);
+  });
+  test("whose pull request is closed during the push opens no new one, and a repeat does not either", async () => {
+    once("push", (usual) => (...args) => { tools.findPull = async () => null; return usual(...args); });
+    for (let n = 0; n < 2; n++) expect(await codeOf(publish(d, tools))).toBe("unknown-pr");
+    stopped(1); expect(pulls).toHaveLength(1);
+  });
+  test("whose branch was deleted refuses before the push and does not make it again", async () => {
+    tools.findPull = async () => ({ number: 7, head: first }); deleteBranch();
+    expect(await codeOf(publish(d, tools))).toBe("head-mismatch");
+    stopped(0); expect(headOf(BRANCH)).toBeNull();
+  });
+  test.each<[string, () => string]>([["put back to an older commit", () => base], ["moved on by somebody else", () => git(far, "commit-tree", "-p", first, "-m", "x", `${first}^{tree}`)]])("whose branch was %s refuses before the push", async (_name, to) => {
+    const at = to();
+    git(far, "update-ref", `refs/heads/${BRANCH}`, at);
+    expect(await codeOf(publish(d, tools))).toBe("head-mismatch");
+    stopped(0); expect(headOf(BRANCH)).toBe(at);
+  });
+  test("whose branch is deleted right before the push does not make it again", async () => {
+    const real = openPublishTools(d.config, d.borrowed, () => {});
+    tools.push = (...args) => { calls.push("push"); deleteBranch(); return real.push(...args); };
+    expect(await codeOf(publish(d, tools))).toBe("push-failed");
+    stopped(1); expect(headOf(BRANCH)).toBeNull();
   });
 });
 
@@ -442,6 +497,12 @@ describe("the push", () => {
     expect(await push(second)).toBe(false); expect(headOf(BRANCH)).toBe(first);
     expect(await push(aside, false)).toBe(false); expect(headOf(BRANCH)).toBe(first);
     expect(await push(second, false)).toBe(true); expect(headOf(BRANCH)).toBe(second);
+  });
+  test("a later one goes only onto the commit it stands on, so it brings back neither a deleted branch nor a commit that was taken away", async () => {
+    const first = made({ "docs/b.md": `x${LF}` }), second = made({ "docs/b.md": `y${LF}` }, "change", first);
+    expect(await push(second, false)).toBe(false); expect(headOf(BRANCH)).toBeNull();
+    git(far, "branch", BRANCH, "master");
+    expect(await push(second, false)).toBe(false); expect(headOf(BRANCH)).toBe(base);
   });
   test("the head of a branch is asked for by its whole name", async () => {
     expect(await real.remoteHead(BRANCH)).toBeNull();

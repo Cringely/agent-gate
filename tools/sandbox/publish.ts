@@ -68,8 +68,22 @@ export async function publish(d: Deps, tools: PublishTools): Promise<Coordinator
   let run: RunRecord = found!;
   if (run.commit === null) run = await prepare(d, tools, run, task, bodyFile);
   const commit = run.commit!, { branch } = run;
+  // The run's pull request, on file as soon as it is seen. Once it is closed or merged it gets nothing more, and no new one
+  // is opened in its place.
+  const openPull = async () => {
+    const pull = await tools.findPull(branch);
+    if (run.pr !== null && pull?.number !== run.pr) throw new SandboxRefusal("unknown-pr");
+    if (run.pr === null && pull !== null) save(d, run = { ...run, pr: pull.number });
+    return pull;
+  };
 
-  if ((await tools.remoteHead(branch)) !== commit) {
+  const at = await tools.remoteHead(branch);
+  if (at !== commit) {
+    if (run.pr !== null) {
+      await openPull();
+      // Deleted, put back or moved on by somebody else. The push itself holds to the same, for a change after this look.
+      if (at !== run.onto) throw new SandboxRefusal("head-mismatch");
+    }
     // The checks can take minutes. The hooks that this push starts come from the clone and get the token with it.
     requireSameTool();
     const token = tools.token();
@@ -78,7 +92,7 @@ export async function publish(d: Deps, tools: PublishTools): Promise<Coordinator
     if ((await tools.remoteHead(branch)) !== commit) throw new SandboxRefusal("head-mismatch");
   }
 
-  const pull = await tools.findPull(branch);
+  const pull = await openPull();
   // The push can take minutes as well, and the publish tool comes from the clone and asks gh for a token.
   requireSameTool();
   const { code } = await tools.publishTool([
@@ -90,7 +104,7 @@ export async function publish(d: Deps, tools: PublishTools): Promise<Coordinator
     log(d, run, `the publish tool ended with ${code === null ? "no exit code" : `exit ${code}`}`);
     throw new SandboxRefusal("publish-failed");
   }
-  const made = await tools.findPull(branch);
+  const made = await openPull();
   if (made === null) throw new SandboxRefusal("publish-failed");
   if (made.head !== commit) throw new SandboxRefusal("head-mismatch");
   requireSameTool();
