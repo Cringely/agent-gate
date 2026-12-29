@@ -13,7 +13,8 @@ export interface ProxmoxOptions { url: string; node: string; vmid: number; token
 export class Proxmox {
   readonly #options: Required<ProxmoxOptions>;
   constructor(options: ProxmoxOptions) {
-    this.#options = { ...options, pollMs: options.pollMs ?? 1000, taskTimeoutMs: options.taskTimeoutMs ?? 300_000 };
+    // Trimmed, because fetch would send the token without a line break at its end and #broke would then look for one with it.
+    this.#options = { ...options, token: options.token.trim(), pollMs: options.pollMs ?? 1000, taskTimeoutMs: options.taskTimeoutMs ?? 300_000 };
   }
 
   // Resolves only when the host says the rollback worked and the machine is off, unlocked and on the snapshot. A

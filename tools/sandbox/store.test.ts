@@ -104,6 +104,11 @@ describe("a file that is not exactly the contract", () => {
     ["a run id that is a path", change((d) => { d.run.id = "../../../../x"; })], ["a task id that is a path", change((d) => { d.run.task = "../x"; })],
     ["a short commit", change((d) => { d.run.base = "abc"; })], ["a tree that reads as an option", change((d) => { d.run.tree = "--help"; })], ["a commit that is a branch", change((d) => { d.run.commit = "master"; })],
     ["the default branch as the run's branch", change((d) => { d.run.branch = "master"; })], ["the default branch as a pull request's branch", change((d) => { d.pulls["7"].branch = "master"; })],
+    // git reads these three, and only a branch of this form may ever be pushed to.
+    ["another branch under sandbox/", change((d) => { d.run.branch = "sandbox/anything"; })], ["a branch with more behind its id", change((d) => { d.pulls["7"].branch += "/x"; })],
+    ["a branch that reads as an option", change((d) => { d.pulls["7"].branch = `--upload-pack=x/${run.branch}`; })], ["a parent that is no commit", change((d) => { d.run.onto = "HEAD"; })],
+    ["a pull request's base that is a branch", change((d) => { d.pulls["7"].base = "master"; })], ["a pull request's head that is short", change((d) => { d.pulls["7"].head = "abc"; })],
+    ["a pull request without a head", change((d) => { delete d.pulls["7"].head; })],
     ["pull request 0", change((d) => { d.run.pr = 0; })], ["a pull request that is no number", change((d) => { d.pulls.x = d.pulls["7"]; })],
     ["a time in another zone", change((d) => { d.run.startedAt = "2026-12-29T01:02:03+01:00"; })], ["no time", change((d) => { d.run.startedAt = "today"; })],
     ["part of a cent", change((d) => { d.run.lease.spentCents = 0.5; })], ["a path that is no text", change((d) => { d.run.gate.paths = [1]; })],

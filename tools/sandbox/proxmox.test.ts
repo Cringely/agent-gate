@@ -8,6 +8,7 @@ import { childEnv } from "./guard";
 import { runBounded } from "./proc";
 import { Proxmox, type ProxmoxOptions } from "./proxmox";
 
+const LF = String.fromCharCode(10), CR = String.fromCharCode(13);
 const VM = "/api2/json/nodes/node1/qemu/100";
 let host: FakeProxmox, expected: "called" | "untouched";
 beforeEach(() => { host = new FakeProxmox(); expected = "called"; });
@@ -170,6 +171,16 @@ describe("the token", () => {
     expect(error).toBeInstanceOf(SandboxError); expect(error.detail).not.toBe("");
     expect(`${error.message} ${error.detail} ${Bun.inspect(error)}`).not.toContain(token);
   });
+  // A command's output ends in a line break, and fetch leaves that out of the header by itself. Untrimmed, the token
+  // would work and then not be found in what the host sends back.
+  test.each<[string, string]>([["a line feed", LF], ["a carriage return and a line feed", CR + LF], ["a space", " "]])(
+    "with %s at its end works and is still taken out of an error", async (_name, end) => {
+      const { token } = host.options, padded = client({ token: token + end });
+      await padded.rollback();
+      host.exit = `failed for ${token}`;
+      const { detail } = await expectBroke(padded.rollback(), "reset-failed");
+      expect(detail).toContain("failed for <token>"); expect(detail).not.toContain(token);
+    });
   test("is not in the error for a value that cannot be a header, nor in a printed client", async () => {
     const token = ["left", "right"].join(String.fromCharCode(10));
     const error = await expectBroke(client({ token }).rollback(), "proxmox");
