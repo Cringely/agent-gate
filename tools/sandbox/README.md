@@ -6,8 +6,17 @@ What is here now:
 
 - `capture/` records what Claude Code sends, so that the broker's rules can be written from it. `capture/shape.json` is the merged result of the runs below.
 - `image/claude.env` and `image/claude.args` are the environment and flags that the capture and the worker image share.
+- `image/worker-setup.sh` builds the worker, and `image/sbx` runs a job on it. See "The worker image".
 - `codes.ts`, `errors.ts` and `json.ts` are shared by the later parts.
 - `fakes.ts` holds local stand-ins for outside services, for tests.
+
+## The worker image
+
+`worker-setup.sh <api-key | subscription>` turns a fresh Ubuntu 24.04 machine into the worker and shuts it down. Its first lines say which three files to put beside it. It checks every download against `pins.env`, and stops when the processor offers virtualization or lacks AVX2. When Ubuntu replaces the pinned git, apt cannot find it and the build stops until the pin is raised.
+
+`sbx` is the only thing the runner calls on the worker: `put`, `start`, `done`, `get` and `probe`. A job runs the task's check on the untouched files, installs the harness, runs the agent as one user, takes the patch, puts the check files back and runs the check as another user.
+
+`image/job.test.ts` runs whole jobs with a stand-in for Claude Code. It adds users and writes to system folders, so it runs only on a GitHub runner, or as root with `SANDBOX_JOB_TEST=1` on a Linux machine you can throw away.
 
 ## Run a capture
 
