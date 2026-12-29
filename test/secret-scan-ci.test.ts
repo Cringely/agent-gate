@@ -666,16 +666,24 @@ describe("secret-scan reads binary blobs the diff scan skips", () => {
     }
   }
   for (const [label, build] of hidden) {
-    test(`${label} is found, and the same file without a secret passes`, () => {
-      for (const [text, outcome] of [[`\n${PLANTED}`, "fail"], ["\nhello\n", "pass"]] as const) {
-        const t = withBinaryCommit(0, { "x.dat": build(text) });
-        writeFileSync(join(t.dir, "rt", "gitleaks"), BLIND_STUB);
-        try {
-          if (outcome === "pass") expect(t.runStep()).toBe(0);
-          else expect(t.runStep()).not.toBe(0);
-        } finally {
-          rmSync(t.dir, { recursive: true, force: true });
-        }
+    test(`${label} is found`, () => {
+      const t = withBinaryCommit(0, { "x.dat": build(`\n${PLANTED}`) });
+      writeFileSync(join(t.dir, "rt", "gitleaks"), BLIND_STUB);
+      try {
+        expect(t.runStep()).not.toBe(0);
+      } finally {
+        rmSync(t.dir, { recursive: true, force: true });
+      }
+    });
+
+    test(`${label} passes without a secret`, () => {
+      const t = withBinaryCommit(0, { "x.dat": build("\nhello\n") });
+      writeFileSync(join(t.dir, "rt", "gitleaks"), BLIND_STUB);
+      try {
+        expect(t.runStep()).toBe(0);
+        expect(readFileSync(join(t.dir, "rt", "in")).includes(Buffer.from("hello"))).toBe(true);
+      } finally {
+        rmSync(t.dir, { recursive: true, force: true });
       }
     });
   }
