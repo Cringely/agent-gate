@@ -1,5 +1,6 @@
 // Local stand-ins for outside services. close() throws when nothing called the fake, so a test that never
 // reached it cannot pass.
+import { generateKeyPairSync, sign } from "node:crypto";
 import type { ProxmoxOptions } from "./proxmox";
 
 export abstract class Fake {
@@ -108,4 +109,30 @@ export class FakeProxmox extends Fake {
       if (done) this.parent = "clean"; else this.lock = "rollback";
     } else if (done) this.vmStatus = path === "/status/start" ? "running" : "stopped";
   }
+}
+
+// A certificate for 127.0.0.1 that signs itself. Built by hand, because neither Bun nor Windows brings a tool for it.
+export function selfSigned(): { cert: string; key: string } {
+  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const der = (tag: number, ...parts: Uint8Array[]) => {
+    const body = Buffer.concat(parts), size = body.length < 128 ? [body.length] : [0x82, body.length >> 8, body.length & 255];
+    return Buffer.concat([Buffer.from([tag, ...size]), body]);
+  };
+  const oid = (hex: string) => der(6, Buffer.from(hex, "hex"));
+  const algorithm = der(0x30, oid("2a8648ce3d040302"));                                                  // ecdsa-with-SHA256
+  const name = der(0x30, der(0x31, der(0x30, oid("550403"), der(12, Buffer.from(crypto.randomUUID())))));  // commonName
+  const address = der(0x30, oid("551d11"), der(4, der(0x30, der(0x87, Buffer.from([127, 0, 0, 1])))));     // subjectAltName
+  const body = der(0x30, der(0xa0, der(2, Buffer.from([2]))), der(2, Buffer.from([1])), algorithm, name,
+    der(0x30, der(23, Buffer.from("200101000000Z")), der(23, Buffer.from("491231235959Z"))), name,
+    publicKey.export({ type: "spki", format: "der" }), der(0xa3, der(0x30, address)));
+  const cert = der(0x30, body, algorithm, der(3, Buffer.from([0]), sign("sha256", body, privateKey)));
+  const lines = ["-----BEGIN CERTIFICATE-----", cert.toString("base64"), "-----END CERTIFICATE-----", ""];
+  return { cert: lines.join(String.fromCharCode(10)), key: privateKey.export({ type: "pkcs8", format: "pem" }) as string };
+}
+
+// Puts a fake behind a certificate while work runs.
+export async function withTls(fake: Fake, tls: { cert: string; key: string }, work: (url: string) => Promise<void>): Promise<void> {
+  const front = Bun.serve({ hostname: "127.0.0.1", port: 0, tls,
+    fetch: (req) => fetch(fake.url + new URL(req.url).pathname, { method: req.method, headers: { authorization: req.headers.get("authorization") ?? "" } }) });
+  try { await work(`https://127.0.0.1:${front.port}`); } finally { await front.stop(true); }
 }

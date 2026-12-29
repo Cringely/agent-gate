@@ -1,6 +1,6 @@
 # Sandbox
 
-For running an unattended agent in a virtual machine that holds no credential and reaches only a model broker. **It is not usable yet.** There is no runner, and no machine has been built on a host yet.
+For running an unattended agent in a virtual machine that holds no credential and reaches only a model broker. **It is not usable yet.** The runner can start a run and collect its result, but nothing publishes one yet, and no machine has been built on a host.
 
 What is here now:
 
@@ -11,7 +11,8 @@ What is here now:
 - `image/worker-setup.sh` builds the worker, and `image/sbx` runs a job on it. See "The worker image".
 - `image/gateway-setup.sh` builds the gateway. See "The gateway image".
 - `host/` prepares the Proxmox host's network and machines and watches them. See "The host scripts".
-- `guard.ts`, `proc.ts` and `config.ts` are the first parts of the runner. See "The runner's config".
+- `cli.ts` and `runner.ts` are the runner's commands. See "Run a task".
+- `guard.ts`, `proc.ts` and `config.ts` hold what the runner checks first. See "The runner's config".
 - `states.ts`, `store.ts`, `verdict.ts` and `line.ts` hold what the runner decides, remembers and prints. See "The runner's store".
 - `proxmox.ts` rolls the worker's machine back, starts it and stops it. See "The Proxmox client".
 - `remote.ts` sends the gateway and the worker their commands over SSH. See "SSH to the machines".
@@ -40,6 +41,28 @@ op read --no-newline <reference> | ssh <gateway-admin> 'install -m 0400 -o broke
 
 Then wait a few seconds and check that `systemctl is-active broker` on the gateway says `active`. The line above succeeds even when the value is wrong or empty.
 
+## Run a task
+
+The runner has only met local stand-ins so far. Start it from an empty folder, with a clean checkout of this repository that stands at the head of the default branch:
+
+```bash
+bun --cwd <empty folder> <checkout>/tools/sandbox/cli.ts <command> --config <absolute path>
+```
+
+| Command | What it does |
+|---|---|
+| `start --task <id>` | Resets the worker and gives it the task in `<stateDir>/tasks/<id>.json`. `--pr <n>` starts a later round on a pull request that the runner opened |
+| `collect` | Takes the result of a finished job, judges it and resets the worker. It refuses with `still-running` until then |
+| `status` | Says how the run stands |
+| `abandon` | Closes the lease, resets the worker and gives the run up. Repeat it if it fails |
+| `clear-failures` | Lets `start` go on after too many failed runs in a row. It needs the operator's OK each time |
+
+`publish` does not exist yet and refuses.
+
+Each command prints one JSON line and nothing else. It exits with 0 when done, 2 when refused and 1 for anything else. A `collect` whose run failed also exits with 2. `"resetOk":false` means that the worker was not put back, and the next `start` does that first. The files of a run and `runner.log` lie in `<stateDir>/runs/<run>/`. They hold what the agent wrote, so they are for the operator and never for the coordinator.
+
+A task file holds `id`, `title`, `why`, `prompt`, `check` with `command` and `files`, and `closes`, a list of issue numbers. All of it may become public. List the check file and every helper it imports in `files`, and write a path in `command` with `./` in front, because `bun test a.test.ts` also runs `x/a.test.ts`. Exit code 0 of a check is weak evidence, because the check loads code that the agent wrote and that code can end it early.
+
 ## The runner's config
 
 One JSON file in the operator's private folder, outside every checkout. Copy `config.example.json` and replace every `<placeholder>` and the example `vmid`, which must be the worker's. Every key is required and an unknown one refuses. A file with a mistake refuses with `config-invalid` and does not say where. `credentialKind` must name the kind that the gateway and the worker were built with, the argument of their setup scripts. Changing it here changes neither machine.
@@ -48,21 +71,21 @@ The git identity, the pinned clone, the term list, the diff limit, the required 
 
 ## The runner's store
 
-`store.json` in `stateDir` holds the current run, the number of failed runs in a row and the pull requests that runs opened. No command uses it yet. The folder has to exist, and a missing file counts as an empty store.
+`store.json` in `stateDir` holds the current run, the number of failed runs in a row and the pull requests that runs opened. The folder has to exist, and a missing file counts as an empty store.
 
 - `store.lock` beside it is there while a command runs. A crash leaves it, and every later command then refuses with `locked`. Delete it only after checking that no runner is alive.
 - A store file with a mistake refuses with `internal` and is left alone. Deleting it forgets the run, the failure count and the pull requests, so a later round on one of those is no longer possible.
 
 ## The Proxmox client
 
-`proxmox.ts` talks to the Proxmox API with the token that `host/api-token.sh` makes, and needs no right beyond it. No command uses it yet, and it has only met the stand-in in `fakes.ts`.
+`proxmox.ts` talks to the Proxmox API with the token that `host/api-token.sh` makes, and needs no right beyond it. It has only met the stand-in in `fakes.ts`.
 
 - `worker-locked` means that something on the host holds the machine. A rollback that failed leaves such a lock, and every later start then refuses. The token cannot clear it. Look at the task on the host first, then run `qm unlock <number>` there.
 - `caFile` holds the authority behind the host's certificate. The address in `url` has to be one that the certificate names.
 
 ## SSH to the machines
 
-`remote.ts` starts the ssh program of the config with a config file of its own, `ssh_config` in `stateDir`, which it writes again before each command. No command uses it yet, and it has not met a real machine.
+`remote.ts` starts the ssh program of the config with a config file of its own, `ssh_config` in `stateDir`, which it writes again before each command. It has not met a real machine.
 
 - The file in `knownHostsFile` has to list the two machines as `sandbox-gateway` and `sandbox-worker`, not by address. A machine with another key or none there is refused.
 - `ssh.worker` has to be the worker's address as the gateway's setup got it, because the gateway forwards to that one only.

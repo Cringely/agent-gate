@@ -105,3 +105,13 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: the config refuses `%`, `$` and a backtick in the four paths that go into the ssh config.
 - Rejected: passing ssh's stderr on without hidden characters, because the worker can write to it and a crash would print it where a model reads. Escaping the three characters, because ssh has no escape for a variable in a path.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: how the runner's commands end (agent-harness-core #236)
+
+- Choice: `collect` exits with 2 when the run it collected failed, although the command itself did its work. A script that looks only at the exit code must not take a failed run for a good one.
+- Choice: `abandon` ends with an error when the worker could not be reset, after it has marked the run as failed. The line would otherwise read as done while the worker still holds the run.
+- Choice: `abandon` on a run that had already failed changes its code to `abandoned` and counts no second failure. The first code stays in what `collect` or `start` printed.
+- Choice: the Proxmox token is read at the first call that needs it, not when the command starts. `abandon` can then still close the lease when the token cannot be had. The price is that a `start` whose key command fails counts as a failed run.
+- Choice: the text of `why` in a task may not hold a closing keyword either, because it goes into the pull request's body. Only `closes` names issues.
+- Rejected: leaving `publish` as a known command that answers `not-collected`, because that reads as if a repeat could help.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
