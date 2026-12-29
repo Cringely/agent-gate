@@ -6,13 +6,13 @@
 #      gitleaks appends allowlists when it extends, so it cannot be switched off from a config
 #      that extends the defaults. The list skips images, svg, pdf, lockfiles, node_modules,
 #      vendor and similar in git mode, so a key committed to any of them scanned clean.
-#   2. One allowlist regex is added, the single exception the pre-commit scan carries (#232):
-#      AWS's documented example access key id, which tests and plan docs quote.
+#   2. One allowlist regex is added: AWS's documented example access key id. It comes from
+#      agent-harness-core, where the pre-commit token scan (#232 there) carries the same exception.
 #   3. One [[rules.allowlists]] on aws-amazon-bedrock-api-key-short-lived limited to this file's
 #      own path, because that rule's regex is a bare prefix and matches its own definition.
 #   4. The [[rules.allowlists]] on gcp-api-key is removed. It lists sixteen public example keys,
-#      and the repo's pre-commit token scan (#232) refuses a file carrying them. Dropping it only
-#      makes the scan stricter: those strings would now be reported if they appeared.
+#      and agent-harness-core's pre-commit token scan (#232 there) refuses a file carrying them.
+#      Dropping it only makes the scan stricter: those strings would now be reported if they appeared.
 # Everything else, the global regexes and stopwords and each remaining rule allowlist, is upstream.
 # The vendored version must equal GITLEAKS_VERSION in the workflow (test/secret-scan-ci.test.ts
 # fails when they differ). To bump: replace this file from the new tag, repeat the four changes.
