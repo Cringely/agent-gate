@@ -90,8 +90,35 @@ test("a good worker.env is taken, with Windows line ends too", () => {
     expect(bash(copy(undefined, { "worker.env": env }), "api-key").err).toBe("STOP runner.pub is missing\n");
 });
 
+// A public key that belongs to nobody: 32 zero bytes in the form ssh-keygen reads.
+const field = (b: Buffer) => Buffer.concat([Buffer.from([0, 0, 0, b.length]), b]);
+const KEY = `ssh-ed25519 ${Buffer.concat([field(Buffer.from("ssh-ed25519")), field(Buffer.alloc(32))]).toString("base64")}\n`;
+// Runs main as the given user. It cannot get past the look at the processor, so nothing is built even as root.
+function mainAs(uid: number, key: string) {
+  const script = copy(undefined, { "worker.env": NET, "runner.pub": key, "harness.tar": "x" });
+  writeFileSync(join(script, "../../broker/probe.ts"), "x");
+  return bash("-c", `. '${script}'; id() { echo ${uid}; }; check_cpu() { stop "at the processor"; }; main api-key`).err;
+}
+test("the build goes on as root with one public key", () => expect(mainAs(0, KEY)).toBe("STOP at the processor\n"));
+test("the build refuses to run without root", () => expect(mainAs(1000, KEY)).toBe("STOP this needs root\n"));
+test.each([["two keys", KEY + KEY], ["something else", "no key\n"]])("the build refuses a runner.pub with %s", (_what, key) => {
+  expect(mainAs(0, key)).toEndWith("STOP runner.pub is not one public key\n");
+});
+
 // The functions of worker-setup.sh, called the way the script calls them. CI has jq. Git Bash does not.
 const call = (command: string) => bash("-c", `. ./worker-setup.sh; ${command}`);
+test.each([
+  ["passes on Intel's virtualization", "fpu vmx avx2", "STOP this machine could run virtual machines of its own\n"],
+  ["passes on AMD's virtualization", "fpu svm avx2", "STOP this machine could run virtual machines of its own\n"],
+  ["lacks AVX2", "fpu avx", "STOP the processor type has no AVX2\n"],
+  ["is right", "fpu avx avx2", ""],
+])("the build looks at a processor that %s", (_what, flags, said) => {
+  const dir = mkdtempSync(join(tmpdir(), "cpu-"));
+  folders.push(dir);
+  const file = join(dir, "cpuinfo").replaceAll("\\", "/");
+  writeFileSync(file, `processor\t: 0\nflags\t\t: ${flags}\n`);
+  expect(call(`check_cpu '${file}'`)).toEqual({ code: said === "" ? 0 : 1, out: "", err: said });
+});
 test.skipIf(Bun.which("jq") === null)("managed settings carry claude.env, the broker's address and one dummy", () => {
   const shared = Object.fromEntries(lines("claude.env").map((l) => l.split(/=(.*)/s).slice(0, 2)));
   delete shared.ANTHROPIC_AUTH_TOKEN;
@@ -114,10 +141,10 @@ test.skipIf(Bun.which("jq") === null)("the payload is quieted and otherwise kept
   expect(run.err).toBe("");
   expect(JSON.parse(run.out)).toEqual({ enabledPlugins: { a: false, b: false }, outputStyle: "default", hooks: { Stop: [] } });
 });
-test("the final network has one address and no way out", () => {
-  const net = Bun.YAML.parse(call("WORKER_IP=192.0.2.2 SBX_PREFIX=24; network_file ens18").out);
-  expect(net).toEqual({ network: { version: 2, ethernets: { ens18: {
-    dhcp4: false, dhcp6: false, "accept-ra": false, "link-local": [], addresses: ["192.0.2.2/24"] } } } });
+test("the final network has one address and no way out, whatever the card is called during the build", () => {
+  const net = Bun.YAML.parse(call("WORKER_IP=192.0.2.2 SBX_PREFIX=24; network_file").out);
+  expect(net).toEqual({ network: { version: 2, ethernets: { sandbox: {
+    match: { name: "en*" }, dhcp4: false, dhcp6: false, "accept-ra": false, "link-local": [], addresses: ["192.0.2.2/24"] } } } });
 });
 test.each([["the pinned file", "pinned", 0, ""], ["anything else", "changed", 1, "STOP https://example.invalid/x is not the pinned file\n"]])("a download that is %s", (_what, text, code, said) => {
   const dir = mkdtempSync(join(tmpdir(), "fetch-"));

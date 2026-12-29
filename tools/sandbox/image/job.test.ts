@@ -159,6 +159,24 @@ describe.skipIf(!enabled)("a job", () => {
     expect(get("patch.diff")).not.toContain("filtered");
   });
 
+  test("does not let the agent swap the work folder for one that only root can read", async () => {
+    const secret = must(["mktemp", "-d", "/srv/root-only-XXXXXX"]).trim();
+    must(["sh", "-c", `echo planted > ${secret}/file; chmod 600 ${secret}/file`]);
+    try {
+      const { get } = await job({ prompt: `mv /work/repo /work/away && ln -s ${secret} /work/repo; true` });
+      expect(get("patch.diff")).toBe("");
+      expect(must(["stat", "-c", "%F", "/work/repo"])).toBe("directory\n");
+    } finally {
+      must(["rm", "-rf", secret]);
+    }
+  });
+
+  test("shows the check no temporary file that the agent left", async () => {
+    const left = "/tmp/left-by-agent /var/tmp/left-by-agent";
+    const { get } = await job({ prompt: `touch ${left}`, check: { ...CHECK, command: ["sh", "-c", `ls ${left} 2> /dev/null; true`] } });
+    expect(get("check.log")).toBe("");
+  });
+
   test("never calls it done when the task names no check file", async () => {
     // With no names, git archive would put every base file back and the check would pass on none of the agent's work.
     const { status } = await job({ prompt: "echo two > src/value.txt", check: { command: ["true"], files: [] } });

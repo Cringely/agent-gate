@@ -43,10 +43,10 @@ read_inputs() {
   done
 }
 
-# The host must not pass on its virtualization support, and Bun needs AVX2.
+# check_cpu <cpuinfo file>: the host must not pass on its virtualization support, and Bun needs AVX2.
 check_cpu() {
-  if grep -qwE 'vmx|svm' /proc/cpuinfo; then stop "this machine could run virtual machines of its own"; fi
-  grep -qw avx2 /proc/cpuinfo || stop "the processor type has no AVX2"
+  if grep -qwE 'vmx|svm' "$1"; then stop "this machine could run virtual machines of its own"; fi
+  grep -qw avx2 "$1" || stop "the processor type has no AVX2"
 }
 
 # fetch <address> <sha256> <file>: the only way anything is downloaded, apart from apt, which checks signatures.
@@ -71,13 +71,16 @@ quiet_settings() {
   jq '.enabledPlugins |= map_values(false) | del(.extraKnownMarketplaces, .statusLine) | .outputStyle = "default"'
 }
 
-# network_file <card>: by name, because the final card has a new hardware address. No resolver and no default route.
+# The final card has a new hardware address, and its name is not the one seen here: cloud-init calls the build's card
+# eth0 through a netplan file that is gone afterward. So the match is on how udev's own names for a wired card
+# begin. The worker has one card. No resolver and no default route.
 network_file() {
   cat << EOF
 network:
   version: 2
   ethernets:
-    $1:
+    sandbox:
+      match: {name: "en*"}
       dhcp4: false
       dhcp6: false
       accept-ra: false
@@ -177,7 +180,7 @@ EOF
 # The final network is written and checked here but starts with the next boot.
 set_network() {
   rm -f /etc/netplan/*.yaml
-  network_file "$1" > /etc/netplan/60-sandbox.yaml
+  network_file > /etc/netplan/60-sandbox.yaml
   chmod 600 /etc/netplan/60-sandbox.yaml
   netplan generate
 }
@@ -192,7 +195,6 @@ clean_up() {
 }
 
 main() {
-  local card
   if [ $# != 1 ] || { [ "$1" != api-key ] && [ "$1" != subscription ]; }; then
     echo "usage: worker-setup.sh <api-key | subscription>" >&2
     exit 2
@@ -201,9 +203,7 @@ main() {
   read_inputs
   [ "$(wc -l < "$here/runner.pub")" -le 1 ] && ssh-keygen -l -f "$here/runner.pub" > /dev/null || stop "runner.pub is not one public key"
   [ "$(id -u)" = 0 ] || stop "this needs root"
-  check_cpu
-  card=$(ip -4 -o route show default | awk '{print $5}' | sort -u)
-  [[ $card =~ ^[a-z0-9]+$ ]] || stop "there is not exactly one card with a default route"
+  check_cpu /proc/cpuinfo
   install_packages
   install_tools
   add_users
@@ -211,7 +211,7 @@ main() {
   write_settings "$1"
   install_payload
   lock_ssh
-  set_network "$card"
+  set_network
   clean_up
   echo "OK the worker is built and shuts down now"
   shutdown -h now

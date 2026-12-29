@@ -15,10 +15,11 @@ base() { git -C "$repo" --git-dir="$run/base.git" --work-tree="$repo" -c core.au
 # A oneshot unit, because for any other type systemd counts an end by SIGTERM, SIGHUP or SIGINT as a success.
 # RuntimeMaxSec does nothing for a oneshot, so the limit is TimeoutStartSec. Without the switch for the environment,
 # systemd would put its own values in place of every $ in the command.
+# PrivateTmp, so the agent cannot leave a file in /tmp that changes how the check runs and is not in the patch.
 as() {
   local user=$1 limit=$2 dir=$3; shift 3
   systemd-run --quiet --wait --pipe --collect --service-type=oneshot --expand-environment=no --uid="$user" --gid="$user" --working-directory="$dir" \
-    -p TimeoutStartSec="$limit" -E HOME="/home/$user" -E PATH=/usr/local/bin:/usr/bin:/bin -E LANG=C.UTF-8 -- "$@"
+    -p TimeoutStartSec="$limit" -p PrivateTmp=yes -E HOME="/home/$user" -E PATH=/usr/local/bin:/usr/bin:/bin -E LANG=C.UTF-8 -- "$@"
 }
 seed() { as "$1" 300 "$2" bash -c 'git init -q -b base . && git add -A --force . && git -c user.name=sandbox -c user.email=sandbox@example.invalid commit -q --no-verify -m base'; }
 
@@ -50,7 +51,10 @@ job() {
   }
   trap finish EXIT
 
-  install -d -o agent -g agent /work "$repo"
+  # /work stays with root. An agent that owned it could put a link in place of the repo folder, and root would then
+  # read whatever the link names into the patch.
+  install -d /work
+  install -d -o agent -g agent "$repo"
   tar -xf "$run/in/base.tar" -C "$repo" --no-same-owner
   chown -R agent: "$repo"
   git init -q --bare "$run/base.git"
