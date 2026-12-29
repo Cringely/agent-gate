@@ -19,8 +19,8 @@ sudo <checkout>/tools/sandbox/capture/run.sh <claude binary> <model> <out dir> <
 
 The fifth argument names the variable that holds the dummy.
 
-- Give every path in full, because the script changes folder part way.
-- The script runs Claude Code as the user `capture` and creates it if needed. That user must be able to read the checkout, the binary, bun and the folder you start from.
+- Give every path in full, because the script changes folder part way. It refuses one that does not start with `/`.
+- The script runs Claude Code as the user `capture`. If there is none, it creates a system user of that name without a home or a login shell. That user must be able to read the checkout, the binary, bun and the folder you start from.
 - The out dir must not exist yet. The script makes it.
 - Run one at a time. Two would use the same network namespace.
 - The turn limit is 6. `sudo TURNS=1 ...` changes it.
