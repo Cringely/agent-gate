@@ -1,0 +1,21 @@
+# Paths where an approval by the reviewer App must not be enough to merge. The default ruleset asks for a
+# code-owner review on them. The operator is the only owner and cannot approve pull requests they
+# opened, so these merges go through the administrator bypass, on the operator's order. The
+# "CI required" ruleset has no bypass, so its checks hold on every merge.
+#
+# Root Bun config is owned before it exists, because adding one would change what "bun test" runs.
+# No wildcards: the publish tool refuses a pattern it cannot read.
+#
+# /tools/sandbox/ is missing on purpose while the sandbox is being built and nothing runs it. The change
+# that makes it usable adds it here, as the sandbox design says.
+/.github/            @Cringely
+/.gitattributes      @Cringely
+/.gitleaks.toml      @Cringely
+/.gitleaksignore     @Cringely
+/test/               @Cringely
+/CONTRIBUTING.md     @Cringely
+/bunfig.toml         @Cringely
+/package.json        @Cringely
+/tsconfig.json       @Cringely
+/bun.lock            @Cringely
+/bun.lockb           @Cringely
