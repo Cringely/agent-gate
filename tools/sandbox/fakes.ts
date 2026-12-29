@@ -1,5 +1,5 @@
-// Local stand-ins for outside services. close() throws when nothing called the fake, so a test that never
-// reached it cannot pass.
+// Local stand-ins for outside services. close() throws when nothing called the fake, so a test that awaits it
+// cannot pass without having reached the fake.
 import { generateKeyPairSync, sign } from "node:crypto";
 import type { ProxmoxOptions } from "./proxmox";
 
