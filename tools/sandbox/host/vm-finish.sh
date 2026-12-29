@@ -1,15 +1,21 @@
 #!/usr/bin/env bash
 # vm-finish.sh <gateway | worker>
 # Takes a machine that its setup script has shut down off the build network: no cloud-init, the final cards, the final
-# firewall file. The worker then gets the snapshot "clean", which every run starts from.
+# firewall file. The worker then gets the snapshot "clean", which every run starts from, and the runner its right to it.
+# A worker that has the snapshot is not finished again. Destroy it and start over with vm-build.sh.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/vm-build.sh"   # for its functions
+settings=/etc/pve/qemu-server/@WORKER_ID@.conf
 
 main() {
   local cards said
   machine "$@"
   this_host
   [ "$(qm config "$id" 2>> "$log" | sed -n 's/^name: //p')" = "sandbox-$1" ] || stop "vm-build.sh did not make this machine"
+  # The runner may start such a worker, and a finish that fails would leave it without a filter.
+  if [ "$1" = worker ] && [ "$(grep -cxF '[clean]' "$settings" 2> /dev/null)" != 0 ]; then
+    stop "the worker has the snapshot clean, or its settings cannot be read. Destroy it and build it again"
+  fi
   [ "$(qm status "$id" 2>> "$log")" = "status: stopped" ] || stop "the machine is not off"
 
   # net0 stays on the home side of the gateway, because the gateway's network file goes by the slot of the card.
@@ -29,9 +35,10 @@ main() {
   wait_firewall || stop "the firewall did not take up the machine's file"
 
   if [ "$1" = worker ]; then
-    quiet bash "$here/api-token.sh" --rule || stop "the runner's rule could not be set, see host.log"
-    # Last, because the snapshot also holds the hardware.
+    # After everything above, because the snapshot also holds the hardware.
     quiet qm snapshot "$id" clean || stop "the snapshot could not be made, see host.log"
+    # Last, so that the runner cannot start a worker that is not finished.
+    quiet bash "$here/api-token.sh" --rule || stop "the worker is finished, but the runner's rule could not be set, see host.log. Run api-token.sh --rule"
   fi
   echo "OK the $1 is finished"
 }

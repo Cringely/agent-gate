@@ -2,11 +2,12 @@
 # api-token.sh            makes the runner's role, user and token, and writes the token's value to the file token here
 # api-token.sh --rule     only sets the two access rules again. Destroying the worker takes them away
 # api-token.sh --forget   deletes the file token
+# The first two work only on a worker that vm-finish.sh has finished, because the rules let the runner start it.
 # The value is never printed. The last lines show what the token may do: one path and three permissions.
 set -euo pipefail
 umask 077
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-users=/etc/pve/user.cfg
+users=/etc/pve/user.cfg settings=/etc/pve/qemu-server/@WORKER_ID@.conf
 log=$here/host.log
 user=@RUNNER_USER@@pve name=@RUNNER_TOKEN_NAME@
 role=SandboxRunner privileges="VM.Audit VM.PowerMgmt VM.Snapshot.Rollback"
@@ -50,6 +51,7 @@ main() {
     return
   fi
   [ -r "$users" ] || stop "the list of users cannot be read"
+  grep -qxF '[clean]' "$settings" 2> /dev/null || stop "the worker is not finished, or its settings cannot be read"
   if [ "$*" = "" ]; then
     make_token
   elif known "token:$user!$name"; then
