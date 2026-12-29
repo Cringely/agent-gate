@@ -1,6 +1,7 @@
 // Turns a collected run into a pull request: the patch gate, the checks, the push and the publish tool, in that order.
 // Each step that matters is on file before the next one, so a publish that was cut off can be repeated and makes neither
-// a second commit nor a second pull request. The token is asked for once the gate and the checks have passed the change.
+// a second commit nor a second pull request. The token is asked for only after the gate and the checks have
+// passed the change, once for the push and once for each question to gh.
 import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
