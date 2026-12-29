@@ -52,3 +52,10 @@ Claude Code 2.1.358 on Linux x64, 2026-12-29, a dummy credential, 18 runs, 34 re
 - **Identifiers:** `metadata.user_id` holds a device id, a session id, an account id and the entry point. The account id is empty with a dummy.
 
 Not seen, because the scripted answers never cause them: thinking blocks sent back, images, documents, and a conversation long enough to be compacted. Every run used the default effort, `medium`.
+
+## Patch gate
+
+`gate/gate.ts` holds the rules a patch from the worker is judged by. So far these are functions only, and nothing applies a patch yet. `gate/refused.json` lists the names and trees the sandbox may never change.
+
+- A path may use `A-Z a-z 0-9 . _ / -` and at most 200 characters. A file with any other name cannot be edited from the sandbox. On 2026-12-29 agent-harness-core had no such file among 518.
+- An added line may hold no control, format or other invisible character except a tab. Unusual spaces and private-use characters are not caught.
