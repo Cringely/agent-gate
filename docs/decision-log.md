@@ -150,3 +150,18 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Accepted: a second copy of a private list lies in the state folder, outside every checkout like the first.
 - Choice: only a term that `pre-commit` refuses as a name is passed over for the next one. This narrows the entry above, where a term that got through was passed over as well, although that is the fault the planted term is there to show.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: what a repeated publish does again (agent-harness-core #236)
+
+- Choice: a `publish` that is repeated after the commit is on file goes on at the push. It uses the saved commit and the text in `body.md`, which is written only when the checks have passed it.
+- Rejected: running the checks each time and keeping the first commit. It would see a term added to the list since then, but it takes minutes on a large change and could refuse a change whose branch is public already.
+- Accepted: such a term is not looked for in a repeat. `abandon` and a new run do.
+- Choice: the pinned clone is looked at once more right before the token is read, not only at the end. The checks can take minutes, and the push then starts a hook from that clone which can read the token.
+- Choice: the default branch's head comes from the repository the run works on, because the pinned clone is a clone of the same one. A second question to the clone's own remote would add nothing.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: closing keywords are refused in the whole task (agent-harness-core #236)
+
+- Choice: a task refuses when its check command holds a closing keyword, and also for a keyword that a line break parts from its number and for the form `GH-12`. The command goes into the pull request's text, and the publish tool reads those forms too. It would refuse them after the push, when the branch is public.
+- Rejected: a search in `publish`, because the run would be paid for before anybody hears of the mistake. `publish` reads the kept task with the same rules anyway.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
