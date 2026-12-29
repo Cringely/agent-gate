@@ -374,7 +374,7 @@ test("net-down clears what a stopped net-up left when there is no bridge", () =>
 // vm-build.sh and vm-finish.sh. The image is a small file whose hash the test puts in pins.env.
 const IMAGE = "an image";
 // The host's rule as nft lists it: with counts, and with the four names in an order of its own.
-const listed = (rules: string) => rules.split("\n").slice(2).join("\n").replaceAll("counter drop", "counter packets 7 bytes 588 drop")
+const listed = (rules: string) => rules.split("\n").slice(2).join("\n").replaceAll("counter ", "counter packets 7 bytes 588 ")
   .replace(/\{ (".*") \}/, (_, names: string) => `{ ${names.split(", ").reverse().join(", ")} }`);
 const NFT = FILES["sandbox-host.nft"]!;
 const HOST_RULE = { table: listed(NFT), "nftables.d/sandbox-host.nft": NFT };
@@ -387,9 +387,10 @@ const WRONG_RULE: [string, Record<string, string>][] = [
   ...[...NFT.matchAll(/"[^"]+"(?=[, ]+["}])/g)].map(([name]): [string, Record<string, string>] =>
     [`the loaded rule does not drop ${name}`, { ...HOST_RULE, table: listed(NFT.replace(name, '"other0"')) }]),
   ...rows(NFT).filter((l) => l.endsWith(" drop")).map((line, i): [string, Record<string, string>] => [`the loaded table has lost rule ${i + 1}`, { ...HOST_RULE, table: listed(NFT.replace(line, "")) }]),
+  ...rows(NFT).filter((l) => l.endsWith(" drop")).map((line, i): [string, Record<string, string>] => [`rule ${i + 1} of the loaded table accepts`, { ...HOST_RULE, table: listed(NFT.replace(line, line.replace(/drop$/, "accept"))) }]),
   ["the file the host loads the rule from is an older one", { ...HOST_RULE, "nftables.d/sandbox-host.nft": older("WORKER_ID", "903") }],
 ];
-test("there is a wrong rule for each of the four names and the three lines", () => expect(WRONG_RULE).toHaveLength(11));
+test("there is a wrong rule for each of the four names and two for each of the three lines", () => expect(WRONG_RULE).toHaveLength(14));
 const PINS = `UBUNTU_RELEASE=release-1\nUBUNTU_SHA256=${new Bun.CryptoHasher("sha256").update(IMAGE).digest("hex")}\n`;
 const KEYS = "-----BEGIN SSH HOST KEY KEYS-----\nssh-ed25519 AAAA root@x\n-----END SSH HOST KEY KEYS-----\n";
 const VM = `
@@ -646,4 +647,8 @@ test("the timer runs the watch every 15 minutes, and only once both machines are
 });
 test("host-watch refuses other arguments", () => {
   for (const args of ["stop", "start-gateway x"]) expect(play("host-watch.sh", args, WATCH, WATCH_FILES)).toMatchObject({ code: 2, out: "", calls: [] });
+});
+test.each(["host-watch.sh", "vm-build.sh", "vm-finish.sh"])("%s asks every command for plain English", (script) => {
+  const at = folder(FILES);
+  expect(bash(["-c", `export LC_ALL=POSIX; . '${at}/${script}'; sh -c 'echo "$LC_ALL"'`])).toEqual({ code: 0, out: "C\n", err: "" });
 });
