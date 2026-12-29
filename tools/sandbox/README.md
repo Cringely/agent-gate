@@ -39,7 +39,7 @@ Then wait a few seconds and check that `systemctl is-active broker` on the gatew
 
 ## The runner's config
 
-One JSON file in the operator's private folder, outside every checkout. Copy `config.example.json` and replace every `<placeholder>`. Every key is required and an unknown one refuses. A file with a mistake refuses with `config-invalid` and does not say where. `credentialKind` is the only place a person sets which credential the gateway holds.
+One JSON file in the operator's private folder, outside every checkout. Copy `config.example.json` and replace every `<placeholder>` and the example `vmid`, which must be the worker's. Every key is required and an unknown one refuses. A file with a mistake refuses with `config-invalid` and does not say where. `credentialKind` must name the kind that the gateway and the worker were built with, the argument of their setup scripts. Changing it here changes neither machine.
 
 The git identity, the pinned clone, the term list, the diff limit, the required checks and the reviewer's bot id are not in it. They are read from `config.json` in `publishHome`, which belongs to the publish tool, and from the hub config that file names.
 

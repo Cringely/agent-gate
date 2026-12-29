@@ -106,7 +106,7 @@ describe("checkOutsideCheckout", () => {
 
 describe("terms", () => {
   const ZERO_WIDTH = String.fromCharCode(0x200b), SOFT_HYPHEN = String.fromCharCode(0xad);
-  const terms = (content: string) => {
+  const terms = (content: string | Uint8Array) => {
     const path = join(folder("terms"), "terms.json");
     writeFileSync(path, content);
     return loadTerms(path);
@@ -129,6 +129,12 @@ describe("terms", () => {
     ["nesting too deep to walk", `{"terms":["x"],"y":${"[".repeat(32_000)}${"]".repeat(32_000)}}`],
     ["a file over the size limit", JSON.stringify({ terms: ["x".repeat(70_000)] })],
   ])("%s refuses", (_name, content) => expect(terms(content).ok).toBe(false));
+  // Read leniently, the letter becomes a replacement character and the term then matches nothing.
+  test("a list with a letter outside ASCII loads as UTF-8 and refuses in a legacy Windows encoding", () => {
+    const term = `Ren${String.fromCharCode(0xe9)} Example`, list = JSON.stringify({ terms: [term] });
+    expect(terms(list)).toEqual({ ok: true, terms: [term] });
+    expect(terms(Buffer.from(list, "latin1")).ok).toBe(false);
+  });
   test("a list inside a checkout refuses, and the reason names neither path nor term", () => {
     const dir = folder("terms");
     mkdirSync(join(dir, ".git"));
@@ -172,6 +178,8 @@ describe("toolState", () => {
     ["a file that only .git/info/exclude ignores", (d) => { mkdirSync(join(d, ".git", "info"), { recursive: true }); writeFileSync(join(d, ".git", "info", "exclude"), "*.tsx\n"); writeFileSync(join(d, "frames.tsx"), ""); }],
     ["a folder that ignores itself", (d) => { mkdirSync(join(d, "sub")); writeFileSync(join(d, "sub", ".gitignore"), "*\n"); }],
     ["an edit git was told to overlook", (d) => { git(d, "update-index", "--assume-unchanged", "frames.ts"); writeFileSync(join(d, "frames.ts"), "edited"); }],
+    ["an edit behind a replaced commit", (d) => { const head = git(d, "rev-parse", "HEAD"), other = commit(d, "frames.ts", "edited"); git(d, "update-ref", "HEAD", head); git(d, "replace", head, other); }],
+    ["an index git cannot read, over an edit", (d) => { writeFileSync(join(d, "frames.ts"), "edited"); writeFileSync(join(d, ".git", "index"), "damaged"); }],
     ["an edit under skip-worktree", (d) => { git(d, "update-index", "--skip-worktree", "frames.ts"); writeFileSync(join(d, "frames.ts"), "edited"); }],
   ])("%s makes it dirty", (_name, change) => {
     const dir = repository();
@@ -204,6 +212,7 @@ describe("requireCurrentCheckout", () => {
   test.each<[string, (r: { upstream: string; clone: string }) => void]>([
     ["behind the remote", (r) => { commit(r.upstream, "new.ts", "new"); }],
     ["ahead of the remote", (r) => { commit(r.clone, "new.ts", "new"); }],
+    ["at a branch named like HEAD", (r) => { git(r.upstream, "branch", "a/HEAD", "HEAD~1"); git(r.clone, "reset", "-q", "--hard", "HEAD~1"); }],
     ["with an edit", (r) => writeFileSync(join(r.clone, "frames.ts"), "edited")],
     ["whose remote does not answer", (r) => rmSync(join(r.upstream, ".git"), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })],
     ["without an origin", (r) => { git(r.clone, "remote", "remove", "origin"); }],

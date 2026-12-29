@@ -1,7 +1,8 @@
 // What has to hold before the runner does anything: which variables a child may see, where it runs from, which
 // commit it is, and where the operator's files may lie. Everything here but childEnv's extra and
 // requireCurrentCheckout is copied from agent-harness-core at 69bccf89127916a7d2ab094b197104388307d6c0. Above each
-// part stands the file it came from. A refusal there with a text of its own is a code here.
+// part stands the file it came from. A refusal there with a text of its own is a code here, and a comment says where
+// a check is stricter than its source.
 import { closeSync, existsSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { SandboxRefusal } from "./errors";
@@ -176,7 +177,9 @@ export function loadTerms(path: string): TermsLoad {
       const stat = fstatSync(fd);
       if (!stat.isFile()) return { ok: false, reason: "the term file is not a regular file" };
       if (stat.size > MAX_TERMS_FILE_BYTES) return { ok: false, reason: "the term file is too large" };
-      raw = readFileSync(fd, "utf8");
+      // Not in the source: a list saved in another encoding refuses. Read leniently, its letters outside ASCII become
+      // replacement characters, and a term that holds one matches nothing. A byte-order mark still refuses, as JSON.
+      raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(fd));
     } finally {
       closeSync(fd);
     }
@@ -185,7 +188,7 @@ export function loadTerms(path: string): TermsLoad {
     // In here because it walks the parsed value, and nesting deep enough overflows the stack.
     repeatsKey = hasRepeatedKey(raw, parsed);
   } catch {
-    return { ok: false, reason: "the term file cannot be read as JSON" };
+    return { ok: false, reason: "the term file cannot be read as JSON in UTF-8" };
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return { ok: false, reason: "the term file is not a JSON object" };
   // JSON.parse keeps the last of two "terms" lists, and the first would go unchecked.
@@ -241,8 +244,10 @@ const HIDDEN_INDEX_TAG_RE = /^[a-zS]/;
 
 // A git error fails closed on both fields: an unreadable revision throws, and a status or ls-files
 // read that cannot be read counts as dirty.
-// env is the whole environment of every git child. childEnv() keeps no variable that points git at another repository.
-export function toolState(root: string, env: Record<string, string>): { revision: string; dirty: boolean } {
+// parentEnv is all a git child gets, beside the variable set here. childEnv() keeps no variable that points git at another repository.
+export function toolState(root: string, parentEnv: Record<string, string>): { revision: string; dirty: boolean } {
+  // Not in the source: a replace object would let the files of another commit read as this one, as in gate/gate.ts.
+  const env = { ...parentEnv, GIT_NO_REPLACE_OBJECTS: "1" };
   const rev = Bun.spawnSync(["git", "-C", root, "rev-parse", "HEAD"], { env, stdout: "pipe", stderr: "pipe" });
   const revision = rev.stdout.toString().trim();
   if (rev.exitCode !== 0 || !SHA_RE.test(revision)) throw new SandboxRefusal("tool-stale");

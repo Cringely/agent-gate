@@ -40,7 +40,7 @@ describe("parseConfig", () => {
     ["a node with a slash", (c) => { c.proxmox.node = "a/b"; }], ["a machine number under 100", (c) => { c.proxmox.vmid = 99; }], ["a machine number as text", (c) => { c.proxmox.vmid = "100"; }],
     ["a token id with a line break", (c) => { c.proxmox.tokenId = `a@pve!b${String.fromCharCode(10)}c`; }], ["a token id that already holds the secret", (c) => { c.proxmox.tokenId = "a@pve!b=c"; }],
     ["no secret command", (c) => { c.proxmox.secretCommand = []; }], ["an empty word in the secret command", (c) => { c.proxmox.secretCommand = ["pwsh", ""]; }],
-    ["a relative ssh program", (c) => { c.ssh.program = "ssh"; }], ["a host that reads as an ssh option", (c) => { c.ssh.gateway = "-v"; }],
+    ["a relative ssh program", (c) => { c.ssh.program = "ssh"; }], ["a host that reads as an ssh option", (c) => { c.ssh.gateway = "-v"; }], ["a worker that reads as an ssh option", (c) => { c.ssh.worker = "-v"; }],
     ["a host with a second line", (c) => { c.ssh.worker = `192.0.2.3${String.fromCharCode(10)}ProxyCommand x`; }],
     ["a path with a quote, which would end it in the ssh config", (c) => { c.ssh.keyFile = join(ROOT, 'a"b'); }], ["a path with a hidden character", (c) => { c.paths.publishHome += String.fromCharCode(0x200b); }],
     ["port 0", (c) => { c.probe.port = 0; }], ["port 65536", (c) => { c.probe.port = 65536; }],
