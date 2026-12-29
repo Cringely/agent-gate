@@ -5,10 +5,12 @@
 #
 # Root Bun config is owned before it exists, because adding one would change what "bun test" runs.
 # No wildcards: the publish tool refuses a pattern it cannot read.
+#
+# /tools/sandbox/ is missing on purpose while the sandbox is being built and nothing runs it. The change
+# that makes it usable adds it here, as the sandbox design says.
 /.github/            @Cringely
 /.gitattributes      @Cringely
 /.gitleaks.toml      @Cringely
-/tools/              @Cringely
 /test/               @Cringely
 /CONTRIBUTING.md     @Cringely
 /bunfig.toml         @Cringely
