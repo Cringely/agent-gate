@@ -143,13 +143,23 @@ Claude Code 2.1.358 on Linux x64, 2026-12-29, a dummy credential, 18 runs, 34 re
 
 Not seen, because the scripted answers never cause them: thinking blocks sent back, images, documents, and a conversation long enough to be compacted. Every run used the default effort, `medium`.
 
+## Credential test
+
+2026-12-29, Claude Code 2.1.358 on Linux x64, Sonnet 5.6, an API key of a service account in its own workspace. The client ran in a network namespace whose only route led to a small forwarder, which put the key in place of the dummy. The forwarder was a throwaway script and is not in this repository.
+
+- **It works behind a forwarder:** three runs ended with exit code 0, each with a Bash call that wrote a file and one that read it. A direct request from the namespace to the provider failed.
+- **The key is not in the client:** a search for part of the key found nothing in the client's files and output, or in the environment, arguments and memory of its processes. The same search found the dummy in the client's memory and the key in the forwarder's.
+- **It can be revoked:** the provider answered 401 at the first request after the key was disabled in the Console, at most 12 seconds after the operator reported it. The exact delay was not measured.
+
+A subscription token was not tried.
+
 ## Broker rules
 
 `broker/rules.ts` decides whether one request may go to the model provider, and `broker/rules.json` holds the lists it goes by. Anything not listed is refused.
 
 The names come from `capture/shape.json`. `broker/rules.test.ts` lists the few that no capture could show and that were only read in the provider's docs. For a new Claude Code release, run the captures again, merge the shapes and let that test say what is missing. Never add a tool that the provider runs.
 
-The worker must hold its dummy in `ANTHROPIC_AUTH_TOKEN`. With `CLAUDE_CODE_OAUTH_TOKEN` the client sends the OAuth beta itself, and the rules refuse that. No real credential has been tried yet, and that test may still change this for a subscription.
+The worker must hold its dummy in `ANTHROPIC_AUTH_TOKEN`. With `CLAUDE_CODE_OAUTH_TOKEN` the client sends the OAuth beta itself, and the rules refuse that. Only an API key has been tried against the real provider, so this may still change for a subscription.
 
 ## Broker lease
 
