@@ -574,7 +574,9 @@ describe("a task file", () => {
   const parse = (change: (t: any) => void) => { const t: any = structuredClone(task); change(t); return parseTask(JSON.stringify(t)); };
   test("comes back as it was", () => {
     expect(parse(() => {})).toEqual(task);
-    for (const change of [(t: any) => { t.closes = []; }, (t: any) => { t.title = "x".repeat(72); }, (t: any) => { t.why = "x".repeat(600); }, (t: any) => { t.title = "fix: the example"; }, (t: any) => { t.prompt = `two${LF}lines`; }]) expect(() => parse(change)).not.toThrow();
+    for (const change of [(t: any) => { t.closes = []; }, (t: any) => { t.title = "x".repeat(72); }, (t: any) => { t.why = "x".repeat(600); }, (t: any) => { t.title = "fix: the example"; }, (t: any) => { t.prompt = `two${LF}lines`; },
+      // The publish tool takes these as well.
+      (t: any) => { t.title = "- a list"; }, (t: any) => { t.why = "The file is generated with bun."; }, (t: any) => { t.closes = [9_999_999_999]; }]) expect(() => parse(change)).not.toThrow();
   });
   test.each<[string, (t: any) => void]>([
     ["an unknown key", (t) => { t.note = 1; }], ["a missing key", (t) => { delete t.closes; }], ["an unknown key in the check", (t) => { t.check.cwd = "x"; }],
@@ -584,10 +586,20 @@ describe("a task file", () => {
     // GitHub and the publish tool read these as well, and the body holds the command.
     ["a reason that closes an issue over two lines", (t) => { t.why = `This fixes${LF}#12`; }], ["a title that closes an issue in the old form", (t) => { t.title = "docs: fix GH-12"; }], ["a reason with a wide number sign", (t) => { t.why = `Fixes ${String.fromCharCode(0xff03)}12`; }],
     ["a command that closes an issue", (t) => { t.check.command = ["bun", "test", "-t", "fixes #12"]; }], ["a command that closes one with two words", (t) => { t.check.command = ["echo", "fixes", "#12"]; }],
+    // What the publish tool refuses in a title and in a body.
+    ["a title that is an attribution line", (t) => { t.title = "Co-authored-by: Someone"; }], ["a title that names its generator", (t) => { t.title = "Generated with a tool"; }],
+    ["a reason with an attribution line", (t) => { t.why = `Missing.${LF}> co-authored-by : Someone`; }], ["a reason with a session line", (t) => { t.why = `Missing.${LF}Claude-Session: 1`; }],
+    ["a reason with a generator line", (t) => { t.why = `Missing.${LF}* Generated with a tool`; }], ["a reason with a generator line in wide letters", (t) => { t.why = `${String.fromCharCode(0xff27)}enerated with a tool`; }],
+    ["a reason with a generator line that ends in an accent", (t) => { t.why = `Generated with${String.fromCharCode(0x308)}`; }],
+    ["a reason with a session link", (t) => { t.why = "See https://claude.ai/code/session_1 for more."; }], ["a command with a session link", (t) => { t.check.command = ["echo", "claude.ai/code/session_1"]; }], ["a command that names a generator", (t) => { t.check.command = ["generated", "with", "x"]; }],
+    ...[["the replacement character", 0xfffd], ["half a character", 0xd800]].flatMap(([what, code]): [string, (t: any) => void][] => {
+      const text = `a${String.fromCharCode(code as number)}b`;
+      return [[`a title with ${what}`, (t) => { t.title = text; }], [`a reason with ${what}`, (t) => { t.why = text; }], [`a command with ${what}`, (t) => { t.check.command = [text]; }]];
+    }),
     ["a reason of 601 characters", (t) => { t.why = "x".repeat(601); }], ["a reason with a hidden character", (t) => { t.why = `a${String.fromCharCode(0x200b)}b`; }], ["no reason", (t) => { t.why = " "; }], ["no prompt", (t) => { t.prompt = ""; }], ["a prompt that is no text", (t) => { t.prompt = 1; }],
     ["no command", (t) => { t.check.command = []; }], ["a command word with a line break", (t) => { t.check.command = ["bun", `a${LF}b`]; }], ["a command that is one text", (t) => { t.check.command = "bun test"; }],
     ["no check file", (t) => { t.check.files = []; }], ["a check file with a line break", (t) => { t.check.files = [`a${LF}b`]; }], ["an empty check file", (t) => { t.check.files = [""]; }],
-    ["an issue 0", (t) => { t.closes = [0]; }], ["an issue as text", (t) => { t.closes = ["1"]; }], ["half an issue", (t) => { t.closes = [1.5]; }],
+    ["an issue 0", (t) => { t.closes = [0]; }], ["an issue as text", (t) => { t.closes = ["1"]; }], ["half an issue", (t) => { t.closes = [1.5]; }], ["an issue of 11 digits", (t) => { t.closes = [10_000_000_000]; }],
   ])("with %s refuses", (_name, change) => expect(() => parse(change)).toThrow("task-invalid"));
   test.each([["no JSON", "{"], ["a list", "[]"], ["a repeated key", JSON.stringify(task).replace("{", '{"id":"harness-123",')]])("that is %s refuses", (_name, raw) => expect(() => parseTask(raw)).toThrow(SandboxRefusal));
 });

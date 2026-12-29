@@ -31,24 +31,32 @@ const MB = 1_048_576;
 // From agent-harness-core's tools/pr-review/premerge.ts at 69bccf89127916a7d2ab094b197104388307d6c0.
 // GitHub's closing keywords followed by an issue reference: #N, owner/repo#N, or an issues or pull
 // URL. Matched anywhere, as a substring, so prose like "this closed #120" counts.
-// Not in the source: any white space in between and the form GH-N, which tools/publish/scan.ts there reads as well. A
-// task that passed here and not there would be refused only after the push.
+// Not in the source: any white space in between and the form GH-N, which tools/publish/scan.ts there reads as well.
 const CLOSING_KEYWORD_RE =
   /(close[sd]?|fix(e[sd])?|resolve[sd]?)\s*:?\s*(?:(?:[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)?#|gh-|https?:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/(?:issues|pull)\/)[0-9]+/i;
+// What else tools/publish/scan.ts refuses in a title or a body, whoever the operator is, at
+// bb50244ced89f4c20fc330210d4b18eb76c03171: a session link, an attribution line and text that was not whole. Half a
+// character turns into the replacement character when the body is written to its file.
+const NEVER_PUBLISHED = [
+  CLOSING_KEYWORD_RE, /claude\.ai\/code\/session_/i, /^[ \t>]*co-authored-by[ \t]*:/im, /^[ \t>]*claude-session[ \t]*:/im, /^[^\p{L}\p{N}\n]*generated with\b/imu, /[\uFFFD\p{Cs}]/u,
+];
+// The most digits that tools/publish/cli.ts takes for an issue is ten.
+const MAX_ISSUE = 9_999_999_999;
 
 const text = (accepts: (value: string) => boolean = () => true): Test => (value) => typeof value === "string" && value.trim() !== "" && accepts(value);
-const closesIssue = (value: string) => CLOSING_KEYWORD_RE.test(value.normalize("NFKC"));
+// A task that passed here and not in the publish tool would be refused only after the push. That tool reads both forms too.
+const isPublishable = (value: string) => ![value, value.normalize("NFKC")].some((form) => NEVER_PUBLISHED.some((refused) => refused.test(form)));
 const oneLine = (value: string) => !value.includes("\n") && !hasHiddenCharacter(value);
 const list = (test: Test, min: number): Test => (value) => Array.isArray(value) && value.length >= min && value.every(test);
 const CHECK = { command: list(text(oneLine), 1), files: list(text(oneLine), 1) } satisfies Record<keyof Task["check"], Test>;
 const TASK = {
   id: text((value) => /^[a-z0-9-]{1,40}$/.test(value)),
-  title: text((value) => value.length <= 72 && oneLine(value) && !closesIssue(value)),
-  // This and the command go into the pull request's body, where a keyword closes an issue that closes does not name.
-  why: text((value) => value.length <= 600 && !hasHiddenCharacter(value) && !closesIssue(value)),
+  title: text((value) => value.length <= 72 && oneLine(value) && isPublishable(value)),
+  // This and the command go into the pull request's body.
+  why: text((value) => value.length <= 600 && !hasHiddenCharacter(value) && isPublishable(value)),
   prompt: text(),
-  check: (value) => hasShape(value, CHECK) && !closesIssue((value.command as string[]).join(" ")),
-  closes: list((value) => Number.isSafeInteger(value) && (value as number) > 0, 0),
+  check: (value) => hasShape(value, CHECK) && isPublishable((value.command as string[]).join(" ")),
+  closes: list((value) => Number.isSafeInteger(value) && (value as number) > 0 && (value as number) <= MAX_ISSUE, 0),
 } satisfies Record<keyof Task, Test>;
 
 export function parseTask(raw: string): Task {
