@@ -75,9 +75,10 @@ jobs:
       # The scan reads history, not the working tree, so the tree can be base content at no cost to
       # what is scanned. This stops the checkout (the pull request merge ref) from supplying files
       # that gitleaks or git read from it: .gitleaksignore, .gitattributes (a binary marking blanks
-      # a diff) and any relative [extend] path in the config.
+      # a diff) and any relative [extend] path in the config. A .gitleaksignore already in the base
+      # would survive the checkout and hide findings on every later scan, so it is removed as well.
       - name: Detach the working tree to the base commit
-        run: git checkout -q --detach "${BASE_SHA}"
+        run: git checkout -q --detach "${BASE_SHA}" && rm -f .gitleaksignore
 
       - name: Install Gitleaks
         run: |

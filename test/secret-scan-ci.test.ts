@@ -320,7 +320,8 @@ describe("secret-scan reads its config from the base commit", () => {
 // gitleaks and git read more than the config from the checkout, which is the pull request merge
 // ref: .gitleaksignore (suppresses a finding by fingerprint), .gitattributes (a binary marking
 // blanks a diff) and any relative [extend] path. The scans read commits, not the tree, so the tree
-// is detached to the base commit. Confirmed live against gitleaks 8.30.1: a head-added
+// is detached to the base commit. A .gitleaksignore already in base would still count there, so the
+// step removes it as well. Confirmed live against gitleaks 8.30.1: a head-added
 // .gitleaksignore turns the scan exit 1 into exit 0, and --ignore-gitleaks-allow defeats an
 // inline gitleaks:allow comment.
 describe("secret-scan cannot be steered by files in the checkout", () => {
@@ -351,6 +352,30 @@ describe("secret-scan cannot be steered by files in the checkout", () => {
       g("commit", "-q", "-m", "head adds an ignore file");
       expect(existsSync(join(repo, ".gitleaksignore"))).toBe(true);
       expect(s.run(runOf(loadJob(), DETACH), s.head, g("rev-parse", "HEAD"))).toBe(0);
+      expect(existsSync(join(repo, ".gitleaksignore"))).toBe(false);
+    } finally {
+      rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the detach step removes a .gitleaksignore the base already carries, and fails on a bad base", () => {
+    const s = scratch(0);
+    const repo = join(s.dir, "repo");
+    try {
+      writeFileSync(join(repo, ".gitleaksignore"), "fake:rule:1\n");
+      const g = (...a: string[]) => {
+        const r = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...a], { cwd: repo, stdout: "pipe", stderr: "pipe" });
+        if (!r.success) throw new Error(`git ${a.join(" ")}: ${new TextDecoder().decode(r.stderr)}`);
+        return new TextDecoder().decode(r.stdout).trim();
+      };
+      g("add", ".gitleaksignore");
+      g("commit", "-q", "-m", "base carries an ignore file");
+      const base = g("rev-parse", "HEAD");
+      g("commit", "-q", "--allow-empty", "-m", "head");
+      const script = runOf(loadJob(), DETACH);
+      expect(s.run(script, BOGUS, g("rev-parse", "HEAD"))).not.toBe(0);
+      expect(s.run(script, base, g("rev-parse", "HEAD"))).toBe(0);
+      expect(g("rev-parse", "HEAD")).toBe(base);
       expect(existsSync(join(repo, ".gitleaksignore"))).toBe(false);
     } finally {
       rmSync(s.dir, { recursive: true, force: true });
