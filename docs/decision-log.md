@@ -57,3 +57,14 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Accepted: a tool input or a tool schema with a whole number as a key is refused, and each such request counts as a failure of the run. None of the 34 captured bodies has one. Such a key inside file text is not affected, because its quotes are escaped there.
 - Rejected: a smaller body limit, which would have to be under about 800 KB. A limit on the number of values, because 90,000 of these are enough. The same pattern without a limit on the digits, because it gives up on a string of three million digits and then misses the keys behind it.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: no pictures and no documents (agent-harness-core #236)
+
+- Choice: `image` and `document` leave the content blocks that `tools/sandbox/broker/rules.json` allows. This narrows the entry above about what the capture saw.
+- Why: no capture sent one. The broker expects a cost from a body's size, and a small file of pages can cost many times that, so several such requests at once could pass the budget by far more than one request.
+- Accepted: a task that makes the agent read a picture or a PDF ends in a refusal.
+- Accepted: for text the expected cost is a guess by size too, and nobody has confirmed it as the most a request can cost. So the requests that run at once can still pass the budget together, and not only by one of them.
+- Rejected: holding the price of a full context for each such block, a new estimate that nothing here could confirm.
+- Choice: the kinds of sources and the code that checks them stay, although no block on the lists can carry one now. The day pictures are let in again, an address must not come in with them.
+- Choice: only a successful messages request sets the count of failures in a row back. A successful `count_tokens` is free, so a hostile worker could use one after each failure and never reach the limit.
+- Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.

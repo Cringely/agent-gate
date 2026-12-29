@@ -41,9 +41,7 @@
     "thinking": ["type", "thinking", "signature"],
     "redacted_thinking": ["type", "data"],
     "tool_use": ["type", "id", "name", "input", "caller"],
-    "tool_result": ["type", "tool_use_id", "content", "is_error", "cache_control"],
-    "image": ["type", "source", "cache_control"],
-    "document": ["type", "source", "title", "context", "citations", "cache_control"]
+    "tool_result": ["type", "tool_use_id", "content", "is_error", "cache_control"]
   },
   "sources": {
     "base64": ["type", "media_type", "data"],
