@@ -171,6 +171,7 @@ describe("start", () => {
     ["a gateway with the other credential kind", "config-invalid", () => { remote.kind = "subscription"; }],
     ["a check file that the commit does not have", "task-invalid", () => { given = { ...task, check: { ...task.check, files: ["test/example.test.ts", "test/other.test.ts"] } }; }],
     ["a check folder that the commit does not have", "task-invalid", () => { given = { ...task, check: { ...task.check, files: ["tes/"] } }; }],
+    ["a check file that is only the start of a file's name", "task-invalid", () => { given = { ...task, check: { ...task.check, files: ["test/example"] } }; }],
     ["a home device that is silent from here too", "probe-target", () => { device = "blocked"; }],
     ["a home device that cannot be called", "probe-target", () => { d.homeProbe = async () => { throw new Error("no such name"); }; }],
   ])("%s refuses before the worker is touched and is no failed run", async (_name, code, change) => {
@@ -351,6 +352,21 @@ describe("the repository a run starts from", () => {
     const state = folder();
     git(state, "init", "-q", "--bare", "repo.git");
     expect((await openRepo(state, shared.dir).export(null)).onto).toBe(shared.head);
+  });
+  test("git gets no token from the environment and may not prompt", async () => {
+    // git reads its settings from HOME, and an address of this form has it start a command that sees its environment.
+    const home = folder(), script = join(home, "ssh.sh"), seen = join(home, "env.txt"), slashes = (path: string) => path.replaceAll("\\", "/");
+    writeFileSync(script, `env > '${slashes(seen)}'${LF}exec git upload-pack '${slashes(shared.dir)}'${LF}`);
+    writeFileSync(join(home, ".gitconfig"), `[core]${LF}sshCommand = sh '${slashes(script)}'${LF}[ssh]${LF}variant = simple${LF}`);
+    const { HOME, GH_TOKEN } = process.env, token = crypto.randomUUID();
+    try {
+      Object.assign(process.env, { HOME: home, GH_TOKEN: token });
+      expect((await openRepo(folder(), "git@example.invalid:example.git").export(null)).onto).toBe(shared.head);
+    } finally {
+      for (const [name, value] of Object.entries({ HOME, GH_TOKEN })) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+    const env = readFileSync(seen, "utf8");
+    expect(env).toContain("GIT_TERMINAL_PROMPT=0"); expect(env).not.toContain(token);
   });
   test("a remote or a branch that is not there is an error", async () => {
     for (const [address, branch] of [[join(ROOT, "absent"), null], [shared.dir, "sandbox/absent"]] as const) {
@@ -564,7 +580,7 @@ describe("a task file", () => {
     ["an id that is a path", (t) => { t.id = "../x"; }], ["an id in capitals", (t) => { t.id = "Harness"; }], ["an id of 41 characters", (t) => { t.id = "x".repeat(41); }],
     ["no title", (t) => { t.title = ""; }], ["a title of 73 characters", (t) => { t.title = "x".repeat(73); }], ["a title of two lines", (t) => { t.title = `a${LF}b`; }], ["a title with a hidden character", (t) => { t.title = `a${String.fromCharCode(0x200b)}b`; }],
     ["a title that closes an issue", (t) => { t.title = "docs: fix #12"; }], ["a title that closes one elsewhere", (t) => { t.title = "Resolves owner/example#3"; }], ["a reason that closes an issue", (t) => { t.why = "This closed https://github.com/owner/example/issues/4"; }],
-    ["a reason of 601 characters", (t) => { t.why = "x".repeat(601); }], ["no reason", (t) => { t.why = " "; }], ["no prompt", (t) => { t.prompt = ""; }], ["a prompt that is no text", (t) => { t.prompt = 1; }],
+    ["a reason of 601 characters", (t) => { t.why = "x".repeat(601); }], ["a reason with a hidden character", (t) => { t.why = `a${String.fromCharCode(0x200b)}b`; }], ["no reason", (t) => { t.why = " "; }], ["no prompt", (t) => { t.prompt = ""; }], ["a prompt that is no text", (t) => { t.prompt = 1; }],
     ["no command", (t) => { t.check.command = []; }], ["a command word with a line break", (t) => { t.check.command = ["bun", `a${LF}b`]; }], ["a command that is one text", (t) => { t.check.command = "bun test"; }],
     ["no check file", (t) => { t.check.files = []; }], ["a check file with a line break", (t) => { t.check.files = [`a${LF}b`]; }], ["an empty check file", (t) => { t.check.files = [""]; }],
     ["an issue 0", (t) => { t.closes = [0]; }], ["an issue as text", (t) => { t.closes = ["1"]; }], ["half an issue", (t) => { t.closes = [1.5]; }],

@@ -52,14 +52,14 @@ bun --cwd <empty folder> <checkout>/tools/sandbox/cli.ts <command> --config <abs
 | Command | What it does |
 |---|---|
 | `start --task <id>` | Resets the worker and gives it the task in `<stateDir>/tasks/<id>.json`. `--pr <n>` starts a later round on a pull request that the runner opened |
-| `collect` | Takes the result of a finished job, judges it and resets the worker. It refuses with `still-running` until then |
+| `collect` | Takes the result of a finished job, judges it and resets the worker. While the lease is open it refuses with `still-running` until then, and once the lease has ended it collects an unfinished job as failed |
 | `status` | Says how the run stands |
-| `abandon` | Closes the lease, resets the worker and gives the run up. Repeat it if it fails |
+| `abandon` | Closes the lease, resets the worker and gives the run up. Repeat it if it fails or its line does not say `"lease":"closed"` |
 | `clear-failures` | Lets `start` go on after too many failed runs in a row. It needs the operator's OK each time |
 
 `publish` does not exist yet and refuses.
 
-Each command prints one JSON line and nothing else. It exits with 0 when done, 2 when refused and 1 for anything else. A `collect` whose run failed also exits with 2. `"resetOk":false` means that the worker was not put back, and the next `start` does that first. The files of a run and `runner.log` lie in `<stateDir>/runs/<run>/`. They hold what the agent wrote, so they are for the operator and never for the coordinator.
+Each command prints one JSON line and nothing else. It exits with 0 when done, 2 when refused and 1 for anything else. A `collect` whose run failed also exits with 2. `"resetOk":false` means that the worker was not put back, and the next `start` does that first. The files of a run and `runner.log` lie in `<stateDir>/runs/<run>/`, but an error before a new run is on file goes to the log of the run before it, or to `<stateDir>/runner.log` when there is none. They hold what the agent wrote, so they are for the operator and never for the coordinator.
 
 A task file holds `id`, `title`, `why`, `prompt`, `check` with `command` and `files`, and `closes`, a list of issue numbers. All of it may become public. List the check file and every helper it imports in `files`, and write a path in `command` with `./` in front, because `bun test a.test.ts` also runs `x/a.test.ts`. Exit code 0 of a check is weak evidence, because the check loads code that the agent wrote and that code can end it early.
 
