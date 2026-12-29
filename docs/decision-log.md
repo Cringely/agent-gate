@@ -62,3 +62,11 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Why: `preflight.sh` is sent on stdin and has no file beside it to read, and one place then checks every value. The firewall file used during a build also says `enable: 1`, but lets a machine reach the whole public web, so looking for that line alone would let a half-finished gateway start.
 - Rejected: a values file that each script reads, which would be shell code from outside the repository run as root. Looking only for `enable: 1`.
 - Drafted by: task worker. Decided by: task worker, as a reversible default the coordinator or operator may overturn.
+
+## 2026-12-29: the runner's config is held to more than the plan lists (agent-harness-core #236)
+
+- Choice: beside the plan's rules, `config.ts` refuses a Proxmox address with a login, path or query, a host that begins with a hyphen, a path with a double quote, a token id that holds `=`, and hidden characters anywhere. A wrong config gives the code `config-invalid` and does not say which key.
+- Why: these values end up in a request that carries the token, in an ssh config and on a command line. The refusal type carries a code only, so that no private value can reach the coordinator.
+- Accepted: the operator has to compare a refused file with `config.example.json` by hand.
+- Rejected: a list of the known effort levels, because the pinned client's list was not read here. Any lowercase word passes. An upper limit for `maxDiffBytes`, because the file that owns it already has one.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.

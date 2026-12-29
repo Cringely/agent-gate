@@ -11,6 +11,7 @@ What is here now:
 - `image/worker-setup.sh` builds the worker, and `image/sbx` runs a job on it. See "The worker image".
 - `image/gateway-setup.sh` builds the gateway. See "The gateway image".
 - `host/` prepares the Proxmox host's network and machines and watches them. See "The host scripts".
+- `guard.ts`, `proc.ts` and `config.ts` are the first parts of the runner. See "The runner's config".
 - `codes.ts`, `errors.ts` and `json.ts` are shared by the later parts.
 - `fakes.ts` holds local stand-ins for outside services, for tests.
 
@@ -35,6 +36,12 @@ op read --no-newline <reference> | ssh <gateway-admin> 'install -m 0400 -o broke
 ```
 
 Then wait a few seconds and check that `systemctl is-active broker` on the gateway says `active`. The line above succeeds even when the value is wrong or empty.
+
+## The runner's config
+
+One JSON file in the operator's private folder, outside every checkout. Copy `config.example.json` and replace every `<placeholder>`. Every key is required and an unknown one refuses. A file with a mistake refuses with `config-invalid` and does not say where. `credentialKind` is the only place a person sets which credential the gateway holds.
+
+The git identity, the pinned clone, the term list, the diff limit, the required checks and the reviewer's bot id are not in it. They are read from `config.json` in `publishHome`, which belongs to the publish tool, and from the hub config that file names.
 
 ## The host scripts
 

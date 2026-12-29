@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "repo": "Cringely/agent-harness-core",
+  "credentialKind": "api-key",
+  "agent": { "model": "<model id>", "effort": "high", "maxTurns": 300 },
+  "proxmox": {
+    "url": "https://<host>:8006",
+    "node": "<node>",
+    "vmid": 100,
+    "tokenId": "<user>@pve!<token-name>",
+    "caFile": "<absolute path>",
+    "secretCommand": ["pwsh", "-NoProfile", "-File", "<absolute path>"]
+  },
+  "ssh": {
+    "program": "<absolute path to ssh>",
+    "gateway": "<gateway>",
+    "worker": "<worker>",
+    "keyFile": "<absolute path>",
+    "knownHostsFile": "<absolute path>"
+  },
+  "probe": { "host": "<home device>", "port": 443 },
+  "limits": {
+    "leaseMinutes": 480,
+    "budgetUsd": 10,
+    "maxInFlight": 4,
+    "maxFailures": 10,
+    "maxFailedRuns": 3,
+    "checkSeconds": 1800
+  },
+  "paths": { "stateDir": "<absolute path>", "publishHome": "<absolute path>" }
+}
