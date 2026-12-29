@@ -283,6 +283,11 @@ describe("a later round", () => {
     await refuses(start(d, task, 7), "head-mismatch");
     expect(posts()).toEqual([]); expect(run()).toBeNull();
   });
+  test("a task that is not the pull request's own refuses", async () => {
+    opened();
+    await refuses(start(d, { ...task, id: "harness-124" }, 7), "task-invalid");
+    expect(posts()).toEqual([]); expect(run()).toBeNull();
+  });
   test.each([8, 0, -7, 7.5, NaN, Infinity])("the number %d is not a pull request the runner opened", async (pr) => {
     opened();
     await refuses(start(d, task, pr), "unknown-pr");

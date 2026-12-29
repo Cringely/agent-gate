@@ -159,6 +159,8 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
   if (data.failedInARow >= limits.maxFailedRuns) throw new SandboxRefusal("too-many-failures");
   const pull = pr === null ? null : data.pulls[String(pr)];
   if (pull === undefined) throw new SandboxRefusal("unknown-pr");
+  // publish writes the pull request's text from the task, so another task may not take it over.
+  if (pull !== null && pull.task !== task.id) throw new SandboxRefusal("task-invalid");
   const source = await d.repo.export(pull?.branch ?? null);
   if (pull !== null && source.onto !== pull.head) throw new SandboxRefusal("head-mismatch");   // somebody else pushed
   if (!task.check.files.every((f) => source.files.some((p) => (f.endsWith("/") ? p.startsWith(f) : p === f)))) throw new SandboxRefusal("task-invalid");
