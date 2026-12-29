@@ -69,6 +69,7 @@ export type GateResult = { ok: true; tree: string; files: GateFile[]; diffBytes:
 const stem = (path: string) => path.replace(/(\.[cm]?[jt]sx?)*\.[^.\/]+$/, "");
 // Whether Bun could load a new file in place of a listed one: "h.tsx" for "h.ts", and "h.ts" for "h/index.ts" or for the folder "h/".
 // The path itself is on the list because an import of "./h.data" takes a file of just that name before "h.data.ts".
+// Pass both in lower case. Bun ignores letter case when it looks for an import, so "H" loads in place of "h.ts" too, also in a case-sensitive folder.
 const standsIn = (path: string, listed: string) => [path, stem(path), `${stem(path)}/index`].includes(stem(listed)) || `${stem(path)}/` === listed;
 
 export function runGate(input: GateInput, patch: Uint8Array): GateResult {
@@ -130,7 +131,7 @@ export function runGate(input: GateInput, patch: Uint8Array): GateResult {
 
     // A name that holds the listed one counts, because "bun test a/b.test.ts" also runs x/a/b.test.ts,
     // and a test file can end the whole run with success.
-    const touchesCheck = (path: string, isNew: boolean) => input.checkFiles.some((c) => path.includes(c) || (isNew && standsIn(path, c)));
+    const touchesCheck = (path: string, isNew: boolean) => input.checkFiles.some((c) => path.includes(c) || (isNew && standsIn(path.toLowerCase(), c.toLowerCase())));
     const round = list(git(["diff-tree", "-r", "-z", "--name-status", "--no-renames", input.onto, tree]));
     for (let i = 0; i < round.length; i += 2) if (touchesCheck(round[i + 1]!, round[i] === "A")) return no("check-file-changed");
     // An earlier round had other check files, so what it changed is judged against these too. Only a file listed by its

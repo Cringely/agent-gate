@@ -103,6 +103,8 @@ test("a check file from round one is protected in round two", () => {
 
 test.each([
   ["test/lib.ts", "test/lib/index.ts"], ["test/lib.ts", "test/lib/"], ["test/lib.js.ts", "test/lib.ts"], ["test/lib/index.js.ts", "test/lib/index.ts"], ["test/lib.data", "test/lib.data.ts"],
+  // Bun does not compare letter case when it looks for an import, and none of these pairs is a case clash.
+  ["test/Lib", "test/lib.ts"], ["test/lib", "test/Lib.ts"], ["test/Lib.ts", "test/lib/index.ts"], ["test/Lib.ts", "test/lib/"],
   // "bun test test/check.test.ts" runs these as well, in the same process.
   ["docs/test/check.test.ts", "test/check.test.ts"], ["test/check.test.ts.d/x.test.ts", "test/check.test.ts"], ["docs/test/x.test.ts", "test/"],
 ])("a new %s is refused when the check needs %s", (path, listed) => {
