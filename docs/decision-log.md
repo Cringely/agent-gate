@@ -5,7 +5,7 @@ One entry per consequential choice, written when the choice is made. Entries nam
 ## 2026-12-29: CI starts with two checks (agent-harness-core #236)
 
 - Choice: `bun test` and the Gitleaks scan are the required checks, copied from agent-harness-core with the scan's test. CodeQL is required once it has code to scan.
-- Rejected: agent-harness-core's two Pester jobs, because there is no PowerShell here. A register of security controls now, because there is one control so far. The pull request that adds the broker brings it.
+- Rejected: agent-harness-core's two Pester jobs, because there is no PowerShell here. A register of security controls now, because there is one control so far. The first sandbox pull request adds it.
 - Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
 
 ## 2026-12-29: the sandbox code is owned from the change that makes it usable (agent-harness-core #236)
@@ -23,3 +23,11 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: comments only, which leaves every merge to the operator.
 - Accepted: a wrong approval can merge a flaw. Going back is one setting, and a merge made until then has to be reverted.
 - Drafted by: coordinator. Decided by: operator.
+
+## 2026-12-29: the register of security controls comes with the broker (agent-harness-core #236)
+
+- Choice: the pull request that adds the broker brings the register of security controls. The first entry of this log gave that to the first sandbox pull request.
+- Why: the first sandbox pull request adds the capture tools, and no control that runs. The broker is the first one.
+- Rejected: a register now, which would list nothing that runs.
+- What CodeQL waits for: its default setup needs code on the default branch, which so far holds only the two test files of the secret scan, and the check can be required only after one finished analysis. So it follows the first merge that brings code.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
