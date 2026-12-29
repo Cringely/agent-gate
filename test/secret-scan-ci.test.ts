@@ -109,7 +109,7 @@ describe("secret-scan reads merge commits", () => {
       g("add", "only-in-merge.txt");
       g("commit", "-q", "-m", "merge side");
       const mergeHead = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: repo, stdout: "pipe" }).stdout.toString().trim();
-      expect(s.run(runOf(loadJob(), "Scan commit messages and paths"), s.base, mergeHead)).toBe(0);
+      expect(s.run(withReader("Scan commit messages and paths"), s.base, mergeHead)).toBe(0);
       expect(readFileSync(seen, "utf8")).toContain("only-in-merge.txt");
     } finally {
       rmSync(s.dir, { recursive: true, force: true });
@@ -204,6 +204,24 @@ function scratch(stubExit: number) {
 
 const BOGUS = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
 
+// The canary, the message scan and the binary step all run the script this step writes.
+const withReader = (step: string) => `${runOf(loadJob(), "Write the binary file reader")}\n${runOf(loadJob(), step)}`;
+
+// A stub with the two blind spots of gitleaks 8.30.1 that matter here, both seen with the real binary:
+// stdin that begins with one of these signatures exits 0 unread, and a rule matches plain text only.
+const BLIND_STUB = [
+  "#!/bin/sh",
+  "mode=$1",
+  'while [ $# -gt 0 ]; do [ "$1" = --report-path ] && rp=$2; shift; done',
+  'if [ "$mode" != dir ]; then',
+  '  cat > "$RUNNER_TEMP/in"',
+  '  case "$(head -c 6 "$RUNNER_TEMP/in")" in SQLite | MZ* | %PDF* | %!PS*) exit 0 ;; esac',
+  '  LC_ALL=C grep -aqE \'api_key = "[0-9A-Za-z]{30,}"\' "$RUNNER_TEMP/in" || exit 0',
+  "fi",
+  `printf '[{"RuleID":"generic-api-key"}]' > "$rp"`,
+  "exit 1",
+].join("\n") + "\n";
+
 describe("secret-scan range handling fails closed", () => {
   test("an unresolvable range is refused by the range check and by the message scan", () => {
     const job = loadJob();
@@ -226,7 +244,7 @@ describe("secret-scan range handling fails closed", () => {
   });
 
   test("the message scan passes on exit 0 and fails on a finding (1) or a scanner error (2)", () => {
-    const script = runOf(loadJob(), "Scan commit messages and paths");
+    const script = withReader("Scan commit messages and paths");
     const expected: Array<[number, "pass" | "fail"]> = [
       [0, "pass"],
       [1, "fail"],
@@ -242,6 +260,40 @@ describe("secret-scan range handling fails closed", () => {
         rmSync(s.dir, { recursive: true, force: true });
       }
     }
+  });
+});
+
+// gitleaks stdin exits 0 without reading input whose first bytes look like an application/* type, and a
+// commit subject is the first thing in the piped text. Verified live on gitleaks 8.30.1 with each
+// subject below: piped directly exit 0, behind the reader's newlines exit 1.
+describe("secret-scan reads a commit message whatever it starts with", () => {
+  const STEP = "Scan commit messages and paths";
+  const VALUE = `${["api_", "key"].join("")} = "k8Dj29xPq4Lm7Zt1Wv5Rn3Bc6Hy0Fa2SeQ9"`;
+
+  function runWithMessage(subject: string, body: string, script: string) {
+    const s = scratch(0);
+    writeFileSync(join(s.dir, "rt", "gitleaks"), BLIND_STUB);
+    writeFileSync(join(s.dir, "rt", "message"), `${subject}\n\n${body}\n`);
+    const commit = 'git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -F "$RUNNER_TEMP/message"';
+    try {
+      return s.run(`${commit}\nHEAD_SHA=$(git rev-parse HEAD)\n${script}`, s.base, s.head);
+    } finally {
+      rmSync(s.dir, { recursive: true, force: true });
+    }
+  }
+
+  for (const subject of ["MZ data", "%PDF-1.7 data", "%!PS data"]) {
+    test(`a secret under the subject "${subject}" is found`, () => {
+      expect(runWithMessage(subject, VALUE, withReader(STEP))).not.toBe(0);
+    });
+  }
+
+  test("a message that starts with a signature and holds no secret passes", () => {
+    expect(runWithMessage("MZ data", "hello", withReader(STEP))).toBe(0);
+  });
+
+  test("a failing reader fails the step instead of passing the message unscanned", () => {
+    expect(runWithMessage("Add data", "hello", `printf 'exit 3;' > "$RUNNER_TEMP/blob-text.pl"\n${runOf(loadJob(), STEP)}`)).not.toBe(0);
   });
 });
 
@@ -320,7 +372,8 @@ describe("secret-scan reads its config from the base commit", () => {
 // gitleaks and git read more than the config from the checkout, which is the pull request merge
 // ref: .gitleaksignore (suppresses a finding by fingerprint), .gitattributes (a binary marking
 // blanks a diff) and any relative [extend] path. The scans read commits, not the tree, so the tree
-// is detached to the base commit. Confirmed live against gitleaks 8.30.1: a head-added
+// is detached to the base commit. A .gitleaksignore already in base would still count there, so the
+// step removes it as well. Confirmed live against gitleaks 8.30.1: a head-added
 // .gitleaksignore turns the scan exit 1 into exit 0, and --ignore-gitleaks-allow defeats an
 // inline gitleaks:allow comment.
 describe("secret-scan cannot be steered by files in the checkout", () => {
@@ -351,6 +404,30 @@ describe("secret-scan cannot be steered by files in the checkout", () => {
       g("commit", "-q", "-m", "head adds an ignore file");
       expect(existsSync(join(repo, ".gitleaksignore"))).toBe(true);
       expect(s.run(runOf(loadJob(), DETACH), s.head, g("rev-parse", "HEAD"))).toBe(0);
+      expect(existsSync(join(repo, ".gitleaksignore"))).toBe(false);
+    } finally {
+      rmSync(s.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the detach step removes a .gitleaksignore the base already carries, and fails on a bad base", () => {
+    const s = scratch(0);
+    const repo = join(s.dir, "repo");
+    try {
+      writeFileSync(join(repo, ".gitleaksignore"), "fake:rule:1\n");
+      const g = (...a: string[]) => {
+        const r = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...a], { cwd: repo, stdout: "pipe", stderr: "pipe" });
+        if (!r.success) throw new Error(`git ${a.join(" ")}: ${new TextDecoder().decode(r.stderr)}`);
+        return new TextDecoder().decode(r.stdout).trim();
+      };
+      g("add", ".gitleaksignore");
+      g("commit", "-q", "-m", "base carries an ignore file");
+      const base = g("rev-parse", "HEAD");
+      g("commit", "-q", "--allow-empty", "-m", "head");
+      const script = runOf(loadJob(), DETACH);
+      expect(s.run(script, BOGUS, g("rev-parse", "HEAD"))).not.toBe(0);
+      expect(s.run(script, base, g("rev-parse", "HEAD"))).toBe(0);
+      expect(g("rev-parse", "HEAD")).toBe(base);
       expect(existsSync(join(repo, ".gitleaksignore"))).toBe(false);
     } finally {
       rmSync(s.dir, { recursive: true, force: true });
@@ -414,7 +491,7 @@ describe("secret-scan does not read a scanner failure as a result", () => {
   });
 
   test("the canary needs exit 1 and a finding: a fatal error or an empty report fails", () => {
-    const script = runOf(loadJob(), CANARY);
+    const script = withReader(CANARY);
     const cases: Array<[ReturnType<typeof stubbed>, "pass" | "fail"]> = [
       [stubbed(1, { report: '[{"RuleID":"generic-api-key"}]' }), "pass"],
       [stubbed(1, { stderr: "FTL unable to load gitleaks config" }), "fail"],
@@ -431,6 +508,31 @@ describe("secret-scan does not read a scanner failure as a result", () => {
       for (const [s] of cases) rmSync(s.dir, { recursive: true, force: true });
     }
   });
+
+  // Each broken reader drops one thing a scan relies on: the newlines in front of a message, those in
+  // front of a binary file, then the UTF-16 decoding. The first two are the real reader, except that
+  // input starting with `sig` comes out as it went in.
+  const passing = (sig: string) => `perl -pi -e 's/^(?=print )/if (\\$raw =~ m{^${sig}}) { print \\$raw; exit }\\n/' "$RUNNER_TEMP/blob-text.pl"`;
+  const readers: Array<[string, string, "pass" | "fail"]> = [
+    ["passes with the real reader", ":", "pass"],
+    ["passes with a reader changed for input it never sees", passing("NOSUCH"), "pass"],
+    ["fails when a message reaches the scanner as is", passing("MZ"), "fail"],
+    ["fails when a binary file reaches the scanner as is", passing("SQLite"), "fail"],
+    ["fails when UTF-16 is not decoded", `printf '%s' 'binmode STDIN; binmode STDOUT; print "\\n", <STDIN>;' > "$RUNNER_TEMP/blob-text.pl"`, "fail"],
+  ];
+  for (const [label, change, outcome] of readers) {
+    test(`the canary ${label}`, () => {
+      const s = stubbed(0, {});
+      writeFileSync(join(s.dir, "rt", "gitleaks"), BLIND_STUB);
+      try {
+        const rc = withRt(s)(`${runOf(loadJob(), "Write the binary file reader")}\n${change}\n${runOf(loadJob(), CANARY)}`);
+        if (outcome === "pass") expect(rc).toBe(0);
+        else expect(rc).not.toBe(0);
+      } finally {
+        rmSync(s.dir, { recursive: true, force: true });
+      }
+    });
+  }
 
   // Verified live against gitleaks 8.30.1: a redirected log carries ESC[31mERRESC[0m, which
   // `grep -qw ERR` does not match because the "m" before it is a word character. The stub writes
@@ -453,7 +555,7 @@ describe("secret-scan does not read a scanner failure as a result", () => {
 // `gitleaks git` reads `git log -p`, where a blob with a NUL byte in its first 8000 bytes prints as
 // "Binary files differ" and carries no content, so a secret inside one was never scanned and the job
 // passed (verified live on gitleaks 8.30.1: git mode exit 0, stdin mode exit 1 on the same blob).
-// The binary step pipes each such blob through gitleaks stdin. Failing on any binary is rejected: a
+// The binary step puts each such blob through gitleaks stdin. Failing on any binary is rejected: a
 // legitimate image must pass a clean scan.
 describe("secret-scan reads binary blobs the diff scan skips", () => {
   const STEP = "Scan binary files the diff scan skips";
@@ -484,24 +586,12 @@ describe("secret-scan reads binary blobs the diff scan skips", () => {
       if (!r.success) throw new Error(`git ${a.join(" ")}: ${new TextDecoder().decode(r.stderr)}`);
       return new TextDecoder().decode(r.stdout).trim();
     };
-    // Git Bash ships no iconv. Where the real one is absent, a perl stand-in with the same
-    // `iconv -f ENC -t UTF-8 FILE` contract, failing on a malformed or truncated sequence.
-    if (!Bun.which("iconv")) {
-      writeFileSync(
-        join(s.dir, "rt", "iconv"),
-        [
-          "#!/bin/sh",
-          `exec perl -MEncode -0777 -e 'binmode STDIN; binmode STDOUT; print encode("UTF-8", decode($ARGV[0], <STDIN>, Encode::FB_CROAK))' "$2" < "$5"`,
-        ].join("\n") + "\n",
-      );
-      chmodSync(join(s.dir, "rt", "iconv"), 0o755);
-    }
     for (const [name, body] of Object.entries(files)) writeFileSync(join(repo, name), body);
     g("add", "-A");
     g("commit", "-q", "-m", "add files");
     const head = g("rev-parse", "HEAD");
     const calls = () => (existsSync(seen + ".calls") ? readFileSync(seen + ".calls", "utf8").trim().split("\n").length : 0);
-    return { ...s, head, seen, calls, runStep: () => s.run(runOf(loadJob(), STEP), s.base, head) };
+    return { ...s, head, seen, calls, runStep: () => s.run(withReader(STEP), s.base, head) };
   }
   const NUL = Buffer.from("x\0\napi_key = PLANTED\n");
 
@@ -510,7 +600,7 @@ describe("secret-scan reads binary blobs the diff scan skips", () => {
     try {
       expect(t.runStep()).toBe(0);
       expect(t.calls()).toBe(1);
-      expect(readFileSync(t.seen)).toEqual(NUL);
+      expect(readFileSync(t.seen).includes(NUL)).toBe(true);
     } finally {
       rmSync(t.dir, { recursive: true, force: true });
     }
@@ -539,9 +629,10 @@ describe("secret-scan reads binary blobs the diff scan skips", () => {
 
   // UTF-16 text (Windows PowerShell 5.1 Out-File) is NUL-interleaved, so git lists it as binary and the
   // scanner's UTF-8 rules never match the raw bytes (verified live on gitleaks 8.30.1: raw exit 0,
-  // transcoded exit 1). The step scans the raw blob and a UTF-8 transcoding. Bytes are built from
-  // numeric code units, never from typed escape sequences.
-  const PLANTED = `${["api_", "key"].join("")} = "k8Dj29xPq4Lm7Zt1Wv5Rn3Bc6Hy0Fa2SeQ9"\n`;
+  // decoded exit 1). The step scans the raw blob and its UTF-16 decodings. Bytes are built from
+  // numeric code units, never from typed escape sequences. The text ends in U+0141, whose low byte is
+  // the letter A: deleting NULs instead of decoding turns it into a stray letter beside the value.
+  const PLANTED = `${["api_", "key"].join("")} = "k8Dj29xPq4Lm7Zt1Wv5Rn3Bc6Hy0Fa2SeQ9"${String.fromCharCode(0x141)}\n`;
   function utf16(text: string, bigEndian: boolean, bom: boolean): Buffer {
     const bytes: number[] = bom ? (bigEndian ? [254, 255] : [255, 254]) : [];
     for (const ch of text) {
@@ -557,26 +648,95 @@ describe("secret-scan reads binary blobs the diff scan skips", () => {
     ["UTF-16BE with a BOM", true, true],
     ["UTF-16BE without a BOM", true, false],
   ] as const) {
-    test(`${label} is scanned raw and as UTF-8`, () => {
+    test(`${label} is scanned raw and decoded`, () => {
       const raw = utf16(PLANTED, be, bom);
       const t = withBinaryCommit(0, { "ps.txt": raw });
       try {
         expect(t.runStep()).toBe(0);
-        expect(t.calls()).toBe(2);
+        expect(t.calls()).toBe(1);
         const seen = readFileSync(t.seen);
-        expect(seen.subarray(0, raw.length)).toEqual(raw);
-        expect(seen.subarray(raw.length).toString("utf8").replace(/^﻿/, "")).toBe(PLANTED);
+        expect(seen.includes(raw)).toBe(true);
+        expect(seen.includes(Buffer.from(PLANTED, "utf8"))).toBe(true);
       } finally {
         rmSync(t.dir, { recursive: true, force: true });
       }
     });
   }
 
-  test("UTF-16 that cannot be transcoded fails the step instead of passing unscanned", () => {
-    const cut = Buffer.concat([utf16(PLANTED, false, true), Buffer.from([65])]);
-    const t = withBinaryCommit(0, { "ps.txt": cut });
+  test("UTF-16 cut off in the middle of a character is still read", () => {
+    const t = withBinaryCommit(0, { "ps.txt": Buffer.concat([utf16(PLANTED, false, true), Buffer.from([65])]) });
     try {
-      expect(t.runStep()).not.toBe(0);
+      expect(t.runStep()).toBe(0);
+      expect(readFileSync(t.seen).includes(Buffer.from(PLANTED, "utf8"))).toBe(true);
+    } finally {
+      rmSync(t.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a blob the reader cannot read fails the step instead of passing unscanned", () => {
+    const t = withBinaryCommit(0, { "x.dat": NUL });
+    try {
+      expect(t.run(`printf 'exit 3;' > "$RUNNER_TEMP/blob-text.pl"\n${runOf(loadJob(), STEP)}`, t.base, t.head)).not.toBe(0);
+      expect(t.calls()).toBe(0);
+    } finally {
+      rmSync(t.dir, { recursive: true, force: true });
+    }
+  });
+
+  // The type check reads fixed offsets, the last one 32773 (ISO 9660). With fewer newlines in front, a
+  // signature placed that much early lands on its offset (verified live on gitleaks 8.30.1: "ustar" at
+  // byte 256 behind one newline exits 0, behind 32774 newlines exits 1).
+  test("newlines cover every offset the scanner's type check reads", () => {
+    const t = withBinaryCommit(0, { "x.dat": NUL });
+    try {
+      expect(t.runStep()).toBe(0);
+      expect(readFileSync(t.seen).subarray(0, 32774).every((b) => b === 10)).toBe(true);
+    } finally {
+      rmSync(t.dir, { recursive: true, force: true });
+    }
+  });
+
+  // A header the scanner skips on, a UTF-16 value at any byte offset behind it, and a file git calls
+  // text because its first NUL comes after byte 8000.
+  const HEADER = Buffer.concat([Buffer.from("SQLite format 3"), Buffer.alloc(1), Buffer.alloc(84, 1)]);
+  const LATE = Buffer.from("plain text\n".repeat(800));
+  const hidden: Array<[string, (text: string) => Buffer]> = [["plain text behind a SQLite header", (x) => Buffer.concat([HEADER, Buffer.from(x)])]];
+  for (const be of [false, true]) {
+    for (const pad of [0, 1]) {
+      const kind = `UTF-16${be ? "BE" : "LE"} at an ${pad ? "odd" : "even"} byte`;
+      hidden.push([`${kind} behind a SQLite header`, (x) => Buffer.concat([HEADER, Buffer.alloc(pad, 7), utf16(x, be, false)])]);
+      hidden.push([`${kind} after 8000 bytes of text`, (x) => Buffer.concat([LATE, Buffer.alloc(pad, 120), utf16(x, be, false)])]);
+    }
+  }
+  for (const [label, build] of hidden) {
+    test(`${label} is found`, () => {
+      const t = withBinaryCommit(0, { "x.dat": build(`\n${PLANTED}`) });
+      writeFileSync(join(t.dir, "rt", "gitleaks"), BLIND_STUB);
+      try {
+        expect(t.runStep()).not.toBe(0);
+      } finally {
+        rmSync(t.dir, { recursive: true, force: true });
+      }
+    });
+
+    test(`${label} passes without a secret`, () => {
+      const t = withBinaryCommit(0, { "x.dat": build("\nhello\n") });
+      writeFileSync(join(t.dir, "rt", "gitleaks"), BLIND_STUB);
+      try {
+        expect(t.runStep()).toBe(0);
+        expect(readFileSync(join(t.dir, "rt", "in")).includes(Buffer.from("hello"))).toBe(true);
+      } finally {
+        rmSync(t.dir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  test("an added submodule, which has no blob to read, does not fail the step", () => {
+    const t = withBinaryCommit(0, { "plain.txt": "hello\n" });
+    try {
+      const add = `git update-index --add --cacheinfo 160000,${BOGUS},sub\ngit -c user.name=t -c user.email=t@example.invalid commit -q -m sub\n`;
+      expect(t.run(`${add}HEAD_SHA=$(git rev-parse HEAD)\n${withReader(STEP)}`, t.base, t.head)).toBe(0);
+      expect(t.calls()).toBe(0);
     } finally {
       rmSync(t.dir, { recursive: true, force: true });
     }
@@ -601,7 +761,7 @@ describe("secret-scan reads binary blobs the diff scan skips", () => {
     }
   });
 
-  test("the step runs after the diff scan and is covered by the per-call flag count", () => {
+  test("the step runs after the canary and the diff scan", () => {
     const names = loadJob().steps.map((s) => s.name);
     expect(names.indexOf(STEP)).toBeGreaterThan(names.indexOf("Scan the pull request's commits"));
     expect(names.indexOf(STEP)).toBeGreaterThan(names.indexOf("Scanner canary"));
@@ -646,7 +806,7 @@ describe("secret-scan reads a symlink replaced by a binary file", () => {
       g(null, "commit", "-q", "-m", "symlink becomes a binary file");
       const head = g(null, "rev-parse", "HEAD");
       expect(g(null, "log", "-1", "--name-status", "--format=", head)).toMatch(/^T\s+x$/);
-      expect(s.run(runOf(loadJob(), STEP), base, head)).toBe(0);
+      expect(s.run(withReader(STEP), base, head)).toBe(0);
       expect(readFileSync(seen).toString()).toContain("PLANTED");
     } finally {
       rmSync(s.dir, { recursive: true, force: true });
