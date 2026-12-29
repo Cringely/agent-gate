@@ -18,7 +18,7 @@ One entry per consequential choice, written when the choice is made. Entries nam
 
 ## 2026-12-29: the broker's lists hold what the capture saw (agent-harness-core #236)
 
-- Choice: `tools/sandbox/broker/rules.json` allows the names in `capture/shape.json`, plus the few that the scripted answers could not cause. Those are thinking blocks sent back, images, documents, `citations`, `caller`, a tool typed `custom` and the header of a nested subagent. A test lists them, so any other addition fails until it is declared.
+- Choice: `tools/sandbox/broker/rules.json` allows the names in `capture/shape.json`, plus the few that the scripted answers could not cause. Those are thinking blocks sent back, images, documents, `citations`, `caller`, a tool typed `custom`, the header of a nested subagent and the `count_tokens` endpoint. A test lists them, so any other addition fails until it is declared.
 - Choice: the worker may not send the OAuth beta. The broker adds it in subscription mode.
 - Rejected: keeping names the docs mention and no capture sent, such as `tool_choice`, `temperature`, `output_config.format` and the 1M context beta. A run that needs one is refused with a code, and the name can then be added on evidence.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.

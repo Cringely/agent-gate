@@ -66,7 +66,7 @@ export function checkRequest(req: Incoming, rules: Rules = RULES): Checked {
   if (req.body.length > rules.maxBodyBytes) return no("body-size");
   let body: unknown;
   try {
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(req.body);
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(req.body);
     body = JSON.parse(text);
     if (!isRecord(body) || hasRepeatedKey(text, body)) return no("json");
   } catch {

@@ -28,6 +28,14 @@ test("a plain request passes and the client's credential is dropped", () => {
   expect(r.headers.get("anthropic-version")).toBe("2023-06-01");
 });
 
+test("every listed header goes out with its own value, except exactly these", () => {
+  const dropped = ["accept-encoding", "authorization", "connection", "content-length", "content-type", "host", "x-api-key"];
+  const sent = { ...Object.fromEntries(Object.keys(RULES.headers).map((name) => [name, "v"])), "anthropic-beta": RULES.betas.join(",") };
+  const r = send(good(), { headers: sent });
+  if (!r.ok) throw new Error(r.code);
+  expect(Object.fromEntries(r.headers)).toEqual(Object.fromEntries(Object.entries(sent).filter(([name]) => !dropped.includes(name))));
+});
+
 test.each([
   ["GET", () => code(send(good(), { method: "GET" })), "endpoint"],
   ["the batches endpoint", () => code(send(good(), { path: "/v1/messages/batches" })), "endpoint"],
@@ -44,6 +52,7 @@ test.each([
     return code(send(null, { raw }));
   }, "json"],
   ["text that is not JSON", () => code(send(null, { raw: "{" })), "json"],
+  ["a byte order mark, which a decoder would drop from the text but not from what is sent", () => code(send(null, { raw: String.fromCodePoint(0xfeff) + JSON.stringify(good()) })), "json"],
   ["a list", () => code(send([])), "json"],
   ["a repeated key", () => code(send(null, { raw: `{"tools":[{"type":"web_search_20250305"}],${JSON.stringify(good()).slice(1)}` })), "json"],
   ["mcp servers", () => change((b) => { b.mcp_servers = []; }), "field"],
@@ -58,10 +67,14 @@ test.each([
   }, "tool"],
   ["messages that are not a list", () => change((b) => { b.messages = {}; }), "field"],
   ["an unknown name in a message", () => change((b) => { b.messages[0].extra = 1; }), "field"],
+  ["a message that is not an object", () => change((b) => { b.messages.push("m"); }), "field"],
+  ["content that is one block and not a list", () => change((b) => { b.messages[0].content = { type: "text", text: "t" }; }), "block"],
+  ["a system prompt that is one block and not a list", () => change((b) => { b.system = { type: "text", text: "t" }; }), "block"],
   ["an unknown model", () => change((b) => { b.model = "other"; }), "model"],
   ["an inherited name as model", () => change((b) => { b.model = "constructor"; }), "model"],
   ["no max_tokens", () => change((b) => { delete b.max_tokens; }), "max-tokens"],
   ["max_tokens over the limit", () => change((b) => { b.max_tokens = RULES.maxTokens + 1; }), "max-tokens"],
+  ["a negative max_tokens, which would lower the held cost", () => change((b) => { b.max_tokens = -1; }), "max-tokens"],
   ["web search", () => change((b) => { b.tools.push({ type: "web_search_20260209", name: "w" }); }), "tool"],
   ["web fetch", () => change((b) => { b.tools.push({ type: "web_fetch_20250910", name: "w" }); }), "tool"],
   ["code execution", () => change((b) => { b.tools.push({ type: "code_execution_20250825", name: "c" }); }), "tool"],
@@ -69,16 +82,24 @@ test.each([
   ["an mcp toolset", () => change((b) => { b.tools.push({ type: "mcp_toolset", mcp_server_name: "m" }); }), "tool"],
   ["an unknown tool field", () => change((b) => { b.tools[0].allowed_callers = []; }), "tool"],
   ["tools that are not a list", () => change((b) => { b.tools = {}; }), "tool"],
+  ["a tool that is not an object", () => change((b) => { b.tools.push("t"); }), "tool"],
+  ["a tool whose type is null", () => change((b) => { b.tools[0].type = null; }), "tool"],
   ["an image by address", () => block({ type: "image", source: { type: "url", url: "https://example.test/a.png" } }), "source"],
   ["a stored file", () => block({ type: "document", source: { type: "file", file_id: "f" } }), "source"],
   ["an address beside inline data", () => block({ type: "image", source: { type: "base64", data: "", url: "https://example.test" } }), "source"],
+  ["a source that is a string", () => block({ type: "image", source: "https://example.test/a.png" }), "source"],
+  ["a source that is a list", () => block({ type: "image", source: [{ type: "url", url: "u" }] }), "source"],
+  ["a source without a type", () => block({ type: "image", source: { url: "u" } }), "source"],
   ["an address inside a tool result", () => block({ type: "tool_result", tool_use_id: "t", content: [{ type: "image", source: { type: "url", url: "u" } }] }), "source"],
   ["an address inside a content source inside a tool result", () => block({ type: "tool_result", tool_use_id: "t", content: [{ type: "document", source: { type: "content", content: [{ type: "image", source: { type: "url", url: "u" } }] } }] }), "source"],
   ["a stored file in the system prompt", () => change((b) => { b.system = [{ type: "document", source: { type: "file", file_id: "f" } }]; }), "source"],
   ["an unknown block type", () => block({ type: "container_upload", file_id: "f" }), "block"],
+  ["an inherited name as block type", () => block({ type: "constructor" }), "block"],
+  ["a block that is not an object", () => change((b) => { b.messages[0].content.push("t"); }), "block"],
   ["a provider tool's own block", () => block({ type: "server_tool_use", id: "s", name: "web_search", input: {} }), "block"],
   ["an unknown block field", () => block({ type: "text", text: "t", file_id: "f" }), "block"],
   ["blocks nested past the limit", () => { let b: object = { type: "text", text: "t" }; for (let i = 0; i < 9; i++) b = { type: "tool_result", tool_use_id: "t", content: [b] }; return block(b); }, "block"],
+  ["content sources nested past the limit", () => { let b: object = { type: "text", text: "t" }; for (let i = 0; i < 9; i++) b = { type: "document", source: { type: "content", content: [b] } }; return block(b); }, "block"],
 ])("%s is refused", (_name, run, expected) => expect(run()).toBe(expected));
 
 test("counting tokens needs no max_tokens and is reported as its own kind", () => {
@@ -130,13 +151,17 @@ test("the names on the lists that no capture showed are exactly these", () => {
   const unseen = (allowed: string[], seen: string[] = []) => allowed.filter((name) => !seen.includes(name));
   const unseenEach = (allowed: Record<string, string[]>, seen: Record<string, string[]>) =>
     Object.fromEntries(Object.entries(allowed).map(([key, names]) => [key, unseen(names, seen[key])] as const).filter(([, names]) => names.length > 0));
+  // Every pair of path and query that the rules let through.
+  const endpoints = RULES.endpoints.flatMap((e) => RULES.queries.map((query) => `POST ${e.path}${query}`));
   expect({
+    endpoints: unseen(endpoints, shape.endpoints),
     headers: unseen(Object.keys(RULES.headers), shape.headers), betas: unseen(RULES.betas, shape.betas),
     bodyFields: unseen(RULES.bodyFields, shape.bodyFields), models: unseen(Object.keys(RULES.models), shape.models),
     inner: unseenEach(RULES.inner, shape.inner), messageFields: unseen(RULES.messageFields, shape.messageFields),
     toolTypes: unseen(RULES.toolTypes, shape.toolTypes), toolFields: unseen(RULES.toolFields, shape.toolFields),
     blocks: unseenEach(RULES.blocks, shape.blocks), sources: unseenEach(RULES.sources, shape.sources),
   }).toEqual({
+    endpoints: ["POST /v1/messages/count_tokens?beta=true"],
     headers: ["x-claude-code-parent-agent-id"], betas: [], bodyFields: [], models: [], inner: {}, messageFields: [],
     // The docs' name for a tool the client runs. Leaving the type out, as Claude Code does, means the same.
     toolTypes: ["custom"], toolFields: ["type"],
