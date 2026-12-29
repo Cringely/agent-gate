@@ -100,6 +100,31 @@ jobs:
             git show "${BASE_SHA}:.gitleaks.toml" > "$RUNNER_TEMP/gitleaks.toml" || { echo "::error::cannot read .gitleaks.toml at ${BASE_SHA}"; exit 1; }
           fi
 
+      # gitleaks stdin exits 0 without reading input whose first bytes look like an application/* type
+      # (SQLite, ELF, PE, zip, gzip, PDF), and no rule matches UTF-16. This script turns a blob into
+      # text the rules do read: newlines, the raw bytes, then the bytes decoded as UTF-16 in both byte
+      # orders from an even and an odd start, because UTF-16 inside a binary can begin anywhere.
+      # The type check looks no further than byte 32773 (ISO 9660) and ends with the first chunk that
+      # holds a newline, hence 32774 of them. A single newline would move a signature that sits one
+      # byte early into place. Deleting NULs instead of decoding would leave stray letters where a
+      # non-ASCII character touches a value, and the rules that need a word boundary would miss it.
+      # The canary and the binary step below both run it.
+      - name: Write the binary file reader
+        run: |
+          cat > "$RUNNER_TEMP/blob-text.pl" <<'PERL'
+          use Encode;
+          binmode STDIN;
+          binmode STDOUT;
+          undef $/;
+          my $raw = <STDIN>;
+          defined $raw or die "cannot read the blob\n";
+          print "\n" x 32774, $raw;
+          for my $enc ("UTF-16LE", "UTF-16BE") {
+            for my $at (0, 1) { print "\n", encode("UTF-8", decode($enc, substr($raw, $at))); }
+          }
+          close STDOUT or die "cannot write the text\n";
+          PERL
+
       # A scanner that cannot detect anything passes every pull request. The planted value is
       # assembled at run time, so this file never holds a string a scan would flag, and the
       # check must see it in both a file and a piece of piped text (the commit message path).
@@ -118,6 +143,18 @@ jobs:
           rm -f "$report"
           rc=0; printf 'api_%s = "%s"\n' key "$canary_value" | "$RUNNER_TEMP/gitleaks" stdin --no-banner --ignore-gitleaks-allow --redact --log-level fatal --config "$RUNNER_TEMP/gitleaks.toml" --report-format json --report-path "$report" || rc=$?
           { [ "$rc" -eq 1 ] && jq -e 'length > 0' "$report" > /dev/null; } || { echo "::error::canary text was not detected (gitleaks exit $rc)"; exit 1; }
+          # The binary step's own path. Each form sits behind a SQLite header, which gitleaks skips
+          # when it comes first, and the UTF-16 form starts at an odd byte.
+          for form in plain utf16; do
+            {
+              printf 'SQLite format 3\000\n'
+              printf 'api_%s = "%s"\n' key "$canary_value" | if [ "$form" = utf16 ]; then perl -pe 's/(.)/$1\0/gs'; else cat; fi
+            } > "$canary_dir/blob"
+            rm -f "$report"
+            perl "$RUNNER_TEMP/blob-text.pl" < "$canary_dir/blob" > "$RUNNER_TEMP/bin.text" || { echo "::error::cannot read the $form canary blob"; exit 1; }
+            rc=0; "$RUNNER_TEMP/gitleaks" stdin --no-banner --ignore-gitleaks-allow --redact --log-level fatal --config "$RUNNER_TEMP/gitleaks.toml" --report-format json --report-path "$report" < "$RUNNER_TEMP/bin.text" || rc=$?
+            { [ "$rc" -eq 1 ] && jq -e 'length > 0' "$report" > /dev/null; } || { echo "::error::canary in a binary file was not detected in $form form (gitleaks exit $rc)"; exit 1; }
+          done
 
       # gitleaks exits 0 when its own `git log` fails on a bad range, and an empty commit list
       # makes the message loop below a no-op, so an unresolvable range would otherwise read as a
@@ -164,20 +201,17 @@ jobs:
 
       # gitleaks git reads `git log -p`, and git prints "Binary files differ" with no content for any
       # blob with a NUL byte in its first 8000 bytes (or marked binary in .gitattributes), so the
-      # diff scan never sees a secret in one. Those blobs are found from --numstat, where git shows
-      # them as "-<tab>-", and each is piped through the same rules as stdin. A binary that scans
-      # clean passes: failing on any binary would refuse every image. Deleted paths hold no blob.
-      # UTF-16 text (the Windows PowerShell 5.1 Out-File default, with or without a byte order mark)
-      # is NUL-interleaved, so it lands here, and the UTF-8 and ASCII rules never match across the
-      # NULs. A blob that looks like UTF-16 is therefore scanned a second time, transcoded to UTF-8.
-      # Detection is the byte order mark, or NULs at every other byte of the first 64 bytes (at least
-      # 75 percent of one parity, at most 25 percent of the other). A transcoding failure on such a
-      # blob fails the step: it cannot be shown clean.
+      # diff scan never sees a secret in one. --numstat shows those as "-<tab>-". A file whose first NUL
+      # comes later is text to git, but UTF-16 further down matches no rule in the diff, so every
+      # changed file that holds a NUL anywhere is read here as well. Each goes through the reader above
+      # and then the same rules as stdin. A binary that scans clean passes: failing on any binary would
+      # refuse every image. Deleted paths hold no blob, and neither do submodules.
       - name: Scan binary files the diff scan skips
         run: |
           fail=0
           scan_input() {
-            rc=0; "$RUNNER_TEMP/gitleaks" stdin --no-banner --ignore-gitleaks-allow --redact --log-level fatal --config "$RUNNER_TEMP/gitleaks.toml" --report-format json --report-path "$RUNNER_TEMP/bin.json" < "$1" || rc=$?
+            perl "$RUNNER_TEMP/blob-text.pl" < "$1" > "$RUNNER_TEMP/bin.text" || { echo "::error::cannot read a binary file of commit ${c:0:7}"; exit 1; }
+            rc=0; "$RUNNER_TEMP/gitleaks" stdin --no-banner --ignore-gitleaks-allow --redact --log-level fatal --config "$RUNNER_TEMP/gitleaks.toml" --report-format json --report-path "$RUNNER_TEMP/bin.json" < "$RUNNER_TEMP/bin.text" || rc=$?
             if [ "$rc" -eq 0 ]; then return 0; fi
             fail=1
             if [ "$rc" -eq 1 ] && jq -r --arg c "$c" '.[] | "::error::\(.RuleID) in a binary file of commit \($c[0:7])"' "$RUNNER_TEMP/bin.json"; then return 0; fi
@@ -186,29 +220,18 @@ jobs:
           commits=$(git rev-list "${BASE_SHA}..${HEAD_SHA}") || { echo "::error::commit range does not resolve"; exit 1; }
           for c in $commits; do
             list="$RUNNER_TEMP/binaries.list"
-            git log -1 --diff-merges=first-parent --numstat -z --no-renames --diff-filter=AMT --format= "$c" > "$list" || { echo "::error::cannot read commit ${c:0:7}"; exit 1; }
+            git log -1 --diff-merges=first-parent --numstat -z --no-renames --ignore-submodules=all --diff-filter=AMT --format= "$c" > "$list" || { echo "::error::cannot read commit ${c:0:7}"; exit 1; }
             while IFS= read -r -d '' rec; do
-              case "$rec" in "-"$'\t'"-"$'\t'*) ;; *) continue ;; esac
-              path=${rec#-$'\t'-$'\t'}
+              case "$rec" in *$'\t'*$'\t'*) ;; *) continue ;; esac
+              path=${rec#*$'\t'*$'\t'}
               blob="$RUNNER_TEMP/bin.blob"
               git show "$c:$path" > "$blob" || { echo "::error::cannot read a binary file of commit ${c:0:7}"; exit 1; }
+              case "$rec" in
+                "-"$'\t'*) ;;
+                # Unchanged by deleting NULs means there are none. A failed comparison reads as a NUL.
+                *) if tr -d '\000' < "$blob" | cmp -s - "$blob"; then continue; fi ;;
+              esac
               scan_input "$blob"
-              enc=$(head -c 64 "$blob" | od -An -v -tu1 | awk '
-                { for (i = 1; i <= NF; i++) b[n++] = $i }
-                END {
-                  if (n >= 2 && b[0] == 255 && b[1] == 254) { print "UTF-16LE"; exit }
-                  if (n >= 2 && b[0] == 254 && b[1] == 255) { print "UTF-16BE"; exit }
-                  h = int(n / 2)
-                  if (h < 4) exit
-                  for (i = 0; i < h; i++) { if (b[2 * i] == 0) ez++; if (b[2 * i + 1] == 0) oz++ }
-                  if (oz * 4 >= h * 3 && ez * 4 <= h) print "UTF-16LE"
-                  else if (ez * 4 >= h * 3 && oz * 4 <= h) print "UTF-16BE"
-                }') || { echo "::error::cannot inspect a binary file of commit ${c:0:7}"; exit 1; }
-              if [ -n "$enc" ]; then
-                conv="$RUNNER_TEMP/bin.utf8"
-                iconv -f "$enc" -t UTF-8 "$blob" > "$conv" || { echo "::error::cannot transcode a UTF-16 file of commit ${c:0:7}, so it cannot be scanned"; exit 1; }
-                scan_input "$conv"
-              fi
             done < "$list"
           done
           exit "$fail"
