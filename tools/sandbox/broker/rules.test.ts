@@ -1,0 +1,204 @@
+import { expect, test } from "bun:test";
+import shape from "../capture/shape.json";
+import { RULES, checkRequest, type Rules } from "./rules";
+
+const MODEL = Object.keys(RULES.models)[0]!;
+const good = (): any => ({
+  model: MODEL, max_tokens: 1000, stream: true,
+  system: [{ type: "text", text: "s", cache_control: { type: "ephemeral" } }],
+  messages: [{ role: "user", content: [{ type: "text", text: "~" }] }],
+  tools: [{ name: "Bash", description: "d", input_schema: { type: "object" } }],
+});
+const send = (body: unknown, o: { headers?: Record<string, string>; path?: string; query?: string; method?: string; raw?: string | Uint8Array; rules?: Rules } = {}) =>
+  checkRequest({
+    method: o.method ?? "POST", path: o.path ?? "/v1/messages", query: o.query ?? "?beta=true",
+    headers: new Headers({ "content-type": "application/json", "anthropic-version": "2023-06-01", ...o.headers }),
+    body: o.raw instanceof Uint8Array ? o.raw : new TextEncoder().encode(o.raw ?? JSON.stringify(body)),
+  }, o.rules);
+const code = (r: ReturnType<typeof send>) => (r.ok ? "ok" : r.code);
+const change = (fn: (b: any) => void) => { const b = good(); fn(b); return code(send(b)); };
+const block = (b: object) => change((x) => { x.messages[0].content = [b]; });
+
+test("a plain request passes and the client's credential is dropped", () => {
+  const r = send(good(), { headers: { authorization: "Bearer other", "x-api-key": "other" } });
+  if (!r.ok) throw new Error(r.code);
+  expect(r.kind).toBe("messages");
+  expect(r.headers.get("authorization")).toBeNull();
+  expect(r.headers.get("x-api-key")).toBeNull();
+  expect(r.headers.get("anthropic-version")).toBe("2023-06-01");
+});
+
+test("every listed header goes out with its own value, except exactly these", () => {
+  const dropped = ["accept-encoding", "authorization", "connection", "content-length", "content-type", "host", "x-api-key"];
+  const sent = { ...Object.fromEntries(Object.keys(RULES.headers).map((name) => [name, "v"])), "anthropic-beta": RULES.betas.join(",") };
+  const r = send(good(), { headers: sent });
+  if (!r.ok) throw new Error(r.code);
+  expect(Object.fromEntries(r.headers)).toEqual(Object.fromEntries(Object.entries(sent).filter(([name]) => !dropped.includes(name))));
+});
+
+test.each([
+  ["GET", () => code(send(good(), { method: "GET" })), "endpoint"],
+  ["the batches endpoint", () => code(send(good(), { path: "/v1/messages/batches" })), "endpoint"],
+  ["the files endpoint", () => code(send(good(), { path: "/v1/files" })), "endpoint"],
+  ["a doubled slash", () => code(send(good(), { path: "//v1/messages" })), "endpoint"],
+  ["an unknown query", () => code(send(good(), { query: "?beta=true&x=1" })), "endpoint"],
+  ["an unknown header", () => code(send(good(), { headers: { "x-new": "1" } })), "header"],
+  ["an encoded body", () => code(send(good(), { headers: { "content-encoding": "gzip" } })), "header"],
+  ["an unknown beta beside a known one", () => code(send(good(), { headers: { "anthropic-beta": `${RULES.betas[0]},files-api-2025-04-14` } })), "beta"],
+  ["the broker's own OAuth beta, sent by the worker", () => code(send(good(), { headers: { "anthropic-beta": RULES.oauthBeta } })), "beta"],
+  ["a body over the limit", () => code(send(good(), { rules: { ...RULES, maxBodyBytes: 10 } })), "body-size"],
+  ["a body that is not UTF-8", () => {
+    const raw = new TextEncoder().encode(JSON.stringify(good())); raw[raw.indexOf("~".charCodeAt(0))] = 255;
+    return code(send(null, { raw }));
+  }, "json"],
+  ["text that is not JSON", () => code(send(null, { raw: "{" })), "json"],
+  ["a byte order mark, which a decoder would drop from the text but not from what is sent", () => code(send(null, { raw: String.fromCodePoint(0xfeff) + JSON.stringify(good()) })), "json"],
+  ["a list", () => code(send([])), "json"],
+  ["a repeated key", () => code(send(null, { raw: `{"tools":[{"type":"web_search_20250305"}],${JSON.stringify(good()).slice(1)}` })), "json"],
+  ["mcp servers", () => change((b) => { b.mcp_servers = []; }), "field"],
+  ["a container", () => change((b) => { b.container = "c"; }), "field"],
+  ["an unknown name inside thinking", () => change((b) => { b.thinking = { type: "adaptive", extra: 1 }; }), "field"],
+  ["thinking that is not an object", () => change((b) => { b.thinking = ["adaptive"]; }), "field"],
+  ["an unknown name inside cache_control", () => change((b) => { b.system[0].cache_control.extra = 1; }), "block"],
+  ["a cache_control on a tool", () => change((b) => { b.tools[0].cache_control = { type: "ephemeral" }; }), "tool"],
+  ["an unknown name inside a tool's cache_control, once tools may carry one", () => {
+    const body = good(); body.tools[0].cache_control = { extra: 1 };
+    return code(send(body, { rules: { ...RULES, toolFields: [...RULES.toolFields, "cache_control"] } }));
+  }, "tool"],
+  ["messages that are not a list", () => change((b) => { b.messages = {}; }), "field"],
+  ["an unknown name in a message", () => change((b) => { b.messages[0].extra = 1; }), "field"],
+  ["a message that is not an object", () => change((b) => { b.messages.push("m"); }), "field"],
+  ["content that is one block and not a list", () => change((b) => { b.messages[0].content = { type: "text", text: "t" }; }), "block"],
+  ["a system prompt that is one block and not a list", () => change((b) => { b.system = { type: "text", text: "t" }; }), "block"],
+  ["an unknown model", () => change((b) => { b.model = "other"; }), "model"],
+  ["an inherited name as model", () => change((b) => { b.model = "constructor"; }), "model"],
+  ["no max_tokens", () => change((b) => { delete b.max_tokens; }), "max-tokens"],
+  ["max_tokens over the limit", () => change((b) => { b.max_tokens = RULES.maxTokens + 1; }), "max-tokens"],
+  ["a negative max_tokens, which would lower the held cost", () => change((b) => { b.max_tokens = -1; }), "max-tokens"],
+  ["web search", () => change((b) => { b.tools.push({ type: "web_search_20260209", name: "w" }); }), "tool"],
+  ["web fetch", () => change((b) => { b.tools.push({ type: "web_fetch_20250910", name: "w" }); }), "tool"],
+  ["code execution", () => change((b) => { b.tools.push({ type: "code_execution_20250825", name: "c" }); }), "tool"],
+  ["an undated tool search", () => change((b) => { b.tools.push({ type: "tool_search_tool_regex", name: "t" }); }), "tool"],
+  ["an mcp toolset", () => change((b) => { b.tools.push({ type: "mcp_toolset", mcp_server_name: "m" }); }), "tool"],
+  ["an unknown tool field", () => change((b) => { b.tools[0].allowed_callers = []; }), "tool"],
+  ["tools that are not a list", () => change((b) => { b.tools = {}; }), "tool"],
+  ["a tool that is not an object", () => change((b) => { b.tools.push("t"); }), "tool"],
+  ["a tool whose type is null", () => change((b) => { b.tools[0].type = null; }), "tool"],
+  ["an image by address", () => block({ type: "image", source: { type: "url", url: "https://example.test/a.png" } }), "source"],
+  ["a stored file", () => block({ type: "document", source: { type: "file", file_id: "f" } }), "source"],
+  ["an address beside inline data", () => block({ type: "image", source: { type: "base64", data: "", url: "https://example.test" } }), "source"],
+  ["a source that is a string", () => block({ type: "image", source: "https://example.test/a.png" }), "source"],
+  ["a source that is a list", () => block({ type: "image", source: [{ type: "url", url: "u" }] }), "source"],
+  ["a source without a type", () => block({ type: "image", source: { url: "u" } }), "source"],
+  ["an address inside a tool result", () => block({ type: "tool_result", tool_use_id: "t", content: [{ type: "image", source: { type: "url", url: "u" } }] }), "source"],
+  ["an address inside a content source inside a tool result", () => block({ type: "tool_result", tool_use_id: "t", content: [{ type: "document", source: { type: "content", content: [{ type: "image", source: { type: "url", url: "u" } }] } }] }), "source"],
+  ["a stored file in the system prompt", () => change((b) => { b.system = [{ type: "document", source: { type: "file", file_id: "f" } }]; }), "source"],
+  ["an unknown block type", () => block({ type: "container_upload", file_id: "f" }), "block"],
+  ["an inherited name as block type", () => block({ type: "constructor" }), "block"],
+  ["a block that is not an object", () => change((b) => { b.messages[0].content.push("t"); }), "block"],
+  ["a provider tool's own block", () => block({ type: "server_tool_use", id: "s", name: "web_search", input: {} }), "block"],
+  ["an unknown block field", () => block({ type: "text", text: "t", file_id: "f" }), "block"],
+  ["blocks nested past the limit", () => { let b: object = { type: "text", text: "t" }; for (let i = 0; i < 9; i++) b = { type: "tool_result", tool_use_id: "t", content: [b] }; return block(b); }, "block"],
+  ["content sources nested past the limit", () => { let b: object = { type: "text", text: "t" }; for (let i = 0; i < 9; i++) b = { type: "document", source: { type: "content", content: [b] } }; return block(b); }, "block"],
+])("%s is refused", (_name, run, expected) => expect(run()).toBe(expected));
+
+// The tool's input as text, because JSON.stringify would write an escaped key plain.
+const input = (raw: string) => {
+  const body = JSON.stringify({ ...good(), messages: [{ role: "user", content: [{ type: "tool_use", id: "t", name: "Write", input: "~" }] }] });
+  return code(send(null, { raw: body.replace('"~"', () => raw) }));
+};
+const ESCAPED_9 = `${String.fromCharCode(92)}u0039`;
+test.each([
+  ["one digit", '{"9":0}'],
+  ["the dearest one", '[{"999":0}]'],
+  ["the largest list index", '{"4294967294":0}'],
+  ["written as escapes", `{"${ESCAPED_9.repeat(3)}":0}`],
+  ["half written as escapes", `{"9${ESCAPED_9}9":0}`],
+  ["beside another key, with space before the colon", '{"a":0,"999" :0}'],
+  ["after a very long run of digits, on which a pattern without a limit gives up", `["${"1".repeat(3_000_000)}",{"999":0}]`],
+])("a key that is a number is refused, because it can take a thousand times its size in memory: %s", (_name, raw) => expect(input(raw)).toBe("json"));
+test("numbers in values, in file text and inside longer keys are not such a key", () => {
+  for (const value of [["999", 999, { a: "999" }], { content: JSON.stringify({ 999: 0 }) }, { "9a": 0, a9: 0, "-9": 0, "9.5": 0 }]) expect(input(JSON.stringify(value))).toBe("ok");
+});
+
+test("counting tokens needs no max_tokens and is reported as its own kind", () => {
+  const { max_tokens: _, ...body } = good();
+  const r = send(body, { path: "/v1/messages/count_tokens" });
+  expect(r.ok && [r.kind, r.maxTokens]).toEqual(["count", 0]);
+});
+
+test("words that look like a source inside a tool call are only data", () => {
+  expect(block({ type: "tool_use", id: "t", name: "Write", input: { source: { type: "url", url: "u" }, type: "file" } })).toBe("ok");
+});
+
+test("a system message, a tool of type custom, and what an answer brings back all pass", () => {
+  expect(change((b) => {
+    b.messages.push({ role: "system", content: "s" }, { role: "assistant", content: [
+      { type: "thinking", thinking: "t", signature: "s" }, { type: "redacted_thinking", data: "d" },
+      { type: "tool_use", id: "t", name: "Read", input: {}, caller: { type: "direct" } },
+    ] }, { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: [
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "" } },
+      { type: "document", source: { type: "content", content: [{ type: "text", text: "t" }] } },
+    ] }] });
+    b.tools.push({ type: "custom", name: "Read", input_schema: { type: "object" } });
+  })).toBe("ok");
+});
+
+test("everything the pinned Claude Code was seen to send is allowed", () => {
+  for (const endpoint of shape.endpoints) {
+    const [method, target] = endpoint.split(" ") as [string, string];
+    const url = new URL(target, "http://broker");
+    expect(code(send(good(), { method, path: url.pathname, query: url.search }))).toBe("ok");
+  }
+  for (const name of shape.headers) expect(Object.keys(RULES.headers)).toContain(name);
+  // The broker adds the OAuth beta itself in subscription mode, so a worker has no reason to send it.
+  for (const name of shape.betas) expect([...RULES.betas, RULES.oauthBeta]).toContain(name);
+  for (const name of shape.bodyFields) expect(RULES.bodyFields).toContain(name);
+  for (const name of shape.models) expect(Object.keys(RULES.models)).toContain(name);
+  for (const [type, fields] of Object.entries(shape.blocks)) for (const f of fields as string[]) expect(RULES.blocks[type]).toContain(f);
+  for (const [name, fields] of Object.entries(shape.inner)) for (const f of fields as string[]) expect(RULES.inner[name]).toContain(f);
+  for (const name of shape.messageFields) expect(RULES.messageFields).toContain(name);
+  for (const name of shape.toolFields) expect(RULES.toolFields).toContain(name);
+  // "(none)" is a tool without a type, which the plain request above carries.
+  for (const name of shape.toolTypes) if (name !== "(none)") expect(RULES.toolTypes).toContain(name);
+  for (const [type, fields] of Object.entries(shape.sources)) for (const f of fields as string[]) expect(RULES.sources[type]).toContain(f);
+});
+
+// The scripted answers of the capture could not cause these. They were read in the provider's docs and are not
+// confirmed by a capture. A name that is neither captured nor listed here does not belong in rules.json.
+test("the names on the lists that no capture showed are exactly these", () => {
+  const unseen = (allowed: string[], seen: string[] = []) => allowed.filter((name) => !seen.includes(name));
+  const unseenEach = (allowed: Record<string, string[]>, seen: Record<string, string[]>) =>
+    Object.fromEntries(Object.entries(allowed).map(([key, names]) => [key, unseen(names, seen[key])] as const).filter(([, names]) => names.length > 0));
+  // Every pair of path and query that the rules let through.
+  const endpoints = RULES.endpoints.flatMap((e) => RULES.queries.map((query) => `POST ${e.path}${query}`));
+  expect({
+    endpoints: unseen(endpoints, shape.endpoints),
+    headers: unseen(Object.keys(RULES.headers), shape.headers), betas: unseen(RULES.betas, shape.betas),
+    bodyFields: unseen(RULES.bodyFields, shape.bodyFields), models: unseen(Object.keys(RULES.models), shape.models),
+    inner: unseenEach(RULES.inner, shape.inner), messageFields: unseen(RULES.messageFields, shape.messageFields),
+    toolTypes: unseen(RULES.toolTypes, shape.toolTypes), toolFields: unseen(RULES.toolFields, shape.toolFields),
+    blocks: unseenEach(RULES.blocks, shape.blocks), sources: unseenEach(RULES.sources, shape.sources),
+  }).toEqual({
+    endpoints: ["POST /v1/messages/count_tokens?beta=true"],
+    headers: ["x-claude-code-parent-agent-id"], betas: [], bodyFields: [], models: [], inner: {}, messageFields: [],
+    // The docs' name for a tool the client runs. Leaving the type out, as Claude Code does, means the same.
+    toolTypes: ["custom"], toolFields: ["type"],
+    blocks: {
+      text: ["citations"],
+      thinking: ["type", "thinking", "signature"],
+      redacted_thinking: ["type", "data"],
+      tool_use: ["caller"],
+      image: ["type", "source", "cache_control"],
+      document: ["type", "source", "title", "context", "citations", "cache_control"],
+    },
+    sources: { base64: ["type", "media_type", "data"], text: ["type", "media_type", "data"], content: ["type", "content"] },
+  });
+});
+
+test("no provider-run tool, address, stored file or Fable model is on the lists", () => {
+  expect(RULES.toolTypes).toEqual(["custom"]);
+  expect(Object.keys(RULES.sources).sort()).toEqual(["base64", "content", "text"]);
+  expect(RULES.bodyFields).not.toContain("mcp_servers");
+  expect(Object.keys(RULES.models).filter((id) => id.includes("fable"))).toEqual([]);
+});
