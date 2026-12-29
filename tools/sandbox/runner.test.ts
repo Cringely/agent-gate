@@ -597,7 +597,7 @@ describe("a task file", () => {
     ["a reason with an attribution line", (t) => { t.why = `Missing.${LF}> co-authored-by : Someone`; }], ["a reason with a session line", (t) => { t.why = `Missing.${LF}Claude-Session: 1`; }],
     ["a reason with a generator line", (t) => { t.why = `Missing.${LF}* Generated with a tool`; }], ["a reason with a generator line in wide letters", (t) => { t.why = `${String.fromCharCode(0xff27)}enerated with a tool`; }],
     ["a reason with a generator line that ends in an accent", (t) => { t.why = `Generated with${String.fromCharCode(0x308)}`; }],
-    ["a reason with a session link", (t) => { t.why = "See https://claude.ai/code/session_1 for more."; }], ["a command with a session link", (t) => { t.check.command = ["echo", "claude.ai/code/session_1"]; }], ["a command that names a generator", (t) => { t.check.command = ["generated", "with", "x"]; }],
+    ["a reason with a session link", (t) => { t.why = "See https://claude.ai/code/session_1 for more."; }], ["a reason with a session link in capitals", (t) => { t.why = "See HTTPS://CLAUDE.AI/CODE/SESSION_1 for more."; }], ["a command with a session link", (t) => { t.check.command = ["echo", "claude.ai/code/session_1"]; }], ["a command that names a generator", (t) => { t.check.command = ["generated", "with", "x"]; }],
     ...[["the replacement character", 0xfffd], ["half a character", 0xd800]].flatMap(([what, code]): [string, (t: any) => void][] => {
       const text = `a${String.fromCharCode(code as number)}b`;
       return [[`a title with ${what}`, (t) => { t.title = text; }], [`a reason with ${what}`, (t) => { t.why = text; }], [`a command with ${what}`, (t) => { t.check.command = [text]; }]];
