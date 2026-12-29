@@ -49,7 +49,9 @@ jobs:
     # job was written was of agent-harness-core, not of this repository).
     #
     # Pull requests only. On a push to master the range would be the merge, already scanned as
-    # the pull request, so there is nothing for a push run to add.
+    # the pull request. The one thing it would add is the merge commit's own message, which is
+    # written at merge time and which nothing here scans. The pull request's title, body and branch
+    # name are outside this job as well.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     env:

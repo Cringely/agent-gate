@@ -710,7 +710,7 @@ describe("secret-scan reads binary blobs the diff scan skips", () => {
     }
   });
 
-  test("the step runs after the diff scan and is covered by the per-call flag count", () => {
+  test("the step runs after the canary and the diff scan", () => {
     const names = loadJob().steps.map((s) => s.name);
     expect(names.indexOf(STEP)).toBeGreaterThan(names.indexOf("Scan the pull request's commits"));
     expect(names.indexOf(STEP)).toBeGreaterThan(names.indexOf("Scanner canary"));
