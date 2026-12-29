@@ -55,7 +55,7 @@ Not seen, because the scripted answers never cause them: thinking blocks sent ba
 
 ## Broker rules
 
-`broker/rules.ts` decides whether one request may go to the model provider, and `broker/rules.json` holds the lists it goes by. Anything not listed is refused. Nothing calls it yet.
+`broker/rules.ts` decides whether one request may go to the model provider, and `broker/rules.json` holds the lists it goes by. Anything not listed is refused.
 
 The names come from `capture/shape.json`. `broker/rules.test.ts` lists the few that no capture could show and that were only read in the provider's docs. For a new Claude Code release, run the captures again, merge the shapes and let that test say what is missing. Never add a tool that the provider runs.
 
@@ -63,8 +63,16 @@ The worker must hold its dummy in `ANTHROPIC_AUTH_TOKEN`. With `CLAUDE_CODE_OAUT
 
 ## Broker lease
 
-`broker/lease.ts` is one run's permission to use the model. The runner opens it with a time limit, a budget, a limit on requests at once and a limit on failures in a row. It sits in memory only, so a restart leaves it closed. Nothing calls it yet.
+`broker/lease.ts` is one run's permission to use the model. The runner opens it with a time limit, a budget, a limit on requests at once and a limit on failures in a row. It sits in memory only, so a restart leaves it closed.
 
 - A request gets a ticket, and the most it could cost is held until the ticket is settled. While spent plus held has reached the budget, the next request is told to wait.
 - A lease that ends cuts its running requests. What they cost still counts.
 - `cutOff` in the status says that work was still going on or still wanted when the lease ended.
+
+## Broker server
+
+`broker/main.ts` runs the broker on the gateway. No gateway image exists yet, and it has only answered local stand-ins.
+
+- `broker/server.ts` takes model requests on a network port and lease commands on a local socket. It puts the gateway's credential in place of the client's and reads the cost out of each answer as it passes.
+- `broker/gatectl.ts` is the one command the runner's SSH key can start: `open`, `close`, `status` or `probe`. It prints one line of JSON and exits 0 when done, 2 when refused, 1 when something broke.
+- `broker/probe.ts` shows whether a firewall stops a call. It imports nothing of ours, so it can be copied to the worker alone.
