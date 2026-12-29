@@ -198,7 +198,8 @@ One entry per consequential choice, written when the choice is made. Entries nam
 
 ## 2026-12-29: how the feedback for a later round is read (agent-harness-core #236)
 
-- Choice: the runner asks for the workflow runs of the commit, their jobs and the log of each failed job, one page at a time. A listing ends at its own count or at an empty page, and anything else is an error.
+- Choice: the runner asks for the workflow runs of the commit, their jobs and the log of each failed job, one page at a time. A listing ends at its own count or at an empty page, and anything else is an error, also a count that changes between two pages.
+- Choice: the log of a canceled job is sent too when the failed ones leave a place among the twenty, because GitHub may report a job over its time limit as canceled. That was not checked against a real answer. The text also counts how the workflow runs ended or that they have not, so a commit without a failed job does not read as a good one.
 - Rejected: `gh run view --log-failed`, which gives only the failed steps but keeps the logs in a cache on the workstation. `gh api --paginate` with a filter, because no test here could run what gh does with either.
 - Choice: a log that is too long or gone is named in the text and does not stop the round. Otherwise one noisy test could end every later round of a pull request.
 - Choice: a long text loses its beginning. A job's failure is near the end of its log, and the newest review stands last. Every review is in it, also those on earlier commits, with a word about which it is.

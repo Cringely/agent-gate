@@ -29,10 +29,13 @@ async function ask(gh: GhRead, what: string, path: string, fields?: string[]): P
 // list itself, and only an empty page ends it, because GitHub does not say that a short page is the last one.
 async function list(gh: GhRead, what: string, path: string, key: string | null, fields: string[] = []): Promise<Entry[]> {
   const found = new Map<unknown, Entry>();
+  let count: unknown;
   for (let page = 1; page <= MAX_PAGES; page++) {
     const answer = await ask(gh, what, path, [...fields, `per_page=${PER_PAGE}`, `page=${page}`]);
     const { entries, total } = key === null ? { entries: answer, total: null } : isRecord(answer) ? { entries: answer[key], total: answer.total_count } : {};
-    if (!Array.isArray(entries) || (total !== null && !isWhole(total))) break;
+    if (page === 1) count = total;
+    // Another count on a later page means the same as an id for the second time, see below.
+    if (!Array.isArray(entries) || (total !== null && !isWhole(total)) || total !== count) break;
     // An id for the second time means that the listing moved between two pages, and another entry may have been missed.
     if (!entries.every((entry) => isRecord(entry) && isWhole(entry.id) && !found.has(entry.id) && found.set(entry.id, entry))) break;
     if (total === null ? entries.length === 0 : found.size === total) return [...found.values()];
@@ -59,30 +62,38 @@ export async function readFeedback(repo: string, pr: number, head: string, botUs
 
   const runs = await list(gh, "the workflow runs", `repos/${repo}/actions/runs`, "workflow_runs", [`head_sha=${head}`]);
   if (runs.some((run) => run.head_sha !== head)) throw unreadable("the workflow runs");
-  const failed: Entry[] = [], parts: string[] = [];
+  const failed: Entry[] = [], canceled: Entry[] = [], parts: string[] = [];
   // A run that has not ended can hold a job that failed already.
   for (const run of runs.filter((run) => run.conclusion !== "success")) {
     if (failed.length > MAX_LOGS) break;
-    failed.push(...(await list(gh, "the jobs", `repos/${repo}/actions/runs/${run.id}/jobs`, "jobs")).filter((job) => FAILED.includes(job.conclusion)));
+    const jobs = await list(gh, "the jobs", `repos/${repo}/actions/runs/${run.id}/jobs`, "jobs");
+    failed.push(...jobs.filter((job) => FAILED.includes(job.conclusion)));
+    // A job over its time limit may read as canceled. No real answer has shown which word GitHub uses.
+    canceled.push(...jobs.filter((job) => job.conclusion === "cancelled"));
   }
-  if (failed.length > MAX_LOGS) parts.push(`More jobs failed than the ${MAX_LOGS} whose logs are here.\n`);
-  for (const job of failed.slice(0, MAX_LOGS)) {
+  if (failed.length + canceled.length > MAX_LOGS) parts.push(`More jobs failed or were canceled than the ${MAX_LOGS} whose logs are here.\n`);
+  // A canceled job gets only a place that no failed one needs, and stands first, where a text that is too long is cut.
+  for (const job of [...canceled.slice(0, Math.max(0, MAX_LOGS - failed.length)), ...failed.slice(0, MAX_LOGS)]) {
     // One log that is too long or gone must not end every later round, so this read alone may fail.
     const log = await gh(question(`repos/${repo}/actions/jobs/${job.id}/logs`), MAX_ANSWER_BYTES);
-    parts.push(part(`The log of the failed job "${job.name}"`, log === null ? "It could not be read, or it is too long." : lastOf(log, MAX_LOG_BYTES)));
+    parts.push(part(`The log of the ${job.conclusion === "cancelled" ? "canceled" : "failed"} job "${job.name}"`, log === null ? "It could not be read, or it is too long." : lastOf(log, MAX_LOG_BYTES)));
   }
+  // How the runs stand, because a commit without a failed job may have runs that are not over or never got to one.
+  const states = runs.map((run) => (run.status === "completed" ? `ended as ${run.conclusion}` : "not ended yet"));
+  parts.push(part("The workflow runs on this commit", [...new Set(states)].map((state) => `${states.filter((other) => other === state).length} ${state}`).join("\n") || "There are none."));
 
   // By number. A login can be changed, and another account can then take it.
   const written = async (what: string, path: string) => (await list(gh, what, `repos/${repo}/pulls/${pr}/${path}`, null))
     .flatMap((entry) => (isRecord(entry.user) && entry.user.id === botUserId && typeof entry.body === "string" && entry.body.trim() !== "" ? [{ ...entry, body: entry.body }] : []));
   const by = (commit: unknown) => `The reviewer on ${commit === head ? "this" : "an earlier"} commit`;
+  const before = parts.length;
   for (const comment of (await written("the comments", "comments")) as (Entry & { body: string })[]) {
     parts.push(part(`${by(comment.original_commit_id)}, ${comment.path}${isWhole(comment.line) ? ` line ${comment.line}` : ""}`, comment.body));
   }
   for (const review of (await written("the reviews", "reviews")) as (Entry & { body: string })[]) parts.push(part(by(review.commit_id), review.body));
 
-  const all = parts.length === 0 ? "No job failed on this commit, and the reviewer wrote nothing.\n" : parts.join("\n");
-  return new TextEncoder().encode(lastOf(new TextEncoder().encode(all), MAX_FEEDBACK_BYTES));
+  if (parts.length === before) parts.push("The reviewer wrote nothing.\n");
+  return new TextEncoder().encode(lastOf(new TextEncoder().encode(parts.join("\n")), MAX_FEEDBACK_BYTES));
 }
 
 export async function checkResults(repo: string, head: string, required: string[], gh: GhRead): Promise<{ checks: CheckResult[]; others: number }> {

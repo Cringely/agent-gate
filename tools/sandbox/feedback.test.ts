@@ -88,7 +88,7 @@ describe("the feedback of a pull request", () => {
     const all = await feedback();
     const places = ["log eleven", "log thirteen", "log thirty-one", "first comment", "second comment", "first review", "second review"].map((words) => all.indexOf(words));
     expect(places).toEqual([...places].sort((a, b) => a - b)); expect(places[0]).toBeGreaterThan(0);
-    expect(all).not.toContain("log twelve"); expect(all).not.toContain("log thirty-two");
+    expect(all).not.toContain("log twelve"); expect(all).not.toContain("log thirty-two"); expect(all).not.toContain("wrote nothing");
     expect(all).toContain(`The reviewer on an earlier commit:${LF}first review`); expect(all).toContain(`The reviewer on this commit:${LF}second review`);
     expect(all).toContain(`The reviewer on this commit, docs/a.md line 3:${LF}second comment`); expect(all).toContain(`The reviewer on an earlier commit, docs/a.md:${LF}first comment`);
   });
@@ -101,7 +101,31 @@ describe("the feedback of a pull request", () => {
   });
   test("says so when there is nothing", async () => {
     github.reviews = [review(1, "")];
-    expect(await feedback()).toBe(`No job failed on this commit, and the reviewer wrote nothing.${LF}`);
+    expect(await feedback()).toBe(["The workflow runs on this commit:", "There are none.", "", "The reviewer wrote nothing.", ""].join(LF));
+  });
+  test.each<[string, unknown[], string[]]>([
+    ["ended well", [run(1, "success"), run(2, "success")], ["2 ended as success"]], ["is still going", [run(1, null)], ["1 not ended yet"]],
+    ["waits for its turn", [{ ...run(1, null), status: "queued" }], ["1 not ended yet"]], ["was canceled", [run(1, "cancelled")], ["1 ended as cancelled"]],
+    ["was never let start", [run(1, "action_required"), run(2, "startup_failure")], ["1 ended as action_required", "1 ended as startup_failure"]],
+    ["failed without a job", [run(1, "failure"), run(2, "success"), run(3, null)], ["1 ended as failure", "1 ended as success", "1 not ended yet"]],
+  ])("says how it stands when a run %s, and never that no job failed", async (_name, runs, lines) => {
+    github.runs = runs; github.jobs = { 1: [], 2: [], 3: [] };
+    const all = await feedback();
+    expect(all).toStartWith(["The workflow runs on this commit:", ...lines, ""].join(LF)); expect(all).not.toContain("No job failed");
+  });
+  test("a job that ran out of time can read as canceled, so its log is there too, before those of the failed ones", async () => {
+    github.runs = [run(1, "failure"), run(2, "cancelled")]; github.jobs = { 1: [job(11, "failure")], 2: [job(21, "cancelled"), job(22, "skipped")] };
+    github.logs = { 11: "log eleven", 21: "log twenty-one", 22: "log twenty-two" };
+    const all = await feedback();
+    expect(all).toStartWith(`The log of the canceled job "job 21":${LF}log twenty-one`); expect(all).toContain(`The log of the failed job "job 11":${LF}log eleven`);
+    expect(all).not.toContain("log twenty-two"); expect(all).toContain(["1 ended as failure", "1 ended as cancelled"].join(LF));
+  });
+  test("canceled jobs never take the place of a failed one", async () => {
+    github.runs = [run(1, "cancelled"), run(2, "failure")];
+    github.jobs = { 1: Array.from({ length: 30 }, (_, n) => job(100 + n, "cancelled")), 2: Array.from({ length: 19 }, (_, n) => job(200 + n, "failure")) };
+    const all = await feedback();
+    expect(all.match(/The log of the failed job/g)).toHaveLength(19); expect(all.match(/The log of the canceled job/g)).toHaveLength(1);
+    expect(all).toContain("More jobs failed or were canceled than the 20 whose logs are here.");
   });
   test("has no terminal sequences", async () => {
     github.reviews = [review(1, `${ESC}[2Ja finding`)];
@@ -162,10 +186,10 @@ describe("the feedback of a pull request", () => {
     const many = (count: number) => { github.jobs = { 1: Array.from({ length: count }, (_, n) => job(100 + n, "failure")) }; };
     github.runs = [run(1, "failure")]; github.logs = Object.fromEntries(Array.from({ length: 30 }, (_, n) => [100 + n, `log ${100 + n}.`]));
     many(20);
-    expect(await feedback()).not.toContain("More jobs failed");
+    expect(await feedback()).not.toContain("More jobs");
     many(21);
     const all = await feedback();
-    expect(all).toContain("More jobs failed than the 20 whose logs are here."); expect(all).toContain("log 119."); expect(all).not.toContain("log 120.");
+    expect(all).toContain("More jobs failed or were canceled than the 20 whose logs are here."); expect(all).toContain("log 119."); expect(all).not.toContain("log 120.");
   });
   test("a long log loses its beginning and not the review, and says so", async () => {
     github.runs = [run(1, "failure")]; github.jobs = { 1: [job(11, "failure"), job(12, "failure")] };
@@ -219,6 +243,12 @@ describe("the checks of a commit", () => {
   test("a failure on the second page counts", async () => {
     github.checkRuns = [...Array.from({ length: 100 }, (_, n) => check(n + 1, "lint", "success")), check(101, "test", "failure")];
     expect(await results()).toEqual({ checks: [{ name: "test", result: "failure" }], others: 100 });
+  });
+  test("a failed check that falls out between two pages is an error and no success", async () => {
+    const all = [...Array.from({ length: 100 }, (_, n) => check(n + 1, "lint", "success")), check(101, "test", "failure"), check(102, "test", "success")];
+    // The first one is gone when the second page is read, so the failed one has moved to the first page.
+    github.instead[`commits/${HEAD}/check-runs`] = (page) => JSON.stringify(page === 1 ? { total_count: 102, check_runs: all.slice(0, 100) } : { total_count: 101, check_runs: all.slice(101) });
+    await breaks(results(), "the checks");
   });
   test.each<[string, (page: number) => string | null]>([
     ["cannot be read", () => null], ["are fewer than GitHub counts", (page) => JSON.stringify({ total_count: 2, check_runs: page === 1 ? [check(1, "test", "success")] : [] })],
