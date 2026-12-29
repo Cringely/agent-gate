@@ -60,3 +60,11 @@ Not seen, because the scripted answers never cause them: thinking blocks sent ba
 The names come from `capture/shape.json`. `broker/rules.test.ts` lists the few that no capture could show and that were only read in the provider's docs. For a new Claude Code release, run the captures again, merge the shapes and let that test say what is missing. Never add a tool that the provider runs.
 
 The worker must hold its dummy in `ANTHROPIC_AUTH_TOKEN`. With `CLAUDE_CODE_OAUTH_TOKEN` the client sends the OAuth beta itself, and the rules refuse that. No real credential has been tried yet, and that test may still change this for a subscription.
+
+## Broker lease
+
+`broker/lease.ts` is one run's permission to use the model. The runner opens it with a time limit, a budget, a limit on requests at once and a limit on failures in a row. It sits in memory only, so a restart leaves it closed. Nothing calls it yet.
+
+- A request gets a ticket, and the most it could cost is held until the ticket is settled. While spent plus held has reached the budget, the next request is told to wait.
+- A lease that ends cuts its running requests. What they cost still counts.
+- `cutOff` in the status says that work was still going on or still wanted when the lease ended.
