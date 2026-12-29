@@ -1,0 +1,18 @@
+# Paths where an approval by the reviewer App must not be enough to merge. The default ruleset asks for a
+# code-owner review on them. The operator is the only owner and cannot approve pull requests they
+# opened, so these merges go through the administrator bypass, on the operator's order. The
+# "CI required" ruleset has no bypass, so its checks hold on every merge.
+#
+# Root Bun config is owned before it exists, because adding one would change what "bun test" runs.
+# No wildcards: the publish tool refuses a pattern it cannot read.
+/.github/            @Cringely
+/.gitattributes      @Cringely
+/.gitleaks.toml      @Cringely
+/tools/              @Cringely
+/test/               @Cringely
+/CONTRIBUTING.md     @Cringely
+/bunfig.toml         @Cringely
+/package.json        @Cringely
+/tsconfig.json       @Cringely
+/bun.lock            @Cringely
+/bun.lockb           @Cringely
