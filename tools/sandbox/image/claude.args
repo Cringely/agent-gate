@@ -1,0 +1,13 @@
+-p
+--permission-mode
+bypassPermissions
+--permission-prompts
+none
+--strict-mcp-config
+--no-session-persistence
+--disallowedTools
+WebSearch
+WebFetch
+--output-format
+stream-json
+--verbose

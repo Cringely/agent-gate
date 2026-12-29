@@ -1,0 +1,73 @@
+# Sandbox
+
+For running an unattended agent in a virtual machine that holds no credential and reaches only a model broker. **It is not usable yet.** There is no broker, patch gate, runner or machine image.
+
+What is here now:
+
+- `capture/` records what Claude Code sends, so that the broker's rules can be written from it. `capture/shape.json` is the merged result of the runs below, made with `capture/merge.ts`.
+- `image/claude.env` and `image/claude.args` are the environment and flags that the capture and the worker image share.
+- `codes.ts`, `errors.ts` and `json.ts` are shared by the later parts.
+- `fakes.ts` holds local stand-ins for outside services, for tests.
+
+## Run a capture
+
+A capture runs a real Claude Code binary against a local server, inside a network namespace with no route out, with a dummy credential. It needs Linux, root, `/usr/local/bin/bun`, `ip`, `runuser`, `pkill` and `strace`.
+
+```bash
+sudo <checkout>/tools/sandbox/capture/run.sh <claude binary> <model> <out dir> <scenario> ANTHROPIC_AUTH_TOKEN [home to copy] [work folder to copy]
+```
+
+The fifth argument names the variable that holds the dummy.
+
+- Give every path in full, because the script changes folder part way. It refuses one that does not start with `/`.
+- The script runs Claude Code as the user `capture`. If there is none, it creates a system user of that name without a home or a login shell. That user must be able to read the checkout, the binary, bun and the folder you start from.
+- The out dir must not exist yet. The script makes it.
+- Run one at a time. Two would use the same network namespace.
+- The turn limit is 6. `sudo TURNS=1 ...` changes it.
+
+| Scenario | What the server answers |
+|---|---|
+| `bash` | A Bash call, then text |
+| `subagent` | A call of the agent tool, then text |
+| `subagent-fable` | The same, asking for the `fable` model |
+| `subagent-payload` | The same with worktree isolation, which agent-harness-core's own hooks demand |
+| `websearch` | A WebSearch call, then text |
+| `count-missing` | As `bash`, with 404 on `count_tokens` |
+| `status-400`, `status-401`, `status-403`, `status-429`, `status-529` | That status every time, with `x-should-retry: false` |
+
+The out dir gets `shape.json`, `claude.jsonl`, `claude.err` and `exit`. Its `requests` folder gets `<n>.json` for each request, `<n>.body` with the body exactly as sent, and `connect.log`. `shape.json` holds endpoints, names, model ids, beta values and type strings, never message text or the value of any other header. Treat the whole out dir as private and keep it out of every repository: the requests hold a system prompt, and nothing has checked the shape yet.
+
+## Merge the shapes
+
+```bash
+bun tools/sandbox/capture/merge.ts <term list> <out dir>/shape.json... > <new file> && mv <new file> tools/sandbox/capture/shape.json
+```
+
+The committed `shape.json` comes only from this command. That is a rule, not something enforced. A test fails only on a hand edit that breaks the form or adds a character outside printable ASCII. The command refuses a string that is not printable ASCII and holds every string of the merged shape against the operator's term list, a file of the form `{"terms": ["..."]}` that lies outside every git checkout and is named by its full path. If a string is refused or holds a term, or the list or a shape cannot be used, it prints no shape and exits with 1. Never redirect it straight onto `shape.json`, because a refusal would leave that file empty.
+
+## What the capture showed
+
+Claude Code 2.1.358 on Linux x64, 2026-12-29, a dummy credential, 18 runs, 34 requests: Opus 5.6, Sonnet 5.6, Haiku 5.5, a turn limit of 1, every scenario above, and two runs with the agent-harness-core payload installed.
+
+- **Endpoint:** only `POST /v1/messages?beta=true`. `count_tokens` was never called.
+- **Credential:** `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN` are sent as `authorization`, `ANTHROPIC_API_KEY` as `x-api-key`.
+- **Beta values:** the same three for every model. `CLAUDE_CODE_OAUTH_TOKEN` adds `oauth-2025-04-20`, and one more tool, `RemoteTrigger`.
+- **Tools:** none that the provider runs. WebSearch was not in the list, and asking for it sent no such tool.
+- **Roles:** `user`, `assistant` and also `system` inside `messages`. A role check that forgets the last one would refuse every request.
+- **Refusals:** 401, 403, 429 and 529 end the run after one request when the answer says not to retry. 400 costs one more request. All of them exit 1.
+- **Turn limit:** a run stopped by it exits 1.
+- **Subagents:** they send `x-claude-code-agent-id`. The `fable` alias asks for a Fable model by default, so `claude.env` points it at Opus.
+- **Payload:** neither the main agent nor a subagent sent a new field, header or beta value. Something in it looks up a name through DNS, and the lookup failed.
+- **Identifiers:** `metadata.user_id` holds a device id, a session id, an account id and the entry point. The account id is empty with a dummy.
+
+Not seen, because the scripted answers never cause them: thinking blocks sent back, images, documents, and a conversation long enough to be compacted. Every run used the default effort, `medium`.
+
+## Credential test
+
+2026-12-29, Claude Code 2.1.358 on Linux x64, Sonnet 5.6, an API key of a service account in its own workspace. The client ran in a network namespace whose only route led to a small forwarder, which put the key in place of the dummy. The forwarder was a throwaway script and is not in this repository.
+
+- **It works behind a forwarder:** three runs ended with exit code 0, each with a Bash call that wrote a file and one that read it. A direct request from the namespace to the provider failed.
+- **The key is not in the client:** a search for part of the key found nothing in the client's files and output, or in the environment, arguments and memory of its processes. The same search found the dummy in the client's memory and the key in the forwarder's.
+- **It can be revoked:** the provider answered 401 at the first request after the key was disabled in the Console, at most 12 seconds after the operator reported it. The exact delay was not measured.
+
+A subscription token was not tried.
