@@ -576,7 +576,7 @@ describe("a task file", () => {
     expect(parse(() => {})).toEqual(task);
     for (const change of [(t: any) => { t.closes = []; }, (t: any) => { t.title = "x".repeat(72); }, (t: any) => { t.why = "x".repeat(600); }, (t: any) => { t.title = "fix: the example"; }, (t: any) => { t.prompt = `two${LF}lines`; },
       // The publish tool takes these as well.
-      (t: any) => { t.title = "- a list"; }, (t: any) => { t.why = "The file is generated with bun."; }, (t: any) => { t.closes = [9_999_999_999]; }]) expect(() => parse(change)).not.toThrow();
+      (t: any) => { t.title = "docs: name @types/node and a lone @ sign"; }, (t: any) => { t.title = "- a list"; }, (t: any) => { t.why = "The file is generated with bun."; }, (t: any) => { t.closes = [9_999_999_999]; }]) expect(() => parse(change)).not.toThrow();
   });
   test.each<[string, (t: any) => void]>([
     ["an unknown key", (t) => { t.note = 1; }], ["a missing key", (t) => { delete t.closes; }], ["an unknown key in the check", (t) => { t.check.cwd = "x"; }],
@@ -586,6 +586,12 @@ describe("a task file", () => {
     // GitHub and the publish tool read these as well, and the body holds the command.
     ["a reason that closes an issue over two lines", (t) => { t.why = `This fixes${LF}#12`; }], ["a title that closes an issue in the old form", (t) => { t.title = "docs: fix GH-12"; }], ["a reason with a wide number sign", (t) => { t.why = `Fixes ${String.fromCharCode(0xff03)}12`; }],
     ["a command that closes an issue", (t) => { t.check.command = ["bun", "test", "-t", "fixes #12"]; }], ["a command that closes one with two words", (t) => { t.check.command = ["echo", "fixes", "#12"]; }],
+    // The title is the message of the pushed commit, so an address in it would be public before the publish tool looks.
+    ...[["an email address", "someone@example.org"], ["an address in brackets", "<someone@example.org>"], ["an address without a dot", "root@example"], ["an address in quotes", '"some one"@example.org'],
+      ["a wide sign in an address", `someone${String.fromCharCode(0xff20)}example.org`], ["a small sign in an address", `someone${String.fromCharCode(0xfe6b)}example.org`],
+      ["an address in wide letters", "someone@example.org".replace(/./g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0))],
+      ["an address split by hidden characters", ["some", "one", "@", "example.org"].join(String.fromCharCode(0x200b))],
+    ].map(([what, text]): [string, (t: any) => void] => [`a title with ${what}`, (t) => { t.title = `docs: ask ${text} first`; }]),
     // What the publish tool refuses in a title and in a body.
     ["a title that is an attribution line", (t) => { t.title = "Co-authored-by: Someone"; }], ["a title that names its generator", (t) => { t.title = "Generated with a tool"; }],
     ["a reason with an attribution line", (t) => { t.why = `Missing.${LF}> co-authored-by : Someone`; }], ["a reason with a session line", (t) => { t.why = `Missing.${LF}Claude-Session: 1`; }],

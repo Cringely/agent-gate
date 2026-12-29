@@ -40,18 +40,22 @@ const CLOSING_KEYWORD_RE =
 const NEVER_PUBLISHED = [
   CLOSING_KEYWORD_RE, /claude\.ai\/code\/session_/i, /^[ \t>]*co-authored-by[ \t]*:/im, /^[ \t>]*claude-session[ \t]*:/im, /^[^\p{L}\p{N}\n]*generated with\b/imu, /[\uFFFD\p{Cs}]/u,
 ];
+// The title is also the message of the pushed commit, so an email address in it would be public before the publish tool
+// looks. An @ with a character on both sides counts, also in root@example and checkout@v4, because a finer rule could miss an
+// address and a title is easy to reword.
+const NEVER_IN_A_TITLE = [...NEVER_PUBLISHED, /\S@\S/];
 // The most digits that tools/publish/cli.ts takes for an issue is ten.
 const MAX_ISSUE = 9_999_999_999;
 
 const text = (accepts: (value: string) => boolean = () => true): Test => (value) => typeof value === "string" && value.trim() !== "" && accepts(value);
 // A task that passed here and not in the publish tool would be refused only after the push. That tool reads both forms too.
-const isPublishable = (value: string) => ![value, value.normalize("NFKC")].some((form) => NEVER_PUBLISHED.some((refused) => refused.test(form)));
+const isPublishable = (value: string, never = NEVER_PUBLISHED) => ![value, value.normalize("NFKC")].some((form) => never.some((refused) => refused.test(form)));
 const oneLine = (value: string) => !value.includes("\n") && !hasHiddenCharacter(value);
 const list = (test: Test, min: number): Test => (value) => Array.isArray(value) && value.length >= min && value.every(test);
 const CHECK = { command: list(text(oneLine), 1), files: list(text(oneLine), 1) } satisfies Record<keyof Task["check"], Test>;
 const TASK = {
   id: text((value) => /^[a-z0-9-]{1,40}$/.test(value)),
-  title: text((value) => value.length <= 72 && oneLine(value) && isPublishable(value)),
+  title: text((value) => value.length <= 72 && oneLine(value) && isPublishable(value, NEVER_IN_A_TITLE)),
   // This and the command go into the pull request's body.
   why: text((value) => value.length <= 600 && !hasHiddenCharacter(value) && isPublishable(value)),
   prompt: text(),

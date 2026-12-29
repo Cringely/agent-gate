@@ -169,10 +169,19 @@ One entry per consequential choice, written when the choice is made. Entries nam
 ## 2026-12-29: what a task may not hold, and what a failed push says (agent-harness-core #236)
 
 - Choice: a task also refuses for an attribution line, a session link, a replacement character or half a character in its title, reason or command, and for an issue number of more than ten digits. The publish tool refuses each of them for good, and it runs only after the push.
-- Accepted: the rules are a copy of those in `tools/publish/scan.ts` and `tools/publish/cli.ts` there, and a new rule there has to be copied. What that tool reads from the machine, such as the email address of the claude CLI's account, is not looked for at the start.
+- Accepted: the rules are a copy of those in `tools/publish/scan.ts` and `tools/publish/cli.ts` there, and a new rule there has to be copied. What that tool reads from the machine, such as the email address of the claude CLI's account, is not looked for at the start. An address in the title is the exception, see the next entry.
 - Rejected: loading the rules from the pinned clone, because `start` would then run code of another repository only to read a task.
 - Choice: the title goes to the publish tool in one word with its option. Without that, a title that starts with a hyphen was refused after the push.
 - Rejected: refusing such a title, which would be one more rule for a title that is fine.
 - Choice: the pinned clone is looked at a third time, right before the publish tool starts. A push can take minutes, and that tool comes from the clone and asks gh for a token.
 - Choice: the log gets the exit code of a failed push or the kind of failure, and never what git printed, because that can hold the address, a name or the text that was refused. The part that starts git writes the line, because `push` answers only yes or no.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: no email address in a title (agent-harness-core #236)
+
+- Choice: a task refuses when its title holds an `@` with text directly before and after it, also in wide letters. The title is the message of the pushed commit, so an address in it was public before the publish tool refused it.
+- Accepted: `checkout@v4` refuses too. No commit title in agent-harness-core so far would have been refused by this.
+- Accepted: a listed name in a form that the hooks do not see, such as one with two blanks, is still found only after the push, and in a title it is public by then. Finding it earlier needs a second reader of the operator's list, which an entry above rejects.
+- Rejected: a pattern for addresses with a dot in the domain, which misses `root@example` and would have to tell a version from a domain. Comparing with the address of the claude CLI's account, because the runner would then read that account's file.
+- Rejected: the same rule for the reason and the command. That text goes out only through the publish tool, which refuses first.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
