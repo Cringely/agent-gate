@@ -2,7 +2,7 @@
 // answers from a script, so that a run reaches the tool calls whose requests need to be seen.
 //   bun capture/server.ts --out <dir> --port <n> --scenario <name>
 // Each request goes to <dir>/<n>.json and its body as sent to <dir>/<n>.body, values included, so that folder never goes into a repository. SIGTERM
-// prints the shape of all of them, which holds names only. Nothing else is printed on stdout.
+// prints the shape of all of them, and nothing else is printed on stdout. merge.ts makes the committed shape from it.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -21,8 +21,8 @@ const sorted = (names: Set<string>) => [...names].sort();
 const sortedEach = (map: Names) => Object.fromEntries([...map.keys()].sort().map((key) => [key, sorted(map.get(key)!)]));
 const typeName = (type: unknown) => (typeof type === "string" ? type : "(none)");
 
-// Which names the requests use, and never what was in them. A tool's input and input_schema are the tool's
-// own data, so nothing below them is read.
+// The endpoints, names, model ids, beta values and type strings the requests use, and never message text or the
+// value of any other header. A tool's input and input_schema are the tool's own data, so nothing below them is read.
 export function shapeOf(requests: readonly Recorded[]): Shape {
   const endpoints = new Set<string>(), headers = new Set<string>(), betas = new Set<string>(), models = new Set<string>();
   const bodyFields = new Set<string>(), messageFields = new Set<string>(), toolTypes = new Set<string>(), toolFields = new Set<string>();
