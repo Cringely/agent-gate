@@ -1,5 +1,5 @@
 // The runner's command line:
-//   bun --cwd <empty folder> <absolute path>/tools/sandbox/cli.ts <start --task <id> [--pr <n>] | collect | status | publish | abandon | clear-failures> --config <absolute path>
+//   bun --cwd <empty folder> <absolute path>/tools/sandbox/cli.ts <start --task <id> [--pr <n>] | status [--pr <n>] | collect | publish | abandon | clear-failures> --config <absolute path>
 // It prints one JSON line (line.ts) and nothing else. Exit codes: 0 done, 2 refused, which includes a collected run that
 // failed, 1 anything else. The detail of an error goes to runner.log in the run's folder.
 import { readFileSync } from "node:fs";
@@ -9,6 +9,7 @@ import { tcpProbe } from "./broker/probe";
 import { runChecks } from "./checks";
 import { loadConfig, readBorrowed, type Borrowed, type SandboxConfig } from "./config";
 import { SandboxError, SandboxRefusal } from "./errors";
+import { checkResults, readFeedback, type GhRead } from "./feedback";
 import { runGateChild } from "./gate/cli";
 import { childEnv, cwdHasAutoloadFile, requireCurrentCheckout, requireQuietFetch, toolState } from "./guard";
 import { hasShape, isWhole, parseStrict } from "./json";
@@ -24,8 +25,8 @@ const TOOL_REPO = "Cringely/agent-gate";
 // Long enough for a key command that has to ask a password manager over the network.
 const SECRET_LIMIT_MS = 60_000, MAX_SECRET_BYTES = 4096;
 
-const PLAIN = { collect, status, abandon, "clear-failures": clearFailures, publish: (d: Deps) => publish(d, openPublishTools(d.config, d.borrowed, (what) => log(d, d.store.read().run, what))) };
-export type Command = { config: string } & ({ name: "start"; task: string; pr: number | null } | { name: keyof typeof PLAIN });
+const PLAIN = { collect, abandon, "clear-failures": clearFailures, publish: (d: Deps) => publish(d, openPublishTools(d.config, d.borrowed, (what) => log(d, d.store.read().run, what))) };
+export type Command = { config: string } & ({ name: "start"; task: string; pr: number | null } | { name: "status"; pr: number | null } | { name: keyof typeof PLAIN });
 
 export function parseCommand(args: string[]): Command {
   try {
@@ -34,10 +35,13 @@ export function parseCommand(args: string[]): Command {
     // An option given twice has no meaning that is safe to guess.
     const once = Object.values(values).every((given) => given.length === 1);
     const [name, ...rest] = positionals, config = values.config?.[0], task = values.task?.[0], pr = values.pr?.[0];
-    if (once && rest.length === 0 && name !== undefined && config !== undefined) {
+    const number = pr === undefined ? null : /^[1-9][0-9]*$/.test(pr) ? Number(pr) : NaN;
+    if (once && (number === null || Number.isSafeInteger(number)) && rest.length === 0 && name !== undefined && config !== undefined) {
       if (name === "start") {
-        if (task !== undefined && /^[a-z0-9-]{1,40}$/.test(task) && (pr === undefined || (/^[1-9][0-9]*$/.test(pr) && Number.isSafeInteger(Number(pr))))) return { name, config, task, pr: pr === undefined ? null : Number(pr) };
-      } else if (Object.hasOwn(PLAIN, name) && task === undefined && pr === undefined) return { name: name as keyof typeof PLAIN, config };
+        if (task !== undefined && /^[a-z0-9-]{1,40}$/.test(task)) return { name, config, task, pr: number };
+      } else if (name === "status") {
+        if (task === undefined) return { name, config, pr: number };
+      } else if (Object.hasOwn(PLAIN, name) && task === undefined && number === null) return { name: name as keyof typeof PLAIN, config };
     }
   } catch {}
   throw new SandboxRefusal("usage");
@@ -62,40 +66,65 @@ function openProxmox({ proxmox, paths }: SandboxConfig): Deps["proxmox"] {
 
 export function openDeps(config: SandboxConfig, borrowed: Borrowed, store: Store): Deps {
   const { stateDir } = config.paths;
-  return {
+  const d: Deps = {
     config, borrowed, store, proxmox: openProxmox(config), remote: openRemote(config), repo: openRepo(stateDir, `https://github.com/${config.repo}.git`),
     // Never with a longer limit. A device that is off would then read as one that answers, see broker/probe.ts.
     homeProbe: () => tcpProbe(config.probe.host, config.probe.port),
-    // So a start with --pr fails here and counts as a failed run.
-    feedback: async () => { throw new SandboxError("internal", "nothing reads the feedback of a pull request yet"); },
+    feedback: (pr, head) => readFeedback(config.repo, pr, head, borrowed.botUserId, openGhRead(d)),
     runDir: (run) => join(stateDir, "runs", run),
   };
+  return d;
 }
 
 const GIT_LIMIT_MS = 60_000, GH_LIMIT_MS = 60_000, PUBLISH_LIMIT_MS = 600_000, MAX_ANSWER_BYTES = 1_048_576;
 // pre-push reads the whole change again, and checks.ts gives it ten minutes for that.
 const PUSH_LIMIT_MS = 900_000;
 
+// Of the named account, never of the one that is active in gh.
+function ghToken({ paths: { stateDir } }: SandboxConfig, { owner }: Borrowed): string {
+  let end;
+  try {
+    end = Bun.spawnSync(["gh", "auth", "token", "-u", owner.ghUser], { cwd: stateDir, env: childEnv(process.env), stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: GH_LIMIT_MS });
+  } catch {
+    throw new SandboxError("publish-failed", "gh cannot be started");
+  }
+  const value = end.stdout.toString().trim();
+  if (end.exitCode !== 0 || !/^[!-~]+$/.test(value)) throw new SandboxError("publish-failed", `gh gave no token: exit ${end.exitCode}`);
+  return value;
+}
+
+// For the questions of feedback.ts. The token is asked for once, at the first of them. What gh itself said about a failure
+// is dropped, because it can hold text of whoever wrote the answer.
+function openGhRead(d: Deps): GhRead {
+  const { config, borrowed } = d, note = (what: string) => log(d, d.store.read().run, what);
+  let token: string | undefined;
+  return async (args, maxBytes) => {
+    try { token ??= ghToken(config, borrowed); } catch (error) { note((error as SandboxError).detail); return null; }
+    const end = await runBounded(["gh", ...args], { cwd: config.paths.stateDir, env: childEnv(process.env, { GH_TOKEN: token, GH_PROMPT_DISABLED: "1" }), timeoutMs: GH_LIMIT_MS, maxBytes });
+    if (end.code === 0) return end.stdout;
+    note(`gh api ended with ${end.failure ?? `exit ${end.code}`}`);
+    return null;
+  };
+}
+
+// How the checks of a pull request on file stand, at the commit that the runner pushed last. The rest of the line is about the current run.
+async function pullStatus(d: Deps, pr: number): Promise<CoordinatorLine> {
+  const pull = d.store.read().pulls[String(pr)];
+  if (pull === undefined) throw new SandboxRefusal("unknown-pr");
+  const found = await checkResults(d.config.repo, pull.head, d.borrowed.requiredChecks, openGhRead(d));
+  return { ...(await status(d)), pr, head: pull.head, ...found };
+}
+
 // The programs behind publish. The address of the repository is in the clone as its remote "origin". The token is in no
 // argument, because other processes can read those. It goes to git and gh as a variable of that one child.
 // note gets a line for the run's log.
-export function openPublishTools({ repo, paths: { stateDir, publishHome } }: SandboxConfig, { owner, toolClone }: Borrowed, note: (what: string) => void): PublishTools {
+export function openPublishTools(config: SandboxConfig, borrowed: Borrowed, note: (what: string) => void): PublishTools {
+  const { repo, paths: { stateDir, publishHome } } = config, { owner, toolClone } = borrowed;
   const run = (cmd: string[], timeoutMs: number, extra: Record<string, string> = {}, cwd = stateDir) =>
     runBounded(cmd, { cwd, env: childEnv(process.env, extra), timeoutMs, maxBytes: MAX_ANSWER_BYTES });
   const git = (settings: string[]) => ["git", "--git-dir", join(stateDir, "repo.git"), "-c", "credential.helper=", ...settings.flatMap((setting) => ["-c", setting])];
   const failed = (what: string, end: { code: number | null; failure?: string | null }) => new SandboxError("publish-failed", `${what}: ${end.failure ?? `exit ${end.code}`}`);
-  // Of the named account, never of the one that is active in gh.
-  const token = (): string => {
-    let end;
-    try {
-      end = Bun.spawnSync(["gh", "auth", "token", "-u", owner.ghUser], { cwd: stateDir, env: childEnv(process.env), stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: GH_LIMIT_MS });
-    } catch {
-      throw new SandboxError("publish-failed", "gh cannot be started");
-    }
-    const value = end.stdout.toString().trim();
-    if (end.exitCode !== 0 || !/^[!-~]+$/.test(value)) throw failed("gh gave no token", { code: end.exitCode });
-    return value;
-  };
+  const token = () => ghToken(config, borrowed);
   return {
     gate: runGateChild, checks: runChecks, token,
     toolState: () => toolState(toolClone, childEnv(process.env)),
@@ -155,7 +184,8 @@ async function main(args: string[]): Promise<{ line: string; exit: 0 | 1 | 2 }> 
     requireCurrentCheckout(join(import.meta.dir, "..", ".."), TOOL_REPO, childEnv(process.env));
     const config = loadConfig(command.config), borrowed = readBorrowed(config);
     d = openDeps(config, borrowed, Store.open(config.paths.stateDir));
-    const line = command.name === "start" ? await start(d, readTask(join(config.paths.stateDir, "tasks", `${command.task}.json`), command.task), command.pr) : await PLAIN[command.name](d);
+    const line = command.name === "start" ? await start(d, readTask(join(config.paths.stateDir, "tasks", `${command.task}.json`), command.task), command.pr)
+      : command.name === "status" ? await (command.pr === null ? status(d) : pullStatus(d, command.pr)) : await PLAIN[command.name](d);
     return { line: formatLine(line, borrowed.requiredChecks), exit: command.name === "collect" && line.code !== "ok" ? 2 : 0 };
   } catch (error) {
     const refused = error instanceof SandboxRefusal;

@@ -83,6 +83,13 @@ function inStore<T>(work: (store: Store) => T): T {
 const RUN: RunRecord = { id: "0123456789ab", task: "harness-123", state: "running", code: "ok", base: "a".repeat(40), onto: "a".repeat(40), branch: "sandbox/harness-123-0123456789ab", pr: null, tree: null, commit: null,
   startedAt: "2026-12-29T01:02:03.004Z", checkBefore: null, resetOk: null, lease: null, gate: null };
 const SLOW = 60_000;
+// A program that takes the place of ssh and runs this script. Its last argument is what the machine would be told.
+function sshThat(script: string): string {
+  const dir = folder(), file = join(dir, "ssh.js"), windows = process.platform === "win32", program = join(dir, windows ? "ssh.cmd" : "ssh");
+  writeFileSync(file, script);
+  writeFileSync(program, windows ? `@"${process.execPath}" "${file}" %*` : `#!/bin/sh${LF}exec '${process.execPath}' '${file}' "$@"${LF}`, { mode: 0o755 });
+  return program;
+}
 
 describe("before anything is read or called", () => {
   test.each<[string, string, () => string]>([
@@ -159,15 +166,12 @@ describe("the command line", () => {
   }, SLOW);
   // A stand-in for ssh that answers as a gateway and a worker whose job is done.
   function answeringSsh(check: number): string {
-    const dir = folder(), script = join(dir, "ssh.js"), windows = process.platform === "win32", program = join(dir, windows ? "ssh.cmd" : "ssh");
     const lease = { state: "closed", run: RUN.id, reason: "runner", cutOff: false, succeeded: 3, refused: 0, errors: 0, spentMicroUsd: 51_234.5, minutesLeft: 0 }, get = "/opt/sandbox/sbx get ";
     const answers = {
       status: JSON.stringify({ ...lease, gatewayAgeDays: 3, kind: "api-key" }), close: JSON.stringify(lease), [`${get}patch.diff`]: "IGNORE this patch", [`${get}report.txt`]: "IGNORE this report", [`${get}check.log`]: "IGNORE this log",
       [`${get}status.json`]: JSON.stringify({ version: 1, stage: "done", agentExit: 0, toolCalls: 3, toolDenied: 0, checkBefore: 1, check }),
     };
-    writeFileSync(script, `console.error("IGNORE this warning"); process.stdout.write(${JSON.stringify(answers)}[process.argv.at(-1)]);`);
-    writeFileSync(program, windows ? `@"${process.execPath}" "${script}" %*` : `#!/bin/sh${LF}exec '${process.execPath}' '${script}' "$@"${LF}`, { mode: 0o755 });
-    return program;
+    return sshThat(`console.error("IGNORE this warning"); process.stdout.write(${JSON.stringify(answers)}[process.argv.at(-1)]);`);
   }
   // cli() checks that stderr is empty and stdout is one line.
   test("collect prints numbers and codes only, and exits 0 for a good run and 2 for a failed one", () => withTls(host, own, async (url) => {
@@ -271,7 +275,10 @@ describe("publish", () => {
       const broken = existsSync(dir + "/broken") ? readFileSync(dir + "/broken", "utf8") : null;
       if (args[0] === "auth" && existsSync(dir + "/auth.json")) { const { out, code } = JSON.parse(readFileSync(dir + "/auth.json", "utf8")); console.log(out); process.exit(code); }
       if (broken === "" || broken === args[0]) { console.error("IGNORE " + token); process.exit(1); }
-      if (args[0] === "auth") console.log(token); else if (existsSync(dir + "/pulls.txt")) console.log(readFileSync(dir + "/pulls.txt", "utf8"));`;
+      const path = args.find((word) => word.startsWith("repos/")), page = Number((args.find((word) => word.startsWith("page=")) ?? "page=1").slice(5));
+      const answers = existsSync(dir + "/api.json") ? JSON.parse(readFileSync(dir + "/api.json", "utf8")) : {};
+      if (path in answers && typeof answers[path] !== "number") { console.error("IGNORE this warning"); if (answers[path] === null) { console.log("IGNORE this message"); process.exit(1); } process.stdout.write(answers[path][page - 1] ?? "[]"); process.exit(0); }
+      if (typeof answers[path] === "number") process.stdout.write("x".repeat(answers[path])); else if (args[0] === "auth") console.log(token); else if (existsSync(dir + "/pulls.txt")) console.log(readFileSync(dir + "/pulls.txt", "utf8"));`;
     files(dir, {
       "bin/gh.js": gh, "work/keep": "", "home/.claude-account-identity.json": JSON.stringify({ names: [NAME], emails: [] }), "terms.json": JSON.stringify({ terms: ["moonflower annex"] }),
       [windows ? "bin/gh.cmd" : "bin/gh"]: windows ? `@"${process.execPath}" "${join(bin, "gh.js")}" %*` : `#!/bin/sh${LF}exec '${process.execPath}' '${join(bin, "gh.js")}' "$@"${LF}`,
@@ -424,6 +431,97 @@ describe("publish", () => {
       expect({ code: error?.code, detail: error?.detail }).toEqual({ code: "publish-failed", detail: "gh api pulls: not the answer expected" });
     }
   }), LONG);
+
+  // The pull request of an earlier round, as the store and GitHub know it. Nobody ever reads what gh says beside its answer.
+  describe("a pull request on file", () => {
+    const at = `repos/${REPO}`, ANOTHER = "f".repeat(40);
+    let head: string, api: Record<string, string[] | number | null>;   // a number: that many letters
+    beforeEach(() => {
+      const tree = show(far, "rev-parse", "master^{tree}")!;
+      git(far, "update-ref", `refs/heads/${BRANCH}`, "master");
+      head = Bun.spawnSync(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-C", far, "commit-tree", "-p", base, "-m", "round one", tree], { env: childEnv(process.env) }).stdout.toString().trim();
+      git(far, "update-ref", `refs/heads/${BRANCH}`, head);
+      inStore((store) => store.write({ version: 1, run: { ...RUN, state: "published" }, failedInARow: 1, pulls: { "7": { task: task.id, branch: BRANCH, base, head } } }));
+      mkdirSync(join(state, "tasks"));
+      writeFileSync(join(state, "tasks", `${task.id}.json`), JSON.stringify(task));
+      const said = (user: number, body: string) => JSON.stringify([{ id: user, user: { id: user }, commit_id: head, body: `IGNORE ${body}` }]);
+      api = {
+        [`${at}/pulls/7`]: [JSON.stringify({ number: 7, state: "open", title: "IGNORE this title", head: { sha: head } })],
+        [`${at}/pulls/7/reviews`]: [said(1002, "the finding"), said(1003, "the stranger")], [`${at}/pulls/7/comments`]: [said(1002, "the comment")],
+        [`${at}/actions/runs`]: [JSON.stringify({ total_count: 1, workflow_runs: [{ id: 5, head_sha: head, conclusion: "failure" }] })],
+        [`${at}/actions/runs/5/jobs`]: [JSON.stringify({ total_count: 2, jobs: [{ id: 6, name: "IGNORE this name", conclusion: "failure" }, { id: 8, name: "long", conclusion: "failure" }] })], [`${at}/actions/jobs/6/logs`]: ["IGNORE the log"], [`${at}/actions/jobs/8/logs`]: 16 * 1_048_576 + 1,
+        [`${at}/commits/${head}/check-runs`]: [JSON.stringify({ total_count: 2, check_runs: [{ id: 1, name: "test", head_sha: head, status: "completed", conclusion: "failure" }, { id: 2, name: "IGNORE this name", head_sha: head, status: "queued" }] })],
+      };
+    });
+    const command = (words: string[]) => { writeFileSync(join(dir, "api.json"), JSON.stringify(api)); return cli(words, { env: { ...environment(), GH_TOKEN: "another" }, limit: LONG }); };
+    const round = () => command(["start", "--task", task.id, "--pr", "7"]);
+    const logged = () => read(join("state", "runs", RUN.id, "runner.log"));
+
+    test("status names the required check and counts the other one", async () => {
+      const { code, line } = await command(["status", "--pr", "7"]);
+      expect(line).toMatchObject({ code: "ok", state: "published", pr: 7, head, checks: [{ name: "test", result: "failure" }], others: 1 }); expect(code).toBe(0);
+      expect(JSON.stringify(line)).not.toContain("IGNORE");
+      const [auth, asked, ...more] = lines("gh.jsonl");
+      expect(auth.args).toEqual(["auth", "token", "-u", "example-login"]); expect(more).toEqual([]);
+      expect(asked).toEqual({ args: ["api", "--method", "GET", `${at}/commits/${head}/check-runs`, "-f", "filter=latest", "-f", "per_page=100", "-f", "page=1"], right: true, any: true });
+    }, LONG);
+    test("status of one that is not on file refuses, and GitHub is not asked", async () => {
+      expect(await command(["status", "--pr", "8"])).toMatchObject({ code: 2, line: { code: "unknown-pr", state: "published", checks: [], others: 0 } });
+      expect(read("gh.jsonl")).toBe("");
+    }, LONG);
+    test("status with a gh that fails is an error, and the log gets an exit code", async () => {
+      api[`${at}/commits/${head}/check-runs`] = null;
+      const { code, line } = await command(["status", "--pr", "7"]);
+      expect(line).toMatchObject({ code: "internal", state: "published", checks: [], others: 0 }); expect(code).toBe(1);
+      expect(logged()).toContain("gh api ended with exit 1"); expect(logged()).toContain("the checks could not be read whole");
+      expect(logged()).not.toContain("IGNORE"); expect(logged().includes(TOKEN)).toBe(false);
+    }, LONG);
+    test("status with a gh that gives no token says so in the log", async () => {
+      writeFileSync(join(dir, "broken"), "auth");
+      expect(await command(["status", "--pr", "7"])).toMatchObject({ code: 1, line: { code: "internal" } });
+      expect(logged()).toContain("gh gave no token: exit 1"); expect(logged()).not.toContain("IGNORE");
+    }, LONG);
+
+    test("a later round gives the worker the feedback and prints nothing of it", () => withTls(host, own, async (url) => {
+      const got = folder(), device = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+      const lease = { state: "closed", run: null, reason: "never-opened", cutOff: false, succeeded: 0, refused: 0, errors: 0, spentMicroUsd: 0, minutesLeft: 0 };
+      config.proxmox.url = url; config.probe = { host: "127.0.0.1", port: device.port };
+      config.ssh.program = sshThat(`const { readFileSync, writeFileSync } = require("fs"), words = process.argv.at(-1), last = words.split(" ").at(-1), lease = ${JSON.stringify(lease)}, say = (text) => process.stdout.write(text);
+        if (words === "status") say(JSON.stringify({ ...lease, gatewayAgeDays: 3, kind: "api-key" }));
+        else if (words === "open") say(JSON.stringify({ ...lease, state: "open", reason: null, minutesLeft: 480, run: JSON.parse(readFileSync(0, "utf8")).run }));
+        else if (words === "probe") say('{"probe":"blocked"}');
+        else if (last === "probe") console.log("blocked"); else if (last === "done") console.log("no");
+        else if (words.includes(" put ")) writeFileSync(${JSON.stringify(slashes(got))} + "/" + last, readFileSync(0)); else if (last !== "start") process.exit(255);`);
+      try {
+        const { code, line } = await round();
+        expect(line).toMatchObject({ code: "ok", state: "running", lease: "open", pr: 7 }); expect(code).toBe(0);
+        expect(line.run).not.toBe(RUN.id); expect(JSON.stringify(line)).not.toContain("IGNORE");
+        const feedback = readFileSync(join(got, "feedback.txt"), "utf8");
+        for (const words of ["IGNORE the log", "IGNORE the finding", "IGNORE the comment", `"long":${LF}It could not be read, or it is too long.`]) expect(feedback).toContain(words);
+        expect(feedback).not.toContain("the stranger");
+        expect(readFileSync(join(state, "runs", line.run, "feedback.txt"), "utf8")).toBe(feedback);
+        expect(run()).toMatchObject({ state: "running", pr: 7, base, onto: head, branch: BRANCH });
+        expect(host.vmStatus).toBe("running"); expect(logged()).toMatch(/^[-0-9T:.]+Z gh api ended with output\n$/);
+        const gh = lines("gh.jsonl");
+        expect(gh.filter(({ args }) => args[0] === "auth")).toHaveLength(1); expect(gh.slice(1).every(({ right }) => right)).toBe(true);
+        expect(everyFile(state).some((content) => content.includes(TOKEN))).toBe(false);
+      } finally { device.stop(true); }
+    }), LONG);
+    test.each<[string, string, number, () => void]>([
+      ["a closed pull request", "unknown-pr", 2, () => { api[`${at}/pulls/7`] = [JSON.stringify({ state: "closed", title: "IGNORE this title", head: { sha: head } })]; }],
+      ["a pull request with another head", "head-mismatch", 2, () => { api[`${at}/pulls/7`] = [JSON.stringify({ state: "open", head: { sha: ANOTHER } })]; }],
+      ["a branch that was deleted", "head-mismatch", 2, () => git(far, "update-ref", "-d", `refs/heads/${BRANCH}`)],
+      ["reviews that cannot be read", "internal", 1, () => { api[`${at}/pulls/7/reviews`] = null; }],
+    ])("a later round on %s leaves the worker and the run on file alone", async (_name, code, exit, change) => {
+      const lease = { state: "closed", run: null, reason: "never-opened", cutOff: false, succeeded: 0, refused: 0, errors: 0, spentMicroUsd: 0, minutesLeft: 0, gatewayAgeDays: 3, kind: "api-key" };
+      config.ssh.program = sshThat(`if (process.argv.at(-1) !== "status") process.exit(255); process.stdout.write(${JSON.stringify(JSON.stringify(lease))});`);
+      change();
+      const before = inStore((store) => store.read());
+      expect(await round()).toMatchObject({ code: exit, line: { code, state: "published", run: RUN.id } });
+      expect(inStore((store) => store.read())).toEqual(before);
+      expect(host.hits).toEqual([]); expect(existsSync(marker)).toBe(false); expect(readdirSync(join(state, "runs"))).toEqual([RUN.id]); expect(logged()).not.toContain("IGNORE");
+    }, LONG);
+  });
 });
 
 describe("the words of a command", () => {
@@ -431,12 +529,14 @@ describe("the words of a command", () => {
   test("each command is known", () => {
     expect(parse("start --task harness-123")).toEqual({ name: "start", config: "c", task: "harness-123", pr: null });
     expect(parse("start --task harness-123 --pr 7")).toEqual({ name: "start", config: "c", task: "harness-123", pr: 7 });
-    for (const name of ["collect", "status", "publish", "abandon", "clear-failures"] as const) expect(parse(name)).toEqual({ name, config: "c" });
+    expect(parse("status")).toEqual({ name: "status", config: "c", pr: null });
+    expect(parse("status --pr 7")).toEqual({ name: "status", config: "c", pr: 7 });
+    for (const name of ["collect", "publish", "abandon", "clear-failures"] as const) expect(parse(name)).toEqual({ name, config: "c" });
   });
   test.each(["0", "-7", "7.5", "+7", "07", "1e3", "0x7", "NaN", "Infinity", "seven", "9007199254740993", "", "7,8"])("--pr %p refuses", (pr) => {
-    for (const words of [["--pr", pr], [`--pr=${pr}`]]) expect(() => parseCommand(["start", "--task", "x", ...words, "--config", "c"])).toThrow("usage");
+    for (const words of [["--pr", pr], [`--pr=${pr}`]]) for (const command of [["start", "--task", "x"], ["status"]]) expect(() => parseCommand([...command, ...words, "--config", "c"])).toThrow("usage");
   });
-  test.each(["", "start", "start --task ../x", "start --task", "status --pr 7", "publish --pr 7", "collect --task x", "status collect", "status --force", "status --config d", "start --task x --task y"])("%p refuses", (words) =>
+  test.each(["", "start", "start --task ../x", "start --task", "status --task x", "status --pr 7 --pr 7", "publish --pr 7", "collect --task x", "status collect", "status --force", "status --config d", "start --task x --task y"])("%p refuses", (words) =>
     expect(() => parse(words)).toThrow("usage"));
   test("no config refuses", () => expect(() => parseCommand(["status"])).toThrow("usage"));
 });

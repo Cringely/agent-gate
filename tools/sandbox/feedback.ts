@@ -1,0 +1,98 @@
+// What GitHub says about a pull request that the runner opened: the text a later round starts with, and the state of its
+// checks. A log, a review and a comment can hold orders to whoever reads them. They go into that one text for the worker
+// and nowhere else, so every error here is a fixed sentence. A listing is read to its end or not at all.
+import { SandboxError, SandboxRefusal } from "./errors";
+import { stripHidden } from "./gate/gate";
+import { isRecord, isWhole, parseStrict } from "./json";
+import type { CheckResult } from "./line";
+
+// One call of gh with these arguments, which cli.ts limits in time. null when it failed or gave more than maxBytes.
+export type GhRead = (args: string[], maxBytes: number) => Promise<Uint8Array | null>;
+
+const MB = 1_048_576;
+const MAX_ANSWER_BYTES = 16 * MB, MAX_FEEDBACK_BYTES = MB, MAX_LOG_BYTES = 200_000;
+const PER_PAGE = 100, MAX_PAGES = 10, MAX_LOGS = 20;
+const FAILED: readonly unknown[] = ["failure", "timed_out"];
+const CUT = "[The beginning is missing here, because the text is too long.]\n";
+
+type Entry = Record<string, unknown>;
+const unreadable = (what: string) => new SandboxError("internal", `${what} could not be read whole`);
+const question = (path: string, fields: string[] = []) => ["api", "--method", "GET", path, ...fields.flatMap((field) => ["-f", field])];
+
+async function ask(gh: GhRead, what: string, path: string, fields?: string[]): Promise<unknown> {
+  const bytes = await gh(question(path, fields), MAX_ANSWER_BYTES);
+  if (bytes !== null) try { return parseStrict(bytes); } catch {}
+  throw unreadable(what);
+}
+
+// Every entry of a listing. key names the entries in an answer that also counts them. An answer without a count is the
+// list itself, and only an empty page ends it, because GitHub does not say that a short page is the last one.
+async function list(gh: GhRead, what: string, path: string, key: string | null, fields: string[] = []): Promise<Entry[]> {
+  const found = new Map<unknown, Entry>();
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const answer = await ask(gh, what, path, [...fields, `per_page=${PER_PAGE}`, `page=${page}`]);
+    const { entries, total } = key === null ? { entries: answer, total: null } : isRecord(answer) ? { entries: answer[key], total: answer.total_count } : {};
+    if (!Array.isArray(entries) || (total !== null && !isWhole(total))) break;
+    // An id for the second time means that the listing moved between two pages, and another entry may have been missed.
+    if (!entries.every((entry) => isRecord(entry) && isWhole(entry.id) && !found.has(entry.id) && found.set(entry.id, entry))) break;
+    if (total === null ? entries.length === 0 : found.size === total) return [...found.values()];
+    if (entries.length === 0) break;
+  }
+  throw unreadable(what);
+}
+
+// The last limit bytes of a text, never from inside a character, with a word about what is missing.
+function lastOf(bytes: Uint8Array, limit: number): string {
+  let from = 0;
+  if (bytes.length > limit) for (from = bytes.length - limit + CUT.length; (bytes[from]! & 0xc0) === 0x80; from++);
+  return (from === 0 ? "" : CUT) + new TextDecoder().decode(bytes.subarray(from));
+}
+const part = (title: string, text: string) => stripHidden(`${title}:\n${text.trim()}\n`);
+
+// The logs come first and the newest review last, because a text that is too long loses its beginning.
+export async function readFeedback(repo: string, pr: number, head: string, botUserId: number, gh: GhRead): Promise<Uint8Array> {
+  const pull = await ask(gh, "the pull request", `repos/${repo}/pulls/${pr}`);
+  if (!isRecord(pull) || typeof pull.state !== "string" || !isRecord(pull.head) || typeof pull.head.sha !== "string") throw unreadable("the pull request");
+  // Closed or merged. Its round is over for good, and a new pull request in its place is not this one.
+  if (pull.state !== "open") throw new SandboxRefusal("unknown-pr");
+  if (pull.head.sha !== head) throw new SandboxRefusal("head-mismatch");
+
+  const runs = await list(gh, "the workflow runs", `repos/${repo}/actions/runs`, "workflow_runs", [`head_sha=${head}`]);
+  if (runs.some((run) => run.head_sha !== head)) throw unreadable("the workflow runs");
+  const failed: Entry[] = [], parts: string[] = [];
+  // A run that has not ended can hold a job that failed already.
+  for (const run of runs.filter((run) => run.conclusion !== "success")) {
+    if (failed.length > MAX_LOGS) break;
+    failed.push(...(await list(gh, "the jobs", `repos/${repo}/actions/runs/${run.id}/jobs`, "jobs")).filter((job) => FAILED.includes(job.conclusion)));
+  }
+  if (failed.length > MAX_LOGS) parts.push(`More jobs failed than the ${MAX_LOGS} whose logs are here.\n`);
+  for (const job of failed.slice(0, MAX_LOGS)) {
+    // One log that is too long or gone must not end every later round, so this read alone may fail.
+    const log = await gh(question(`repos/${repo}/actions/jobs/${job.id}/logs`), MAX_ANSWER_BYTES);
+    parts.push(part(`The log of the failed job "${job.name}"`, log === null ? "It could not be read, or it is too long." : lastOf(log, MAX_LOG_BYTES)));
+  }
+
+  // By number. A login can be changed, and another account can then take it.
+  const written = async (what: string, path: string) => (await list(gh, what, `repos/${repo}/pulls/${pr}/${path}`, null))
+    .flatMap((entry) => (isRecord(entry.user) && entry.user.id === botUserId && typeof entry.body === "string" && entry.body.trim() !== "" ? [{ ...entry, body: entry.body }] : []));
+  const by = (commit: unknown) => `The reviewer on ${commit === head ? "this" : "an earlier"} commit`;
+  for (const comment of (await written("the comments", "comments")) as (Entry & { body: string })[]) {
+    parts.push(part(`${by(comment.original_commit_id)}, ${comment.path}${isWhole(comment.line) ? ` line ${comment.line}` : ""}`, comment.body));
+  }
+  for (const review of (await written("the reviews", "reviews")) as (Entry & { body: string })[]) parts.push(part(by(review.commit_id), review.body));
+
+  const all = parts.length === 0 ? "No job failed on this commit, and the reviewer wrote nothing.\n" : parts.join("\n");
+  return new TextEncoder().encode(lastOf(new TextEncoder().encode(all), MAX_FEEDBACK_BYTES));
+}
+
+export async function checkResults(repo: string, head: string, required: string[], gh: GhRead): Promise<{ checks: CheckResult[]; others: number }> {
+  const runs = await list(gh, "the checks", `repos/${repo}/commits/${head}/check-runs`, "check_runs", ["filter=latest"]);
+  if (runs.some((run) => run.head_sha !== head)) throw unreadable("the checks");
+  const resultOf = (run: Entry): CheckResult["result"] => run.status !== "completed" ? "pending" : run.conclusion === "success" ? "success" : FAILED.includes(run.conclusion) ? "failure" : "other";
+  const checks = [...new Set(required)].map((name) => {
+    const results = runs.filter((run) => run.name === name).map(resultOf);
+    // Any workflow can report under a required name, so a success never hides another result. No report yet is pending.
+    return { name, result: (["failure", "pending", "other", "success"] as const).find((result) => results.includes(result)) ?? "pending" };
+  });
+  return { checks, others: runs.filter((run) => !(required as unknown[]).includes(run.name)).length };
+}

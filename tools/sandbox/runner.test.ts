@@ -297,6 +297,27 @@ describe("a later round", () => {
     expect(order.slice(-5)).toEqual(["put base.tar", "put task.json", "put feedback.txt", "openLease", "startJob"]);
     expect(seen).toEqual([[7, head]]);
     expect(listTar(remote.sent.get("base.tar")!)).toEqual([".gitattributes", "docs/a.md", "docs/first round.md", "test/example.test.ts"]);
+    expect(new TextDecoder().decode(remote.sent.get("feedback.txt"))).toBe("feedback"); expect(readFileSync(inRunFolder("feedback.txt"), "utf8")).toBe("feedback");
+  });
+  test("the feedback is read before the worker is touched, and an error there is no failed run", async () => {
+    opened();
+    d.feedback = async () => { throw new SandboxError("internal", "the reviews could not be read whole"); };
+    expect((await errorOf(start(d, task, 7))).code).toBe("internal");
+    expect(posts()).toEqual([]); expect(d.store.read()).toMatchObject({ run: null, failedInARow: 0 });
+  });
+  test("a pull request that is closed refuses before the worker is touched, also when its branch is gone", async () => {
+    const { dir, branch } = opened();
+    git(dir, "branch", "-q", "-D", branch);
+    d.feedback = async () => { throw new SandboxRefusal("unknown-pr"); };
+    await refuses(start(d, task, 7), "unknown-pr");
+    expect(posts()).toEqual([]); expect(d.store.read()).toMatchObject({ run: null, failedInARow: 0 });
+  });
+  test("a branch that was deleted refuses before the worker is touched", async () => {
+    const { dir, branch } = opened();
+    await d.repo.export(branch);   // the clone still has its copy
+    git(dir, "branch", "-q", "-D", branch);
+    await refuses(start(d, task, 7), "head-mismatch");
+    expect(posts()).toEqual([]); expect(d.store.read()).toMatchObject({ run: null, failedInARow: 0 });
   });
   test("a branch that somebody else pushed to refuses", async () => {
     const { dir, branch } = opened();
@@ -369,8 +390,9 @@ describe("the repository a run starts from", () => {
     // Compared as true or false, because a failed toContain prints the whole environment.
     expect(env.includes("GIT_TERMINAL_PROMPT=0")).toBe(true); expect(env.includes(token)).toBe(false);
   });
-  test("a remote or a branch that is not there is an error", async () => {
-    for (const [address, branch] of [[join(ROOT, "absent"), null], [shared.dir, "sandbox/absent"]] as const) {
+  test("a branch that is not there refuses", () => refuses(openRepo(folder(), shared.dir).export("sandbox/absent"), "head-mismatch"));
+  test("a remote that is not there is an error, whatever the branch", async () => {
+    for (const [address, branch] of [[join(ROOT, "absent"), null], [join(ROOT, "absent"), "sandbox/absent"]] as const) {
       const error = await errorOf(openRepo(folder(), address).export(branch));
       expect(error).toBeInstanceOf(SandboxError); expect(error.code).toBe("internal"); expect(error.detail).toStartWith("git fetch");
     }

@@ -93,10 +93,12 @@ const FETCH_LIMIT_MS = 600_000, GIT_LIMIT_MS = 60_000, MAX_TAR_BYTES = 512 * MB;
 // The target repository as a bare clone in the state folder. It is public, so git gets no credential helper and may not
 // prompt. Every step can be repeated, so a clone that was cut off is finished by the next export.
 export function openRepo(stateDir: string, address: string): RepoSource {
-  async function git(args: string[], timeoutMs = GIT_LIMIT_MS): Promise<Buffer> {
-    // The settings of the workstation's git may ask for CRLF, which archive follows.
-    const end = await runBounded(["git", "--git-dir", join(stateDir, "repo.git"), "-c", "credential.helper=", "-c", "core.autocrlf=false", "-c", "core.eol=lf", ...args],
+  // The settings of the workstation's git may ask for CRLF, which archive follows.
+  const run = (args: string[], timeoutMs: number) =>
+    runBounded(["git", "--git-dir", join(stateDir, "repo.git"), "-c", "credential.helper=", "-c", "core.autocrlf=false", "-c", "core.eol=lf", ...args],
       { cwd: stateDir, env: childEnv(process.env, { GIT_TERMINAL_PROMPT: "0" }), timeoutMs, maxBytes: MAX_TAR_BYTES });
+  async function git(args: string[], timeoutMs = GIT_LIMIT_MS): Promise<Buffer> {
+    const end = await run(args, timeoutMs);
     if (end.code !== 0) throw new SandboxError("internal", `git ${args[0]}: ${end.failure ?? `exit ${end.code}`}`);
     return Buffer.from(end.stdout);
   }
@@ -109,7 +111,14 @@ export function openRepo(stateDir: string, address: string): RepoSource {
       // history. HEAD is the default branch, whatever its name.
       const names = ["HEAD", ...(branch === null ? [] : [`refs/heads/${branch}`])];
       const local = (name: string) => `refs/remotes/origin/${name.replace("refs/heads/", "")}`;
-      await git(["fetch", "-q", "--no-tags", "origin", ...names.map((name) => `+${name}:${local(name)}`)], FETCH_LIMIT_MS);
+      try {
+        await git(["fetch", "-q", "--no-tags", "origin", ...names.map((name) => `+${name}:${local(name)}`)], FETCH_LIMIT_MS);
+      } catch (error) {
+        // A fetch fails in the same way for a branch that was deleted and for a remote that does not answer. This ends
+        // with 2 only when the remote answered and has no such branch.
+        if (branch !== null && (await run(["ls-remote", "--exit-code", "origin", names[1]!], GIT_LIMIT_MS)).code === 2) throw new SandboxRefusal("head-mismatch");
+        throw error;
+      }
       const [base, onto = base] = (await git(["rev-parse", ...names.map(local)])).toString().trim().split("\n") as [string, string?];
       // With -z a name comes as it is, and each one ends in a zero.
       const files = (await git(["ls-tree", "-r", "--name-only", "-z", onto])).toString().split(String.fromCharCode(0)).slice(0, -1);
@@ -193,6 +202,8 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
   if (pull === undefined) throw new SandboxRefusal("unknown-pr");
   // publish writes the pull request's text from the task, so another task may not take it over.
   if (pull !== null && pull.task !== task.id) throw new SandboxRefusal("task-invalid");
+  // First, because it refuses a pull request that is closed, and the branch of one is often gone.
+  const feedback = pull === null ? null : await d.feedback(pr!, pull.head);
   const source = await d.repo.export(pull?.branch ?? null);
   if (pull !== null && source.onto !== pull.head) throw new SandboxRefusal("head-mismatch");   // somebody else pushed
   if (!task.check.files.every((f) => source.files.some((p) => (f.endsWith("/") ? p.startsWith(f) : p === f)))) throw new SandboxRefusal("task-invalid");
@@ -202,6 +213,7 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
   // Before the save, so that every run on file has its task.
   mkdirSync(d.runDir(run.id), { recursive: true });
   writeFileSync(join(d.runDir(run.id), "task.json"), JSON.stringify(task));
+  if (feedback !== null) writeFileSync(join(d.runDir(run.id), "feedback.txt"), feedback);
   save(d, run);   // before the first effect
   let opened: LeaseStatus;
   try {
@@ -211,7 +223,7 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
     if ((await d.remote.probeWorker()) !== "blocked" || (await d.remote.probeGateway()) !== "blocked") throw new SandboxRefusal("probe-answered");
     await d.remote.put("base.tar", source.tar);
     await d.remote.put("task.json", jobFile(d.config, task));
-    if (pr !== null) await d.remote.put("feedback.txt", await d.feedback(pr, source.onto));
+    if (feedback !== null) await d.remote.put("feedback.txt", feedback);
     opened = await d.remote.openLease({ run: run.id, minutes: limits.leaseMinutes, budgetUsd: limits.budgetUsd, maxInFlight: limits.maxInFlight, maxFailures: limits.maxFailures });
     await d.remote.startJob();
   } catch (error) {
