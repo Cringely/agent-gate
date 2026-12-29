@@ -208,8 +208,34 @@ test("a file marked as having no diff is still searched for hidden characters", 
     expect(gate(new Uint8Array(run(["diff-tree", "-p", "--text", "--full-index", base, next])))).toBe("hidden-character");
   } finally { rmSync(attributes); }
 });
+test("a replace object in the clone does not hide what the patch brings", () => {
+  // git would show the harmless text wherever the real one is asked for, and the tree would still hold the real one.
+  const text = `a${String.fromCodePoint(0x202e)}b\n`;
+  const patch = patchOf([{ path: "docs/a.md", content: text }]);
+  const ref = `refs/replace/${blob(text)}`;
+  run(["update-ref", ref, blob("harmless\n")]);
+  try {
+    expect(out(["cat-file", "blob", blob(text)])).toBe("harmless");
+    expect(gate(patch)).toBe("hidden-character");
+  } finally { run(["update-ref", "-d", ref]); }
+});
 test("git settings in the caller's environment do not reach the gate's git", () => {
   const patch = patchOf([{ path: "docs/a.md", content: "two\n" }]);
   process.env.GIT_OBJECT_DIRECTORY = join(dir, "elsewhere");
   try { expect(gate(patch)).toBe("ok"); } finally { delete process.env.GIT_OBJECT_DIRECTORY; }
+});
+// This can only fail on Windows. Elsewhere HOME is not handed on to the gate's git, so it finds no user file either way.
+test("the user's git settings do not reach the gate's git", () => {
+  const home = join(dir, "home"), names = ["HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"], saved = names.map((n) => process.env[n]);
+  const patch = patchOf([{ path: "docs/a.md", content: "two\n" }]);
+  mkdirSync(home);
+  writeFileSync(join(home, ".gitconfig"), "[broken\n"); // Any git that reads this file stops.
+  try {
+    process.env.HOME = process.env.USERPROFILE = home;
+    delete process.env.HOMEDRIVE;
+    delete process.env.HOMEPATH;
+    expect(gate(patch)).toBe("ok");
+  } finally {
+    names.forEach((n, j) => { if (saved[j] === undefined) delete process.env[n]; else process.env[n] = saved[j]; });
+  }
 });
