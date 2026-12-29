@@ -6,12 +6,12 @@ import { dirname, isAbsolute, join } from "node:path";
 import { hasRepeatedKey } from "../json";
 
 // From tools/pr-review/outside-checkout.ts.
-// The path check for every operator-only file or directory (#146). Those hold private repository
-// names, so they live outside every checkout: one `git add -A` in a checkout of this public
-// repository would publish them. Every ancestor of the real path is checked for a .git entry, file
+// The path check for every operator-only file or directory (#146). The one here is the term list. It
+// names what must stay private, so it lives outside every checkout: one `git add -A` in a checkout of
+// this public repository would publish it. Every ancestor of the real path is checked for a .git entry, file
 // or directory, which also covers a worktree's parent clone. Anything that cannot be checked refuses.
 //
-// A reason is a phrase the caller puts its own noun in front of ("the hub config file is a symbolic
+// A reason is a phrase the caller puts its own noun in front of ("the term file is a symbolic
 // link"). It never carries the path, which holds the workstation username.
 
 // A test seam. No caller passes it outside a test.
@@ -84,8 +84,8 @@ export type TermsLoad = { ok: true; terms: string[] } | { ok: false; reason: str
 
 const MAX_TERMS_FILE_BYTES = 64 * 1024;
 
-// The operator's personal-term list, in the shape the personal-term gate reads ({"terms": [...]},
-// with other keys ignored). It must sit outside every git
+// The operator's personal-term list, in the shape agent-harness-core's personal-term gate reads
+// ({"terms": [...]}, with other keys ignored). It must sit outside every git
 // checkout, so a `git add -A` can never publish it. Reasons name neither the path nor any term.
 export function loadTerms(path: string): TermsLoad {
   const location = checkOutsideCheckout(path, "file");

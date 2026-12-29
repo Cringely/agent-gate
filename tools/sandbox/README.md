@@ -4,7 +4,7 @@ For running an unattended agent in a virtual machine that holds no credential an
 
 What is here now:
 
-- `capture/` records what Claude Code sends, so that the broker's rules can be written from it. `capture/shape.json` is the merged result of the runs below, and only `capture/merge.ts` makes it.
+- `capture/` records what Claude Code sends, so that the broker's rules can be written from it. `capture/shape.json` is the merged result of the runs below, made with `capture/merge.ts`.
 - `image/claude.env` and `image/claude.args` are the environment and flags that the capture and the worker image share.
 - `broker/` is the model broker: its rules, the lease and the server. See "Broker rules", "Broker lease" and "Broker server".
 - `gate/` judges the patch a worker returns. See "Patch gate" below.
@@ -159,7 +159,7 @@ The out dir gets `shape.json`, `claude.jsonl`, `claude.err` and `exit`. Its `req
 bun tools/sandbox/capture/merge.ts <term list> <out dir>/shape.json... > <new file> && mv <new file> tools/sandbox/capture/shape.json
 ```
 
-The committed `shape.json` comes only from this command. It holds every string of the merged shape against the operator's term list, a file of the form `{"terms": ["..."]}` that lies outside every git checkout and is named by its full path. If a string holds a term, or the list or a shape cannot be used, it prints no shape and exits with 1. Never redirect it straight onto `shape.json`, because a refusal would leave that file empty.
+The committed `shape.json` comes only from this command. That is a rule, not something enforced. A test fails only on a hand edit that breaks the form or adds a character outside printable ASCII. The command refuses a string that is not printable ASCII and holds every string of the merged shape against the operator's term list, a file of the form `{"terms": ["..."]}` that lies outside every git checkout and is named by its full path. If a string is refused or holds a term, or the list or a shape cannot be used, it prints no shape and exits with 1. Never redirect it straight onto `shape.json`, because a refusal would leave that file empty.
 
 ## What the capture showed
 

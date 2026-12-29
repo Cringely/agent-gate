@@ -1,4 +1,5 @@
 import type { Code } from "./codes";
+// These exit codes are for the commands the coordinator calls. The tools in capture/ do not follow them.
 // A check said no. Exit code 2.
 export class SandboxRefusal extends Error {
   constructor(readonly code: Code) { super(code); this.name = "SandboxRefusal"; }
