@@ -41,6 +41,10 @@ test("a second request waits while the first could still use up the budget", () 
   expect(lease.admit("messages", 1)).toBe("busy");
   lease.settle(first, 10, true); expect(typeof lease.admit("messages", 1)).toBe("object");
 });
+test("what is spent and what is held count together against the budget", () => {
+  const { lease } = make(); lease.open(ARGS); lease.settle(ticket(lease), 900_000, true); ticket(lease, 200_000);
+  expect(lease.admit("messages", 1)).toBe("busy");
+});
 test("failures in a row close it, and a success starts the count again", () => {
   const { lease } = make(); lease.open(ARGS);
   lease.refused(); lease.refused(); lease.settle(ticket(lease), 1, true); lease.refused(); lease.settle(ticket(lease), 0, false);
