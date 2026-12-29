@@ -1,0 +1,21 @@
+node_modules/
+*.log
+.DS_Store
+.infino/
+.superpowers/
+__pycache__/
+*.pyc
+
+# Never holds a secret here, and never committed either way.
+.env*
+
+# Installed harness output, generated per clone by agent-harness-core's install/Install-Harness.ps1.
+/.claude/
+
+# Editor and script backups.
+*.bak
+*.bak.*
+
+# One machine's specifics (host names, addresses, VM IDs). Never committed.
+*.local.md
+*.local.json
