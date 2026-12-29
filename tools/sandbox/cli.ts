@@ -24,7 +24,7 @@ const TOOL_REPO = "Cringely/agent-gate";
 // Long enough for a key command that has to ask a password manager over the network.
 const SECRET_LIMIT_MS = 60_000, MAX_SECRET_BYTES = 4096;
 
-const PLAIN = { collect, status, abandon, "clear-failures": clearFailures, publish: (d: Deps) => publish(d, openPublishTools(d.config, d.borrowed)) };
+const PLAIN = { collect, status, abandon, "clear-failures": clearFailures, publish: (d: Deps) => publish(d, openPublishTools(d.config, d.borrowed, (what) => log(d, d.store.read().run, what))) };
 export type Command = { config: string } & ({ name: "start"; task: string; pr: number | null } | { name: keyof typeof PLAIN });
 
 export function parseCommand(args: string[]): Command {
@@ -78,7 +78,8 @@ const PUSH_LIMIT_MS = 900_000;
 
 // The programs behind publish. The address of the repository is in the clone as its remote "origin". The token is in no
 // argument, because other processes can read those. It goes to git and gh as a variable of that one child.
-export function openPublishTools({ repo, paths: { stateDir, publishHome } }: SandboxConfig, { owner, toolClone }: Borrowed): PublishTools {
+// note gets a line for the run's log.
+export function openPublishTools({ repo, paths: { stateDir, publishHome } }: SandboxConfig, { owner, toolClone }: Borrowed, note: (what: string) => void): PublishTools {
   const run = (cmd: string[], timeoutMs: number, extra: Record<string, string> = {}, cwd = stateDir) =>
     runBounded(cmd, { cwd, env: childEnv(process.env, extra), timeoutMs, maxBytes: MAX_ANSWER_BYTES });
   const git = (settings: string[]) => ["git", "--git-dir", join(stateDir, "repo.git"), "-c", "credential.helper=", ...settings.flatMap((setting) => ["-c", setting])];
@@ -115,6 +116,8 @@ export function openPublishTools({ repo, paths: { stateDir, publishHome } }: San
         // it would read the whole history again.
         "origin", `${commit}:${ref}`,
       ], PUSH_LIMIT_MS, { SANDBOX_GIT_TOKEN: token, GIT_TERMINAL_PROMPT: "0", USERNAME: process.env.USERNAME ?? "", COMPUTERNAME: process.env.COMPUTERNAME ?? "", LC_ALL: "C.UTF-8" });   // for the hook, as in checks.ts
+      // Only that much. What git and the hook print can hold the address, a name or the text that was refused.
+      if (end.code !== 0) note(`the push ended with ${end.failure ?? `exit ${end.code}`}`);
       return end.code === 0;
     },
     async findPull(branch) {

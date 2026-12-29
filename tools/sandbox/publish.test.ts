@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, setDefaultTimeout, t
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { parseArgs } from "node:util";
 import { runChecks, type CheckInput } from "./checks";
 import { openPublishTools } from "./cli";
 import type { Borrowed, SandboxConfig } from "./config";
@@ -75,7 +76,7 @@ beforeEach(async () => {
 
   // Each stand-in says that it was called. The gate and git are real.
   calls = []; pulls = []; sent = []; checked = []; revision = base;
-  const real = openPublishTools(d.config, d.borrowed), called = (name: string) => void calls.push(name);
+  const real = openPublishTools(d.config, d.borrowed, () => {}), called = (name: string) => void calls.push(name);
   tools = {
     gate: (...args) => { called("gate"); return runGateChild(...args); },
     checks: async (input) => {
@@ -129,7 +130,7 @@ const NOT_PUBLISHED = () => { expect(times("token")).toBe(0); expect(times("push
 describe("publish", () => {
   test("a whole one calls everything in order and leaves a published run", async () => {
     const line = await publish(d, tools);
-    expect(calls).toEqual(["toolState", "remoteHead master", "gate", "checks", "remoteHead branch", "toolState", "token", "push new", "remoteHead branch", "findPull", "publishTool create", "findPull", "toolState"]);
+    expect(calls).toEqual(["toolState", "remoteHead master", "gate", "checks", "remoteHead branch", "toolState", "token", "push new", "remoteHead branch", "findPull", "toolState", "publishTool create", "findPull", "toolState"]);
     const { commit, tree } = run();
     expect(run()).toMatchObject({ state: "published", code: "ok", pr: 7, gate: { changed: 1, added: 1, paths: ["docs/a.md"] } });
     expect(run().gate!.diffBytes).toBeGreaterThan(0);
@@ -138,7 +139,7 @@ describe("publish", () => {
     expect(git(far, "log", "-1", "--format=%P|%T|%B", commit!)).toBe(`${base}|${tree}|${task.title}`);
     expect(line).toMatchObject({ run: ID, state: "published", code: "ok", lease: "unreachable", changed: 1, added: 1, paths: ["docs/a.md"], pr: 7, head: commit, succeeded: 3 });
     const body = join(d.runDir(ID), "body.md");
-    expect(sent).toEqual([["pr", "create", "--repo", REPO, "--base", "master", "--head", BRANCH, "--title", task.title, "--body-file", body, "--closes", "123,124"]]);
+    expect(sent).toEqual([["pr", "create", "--repo", REPO, "--base", "master", "--head", BRANCH, `--title=${task.title}`, "--body-file", body, "--closes", "123,124"]]);
     expect(checked).toEqual([{
       hooks: join(d.borrowed.toolClone, "core", "claude", "hooks"), gitDir: join(state, "repo.git"), tree: tree!, base, parent: base, paths: ["docs/a.md", "docs/new.md"], branch: BRANCH,
       title: task.title, body: readFileSync(body, "utf8"), owner: OWNER, termsFile: d.borrowed.termsFile, identityHome: homedir(),
@@ -163,6 +164,15 @@ describe("publish", () => {
     expect(store.read()).toEqual(before); expect(times("gate")).toBe(0); NOT_PUBLISHED();
   });
 
+  test("a title that starts with a hyphen reaches the publish tool", async () => {
+    const title = "- a list";
+    writeFileSync(join(d.runDir(ID), "task.json"), JSON.stringify({ ...task, title }));
+    expect(await codeOf(publish(d, tools))).toBe("ok");
+    // As that tool reads its arguments.
+    const type = "string", options = { repo: { type }, base: { type }, head: { type }, title: { type }, "body-file": { type }, closes: { type } } as const;
+    expect(parseArgs({ args: sent[0]!.slice(2), options, strict: true, allowPositionals: false }).values.title).toBe(title);
+  });
+
   test("the gate, the checks and the counts belong to the task that start kept", async () => {
     mkdirSync(join(state, "tasks"));
     writeFileSync(join(state, "tasks", `${task.id}.json`), JSON.stringify({ ...task, title: "docs: another title", check: { ...task.check, files: ["docs/a.md"] } }));
@@ -184,6 +194,18 @@ describe("a refusal", () => {
     returned({ "test/example.test.ts": `no check${LF}` });
     expect(await codeOf(publish(d, tools))).toBe("check-file-changed");
     NOT_PUBLISHED();
+  });
+  test("by the gate for a later round that takes the whole change over the limit", async () => {
+    await publish(d, tools);
+    const first = run().commit!, maxDiffBytes = run().gate!.diffBytes;
+    await d.repo.export(BRANCH);
+    git(work, "fetch", "-q", far, BRANCH); git(work, "reset", "-q", "--hard", first);
+    returned({ "docs/new.md": `newer${LF}` });
+    expect(readFileSync(join(d.runDir(ID), "patch.diff")).length).toBeLessThan(maxDiffBytes);
+    change({ state: "collected", onto: first, tree: null, commit: null, gate: null });
+    d = { ...d, borrowed: { ...d.borrowed, maxDiffBytes } };
+    expect(await codeOf(publish(d, tools))).toBe("diff-size");
+    expect(headOf(BRANCH)).toBe(first);
   });
   test.each(["secret", "identity", "term", "attribution", "closing-keyword", "path-mismatch"] as const)("of the kind %s by the checks ends the run before the token is read", async (code) => {
     tools.checks = async () => { throw new SandboxRefusal(code); };
@@ -227,6 +249,15 @@ describe("a repeat", () => {
     expect(await codeOf(publish(d, tools))).toBe("ok");
     publishedOnce();
   });
+  test("after a body that could not be written has no commit without its text", async () => {
+    const body = join(d.runDir(ID), "body.md");
+    mkdirSync(body);
+    expect(await codeOf(publish(d, tools))).toStartWith("error: ");
+    expect(run()).toMatchObject({ state: "publishing", commit: null });
+    rmSync(body, { recursive: true });
+    expect(await codeOf(publish(d, tools))).toBe("ok");
+    expect(readFileSync(body, "utf8")).toBe(checked[1]!.body);
+  });
   test("after a publish tool that failed, and the body is the one that was checked", async () => {
     once("publishTool", () => async () => ({ code: 1, stdout: "" }));
     expect(await codeOf(publish(d, tools))).toBe("publish-failed");
@@ -241,7 +272,7 @@ describe("a repeat", () => {
     expect(await codeOf(publish(d, tools))).toBe("publish-failed");
     expect(await codeOf(publish(d, tools))).toBe("ok");
     publishedOnce();
-    expect(sent[1]!.slice(0, 9)).toEqual(["pr", "edit", "--pr", "7", "--repo", REPO, "--base", "master", "--title"]);
+    expect(sent[1]!.slice(0, 9)).toEqual(["pr", "edit", "--pr", "7", "--repo", REPO, "--base", "master", `--title=${task.title}`]);
   });
 });
 
@@ -287,6 +318,14 @@ describe("a clone that moves in between", () => {
     once("checks", (usual) => (input) => { revision = "a".repeat(40); return usual(input); });
     expect(await codeOf(publish(d, tools))).toBe("tool-moved");
     expect(run().state).toBe("publishing"); expect(store.read().failedInARow).toBe(2); NOT_PUBLISHED();
+  });
+  test("during the push refuses before the publish tool starts, and a repeat ends it", async () => {
+    once("push", (usual) => (...args) => { revision = "a".repeat(40); return usual(...args); });
+    expect(await codeOf(publish(d, tools))).toBe("tool-moved");
+    expect(run().state).toBe("publishing"); expect(store.read().failedInARow).toBe(2); expect(times("publishTool")).toBe(0);
+    revision = base;
+    expect(await codeOf(publish(d, tools))).toBe("ok");
+    expect(times("push")).toBe(1);
   });
   test.each<[string, () => void]>([
     ["to another commit", () => { revision = "a".repeat(40); }], ["by an edit", () => { tools.toolState = () => ({ revision, dirty: true }); }],
@@ -358,13 +397,14 @@ describe("what gets out", () => {
 describe("the push", () => {
   const home = folder();
   writeFileSync(join(home, ".claude-account-identity.json"), JSON.stringify({ names: [NAME], emails: [] }));
-  let real: PublishTools;
+  let real: PublishTools, noted: string[];
   beforeEach(() => {
+    noted = [];
     const hooks = join(d.borrowed.toolClone, "core", "claude", "hooks");
     cpSync(join(import.meta.dir, "fixtures", "hooks"), hooks, { recursive: true });
     // git starts only a hook that may be executed. In agent-harness-core this one may.
     chmodSync(join(hooks, "pre-push"), 0o755);
-    real = openPublishTools(d.config, d.borrowed);
+    real = openPublishTools(d.config, d.borrowed, (what) => void noted.push(what));
   });
   // The hook looks for the names in the home folder, which must not be the one of whoever runs the tests.
   async function push(id: string, isNew = true): Promise<boolean> {
@@ -394,7 +434,7 @@ describe("the push", () => {
   test("the hook runs once more, so a name in the commit stays here", async () => {
     expect(await push(made({ "docs/b.md": `by ${NAME}${LF}` }))).toBe(false);
     expect(await push(made({ "docs/b.md": `x${LF}` }, `docs: thank ${NAME}`))).toBe(false);
-    expect(headOf(BRANCH)).toBeNull();
+    expect(headOf(BRANCH)).toBeNull(); expect(noted).toEqual(Array(2).fill("the push ended with exit 1"));
   });
   test("the first one may only make the branch, and a later one may only add to it", async () => {
     const first = made({ "docs/b.md": `x${LF}` }), second = made({ "docs/b.md": `y${LF}` }, "change", first), aside = made({ "docs/c.md": `z${LF}` });

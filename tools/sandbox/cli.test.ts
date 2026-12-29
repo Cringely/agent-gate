@@ -264,16 +264,21 @@ describe("publish", () => {
     await openRepo(state, far).export(null);
     git(join(state, "repo.git"), "config", "remote.origin.url", ADDRESS);
 
-    // What gh was asked, and with which token. A file named broken has it fail.
+    // What gh was asked, and with which token. A file named broken has it fail, for the one command named in it or for all.
+    // One named auth.json holds another answer to a question for a token.
     const gh = `const { appendFileSync, existsSync, readFileSync } = require("fs"), dir = ${JSON.stringify(slashes(dir))}, args = process.argv.slice(2), token = ${JSON.stringify(TOKEN)};
       appendFileSync(dir + "/gh.jsonl", JSON.stringify({ args, right: process.env.GH_TOKEN === token, any: "GH_TOKEN" in process.env || "GITHUB_TOKEN" in process.env }) + "\\n");
-      if (existsSync(dir + "/broken")) { console.error("IGNORE " + token); process.exit(1); }
+      const broken = existsSync(dir + "/broken") ? readFileSync(dir + "/broken", "utf8") : null;
+      if (args[0] === "auth" && existsSync(dir + "/auth.json")) { const { out, code } = JSON.parse(readFileSync(dir + "/auth.json", "utf8")); console.log(out); process.exit(code); }
+      if (broken === "" || broken === args[0]) { console.error("IGNORE " + token); process.exit(1); }
       if (args[0] === "auth") console.log(token); else if (existsSync(dir + "/pulls.txt")) console.log(readFileSync(dir + "/pulls.txt", "utf8"));`;
     files(dir, {
       "bin/gh.js": gh, "work/keep": "", "home/.claude-account-identity.json": JSON.stringify({ names: [NAME], emails: [] }), "terms.json": JSON.stringify({ terms: ["moonflower annex"] }),
       [windows ? "bin/gh.cmd" : "bin/gh"]: windows ? `@"${process.execPath}" "${join(bin, "gh.js")}" %*` : `#!/bin/sh${LF}exec '${process.execPath}' '${join(bin, "gh.js")}' "$@"${LF}`,
       // git writes down every program it starts, with its arguments.
-      "home/.gitconfig": [`[http]`, `proxy = http://127.0.0.1:${await proxyTo(gitServer())}`, "sslVerify = false", "[trace2]", `eventTarget = ${slashes(join(dir, "git.jsonl"))}`, ""].join(LF),
+      "home/.gitconfig": [`[http]`, `proxy = http://127.0.0.1:${await proxyTo(gitServer())}`, "sslVerify = false",
+        // Helpers of the user's own, as a password manager and gh set them up. The push may neither ask them nor give them the token.
+        ...["[credential]", '[credential "https://github.com"]'].flatMap((section) => [section, `helper = "!f() { echo asked >> '${slashes(join(dir, "helpers.log"))}'; }; f"`]), "[trace2]", `eventTarget = ${slashes(join(dir, "git.jsonl"))}`, ""].join(LF),
     });
     if (!windows) chmodSync(join(bin, "gh"), 0o755);
     files(join(state, "runs", RUN.id), { "task.json": JSON.stringify(task), "report.txt": "IGNORE this report" });
@@ -315,6 +320,7 @@ describe("publish", () => {
     const pushes = asked.filter(({ path }) => path.includes("receive-pack")), reads = asked.filter(({ path }) => path.includes("upload-pack"));
     expect(pushes.at(-1)!.path).toBe(`POST /${REPO}.git/git-receive-pack`); expect(pushes.at(-1)!.login === login).toBe(true);
     expect(reads.length).toBeGreaterThan(2); expect(reads.every((read) => read.login === null)).toBe(true);
+    expect(read("helpers.log")).toBe("");
     const gh = lines("gh.jsonl"), auth = { args: ["auth", "token", "-u", "example-login"], right: false, any: false };
     const pulls = { args: ["api", "--method", "GET", `repos/${REPO}/pulls`, "-f", `head=Cringely:${BRANCH}`, "-f", "base=master", "-f", "state=open", "--jq", ".[] | {number, head: .head.sha} | @json"], right: true, any: true };
     expect(gh).toEqual([auth, auth, pulls, auth, pulls]);
@@ -322,7 +328,7 @@ describe("publish", () => {
     // The publish tool runs from its own folder and finds a token by itself.
     const [tool, ...more] = lines("tool.jsonl"), body = join(state, "runs", RUN.id, "body.md");
     expect(more).toEqual([]); expect(realpathSync(tool.cwd)).toBe(realpathSync(join(dir, "work")));
-    expect(tool.args).toEqual(["pr", "create", "--repo", REPO, "--base", "master", "--head", BRANCH, "--title", task.title, "--body-file", body, "--closes", "12"]);
+    expect(tool.args).toEqual(["pr", "create", "--repo", REPO, "--base", "master", "--head", BRANCH, `--title=${task.title}`, "--body-file", body, "--closes", "12"]);
     expect(tool.body).toContain("- 1 files changed, 1 new"); expect(tool.body).toContain(`${LF}Closes #12${LF}`); expect(tool.body).not.toContain("IGNORE");
     expect(tool.names).not.toContain("GH_TOKEN"); expect(tool.names).not.toContain("GITHUB_TOKEN"); expect(tool.values.some((value: string) => value.includes(TOKEN))).toBe(false);
 
@@ -341,6 +347,13 @@ describe("publish", () => {
     expect(inStore((store) => store.read().failedInARow)).toBe(3);
     expect(read("gh.jsonl")).toBe(""); expect(read("tool.jsonl")).toBe(""); expect(headOf(BRANCH)).toBeNull();
     expect(asked.some(({ path }) => path.includes("receive-pack"))).toBe(false);
+  }, LONG);
+
+  test("a push that fails leaves its exit code in the log and nothing it said", async () => {
+    git(far, "update-ref", `refs/heads/${BRANCH}`, base);
+    expect(await publish()).toMatchObject({ code: 2, line: { code: "push-failed", state: "publishing" } });
+    expect(headOf(BRANCH)).toBe(base);
+    expect(read(join("state", "runs", RUN.id, "runner.log"))).toMatch(/^[-0-9T:.]+Z the push ended with exit 1\n$/);
   }, LONG);
 
   test("a clone with an edit refuses, and so does one that is behind", async () => {
@@ -363,12 +376,13 @@ describe("publish", () => {
   }, LONG);
 
   // Runs work here, with the environment that a command gets.
+  let noted: string[];
   async function inside<T>(work: (tools: PublishTools) => Promise<T>): Promise<T> {
     const env = environment(), old = Object.fromEntries(Object.keys(env).map((name) => [name, process.env[name]]));
     const { owner } = readBorrowed(config);
-    Object.assign(process.env, env);
+    Object.assign(process.env, env); noted = [];
     try {
-      return await work(openPublishTools(config, { owner, toolClone: clone } as Borrowed));
+      return await work(openPublishTools(config, { owner, toolClone: clone } as Borrowed, (what) => void noted.push(what)));
     } finally {
       for (const [name, value] of Object.entries(old)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
     }
@@ -376,9 +390,26 @@ describe("publish", () => {
   test("another host than github.com that asks for a login gets none", () => inside(async (tools) => {
     git(join(state, "repo.git"), "config", "remote.origin.url", ADDRESS.replace("github.com", "github.example.invalid"));
     expect(await tools.push(base, BRANCH, true, TOKEN)).toBe(false);
-    expect(asked.map(({ login }) => login)).toEqual([null]);
+    expect(asked.map(({ login }) => login)).toEqual([null]); expect(noted).toEqual(["the push ended with exit 128"]);
     git(join(state, "repo.git"), "config", "remote.origin.url", ADDRESS);
-    expect(await tools.push(base, BRANCH, true, TOKEN)).toBe(true);
+    expect(await tools.push(base, BRANCH, true, TOKEN)).toBe(true); expect(noted).toHaveLength(1);
+  }), LONG);
+  test("a push that cannot be started says so", () => inside(async (tools) => {
+    rmSync(state, { recursive: true });
+    expect(await tools.push(base, BRANCH, true, TOKEN)).toBe(false);
+    expect(noted).toEqual(["the push ended with spawn"]);
+    mkdirSync(state);
+  }), LONG);
+  test.each<[string, string, number]>([["with a failure", TOKEN, 3], ["of two words", `${TOKEN} x`, 0], ["of two lines", `${TOKEN}${LF}x`, 0], ["of nothing", "", 0]])("an answer %s is no token", (_name, out, code) => inside(async (tools) => {
+    writeFileSync(join(dir, "auth.json"), JSON.stringify({ out, code }));
+    let error: any = null;
+    try { tools.token(); } catch (e) { error = e; }
+    expect({ code: error?.code, detail: error?.detail }).toEqual({ code: "publish-failed", detail: `gh gave no token: exit ${code}` });
+  }), LONG);
+  test("a gh that fails to list the pull requests does not say that there is none", () => inside(async (tools) => {
+    writeFileSync(join(dir, "broken"), "api");
+    const error = await tools.findPull(BRANCH).then(() => null, (e) => e);
+    expect({ code: error?.code, detail: error?.detail }).toEqual({ code: "publish-failed", detail: "gh api pulls: exit 1" });
   }), LONG);
   test("an answer about pull requests that is not the expected one is an error", () => inside(async (tools) => {
     const pull = (number: unknown, head = base) => JSON.stringify({ number, head });

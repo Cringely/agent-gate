@@ -1,6 +1,6 @@
 // Turns a collected run into a pull request: the patch gate, the checks, the push and the publish tool, in that order.
 // Each step that matters is on file before the next one, so a publish that was cut off can be repeated and makes neither
-// a second commit nor a second pull request. The token is asked for after everything that can refuse the change.
+// a second commit nor a second pull request. The token is asked for once the gate and the checks have passed the change.
 import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -78,9 +78,12 @@ export async function publish(d: Deps, tools: PublishTools): Promise<Coordinator
   }
 
   const pull = await tools.findPull(branch);
+  // The push can take minutes as well, and the publish tool comes from the clone and asks gh for a token.
+  requireSameTool();
   const { code } = await tools.publishTool([
     "pr", ...(pull === null ? ["create"] : ["edit", "--pr", String(pull.number)]), "--repo", config.repo, "--base", DEFAULT_BRANCH,
-    ...(pull === null ? ["--head", branch] : []), "--title", task.title, "--body-file", bodyFile, ...(task.closes.length === 0 ? [] : ["--closes", task.closes.join(",")]),
+    // The title in one word with its option, because the publish tool would take one that starts with a hyphen for another option.
+    ...(pull === null ? ["--head", branch] : []), `--title=${task.title}`, "--body-file", bodyFile, ...(task.closes.length === 0 ? [] : ["--closes", task.closes.join(",")]),
   ]);
   if (code !== 0) {
     log(d, run, `the publish tool ended with ${code === null ? "no exit code" : `exit ${code}`}`);
