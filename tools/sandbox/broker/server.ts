@@ -156,7 +156,10 @@ export function brokerFetch(o: BrokerOptions): (req: Request) => Promise<Respons
     if (req.signal.aborted) stop();
 
     try {
-      res = await fetch(`${o.upstream}${url.pathname}${url.search}`, { method: "POST", headers, body, signal: cut.signal, redirect: "manual" });
+      // Bun gives up on a provider that is silent for 300 seconds, unless timeout is false (https://bun.sh/blog/bun-v1.0.4).
+      // Its type files leave the option out, hence the cast. The lease's deadline still ends a request.
+      const options = { method: "POST", headers, body, signal: cut.signal, redirect: "manual", timeout: false } as RequestInit;
+      res = await fetch(`${o.upstream}${url.pathname}${url.search}`, options);
     } catch {
       settle(502, "upstream", worst, false);
       return refuse(502, "upstream");

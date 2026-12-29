@@ -152,6 +152,23 @@ test("a provider that hangs up without an answer is a failure, charged at the mo
   expect(lease.status().errors).toBe(1);
   gone.stop(true);
 });
+test("a provider that stays silent for longer than Bun's own idle limit still gets its answer through", async () => {
+  untouched = true;
+  // Bun reads its limit, 300 seconds by default, once per process. So a child runs with a limit of one second.
+  const child = Bun.spawn([process.execPath, "-e", `
+    import { Lease } from "./lease"; import { RULES } from "./rules"; import { brokerFetch } from "./server";
+    const provider = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, fetch: async () => { await Bun.sleep(7000); return Response.json({ usage: { input_tokens: 1 } }); } });
+    const upstream = "http://127.0.0.1:" + provider.port;
+    const lease = new Lease(); lease.open(${JSON.stringify(ARGS)});
+    const plain = fetch(upstream).then((r) => r.status, (e) => e.name);
+    const ask = brokerFetch({ rules: RULES, lease, upstream, kind: "api-key", secret: "dummy", log: () => {} });
+    const res = await ask(new Request("http://broker/v1/messages?beta=true", { method: "POST", body: JSON.stringify({ model: "${MODEL}", max_tokens: 1, messages: [] }) }));
+    console.log(await plain, res.status);
+    process.exit(0);
+  `], { cwd: import.meta.dir, env: { ...process.env, BUN_CONFIG_HTTP_IDLE_TIMEOUT: "1" }, stderr: "inherit" });
+  // The plain call shows that the limit was in force.
+  expect((await child.stdout.text()).trim()).toBe("TimeoutError 200");
+}, 30_000);
 test("closing the lease cuts a running answer, and the close already holds its cost", async () => {
   lease.open(ARGS);
   provider.respond = () => new Response(new ReadableStream({ start: (c) => c.enqueue(new Uint8Array([58, 10, 10])) }), { headers: { "content-type": "text/event-stream" } });
