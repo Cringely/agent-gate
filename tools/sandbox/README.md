@@ -55,7 +55,10 @@ Not seen, because the scripted answers never cause them: thinking blocks sent ba
 
 ## Patch gate
 
-`gate/gate.ts` holds the rules a patch from the worker is judged by. So far these are functions only, and nothing applies a patch yet. `gate/refused.json` lists the names and trees the sandbox may never change.
+`gate/gate.ts` applies a worker's patch to a temporary index on a bare clone and judges the resulting tree. No returned file is written to disk as a file, though the clone does keep the new objects. `gate/cli.ts` runs it in a process of its own, with no token in its environment and 60 seconds to answer. The gate works, and nothing calls it yet. `gate/refused.json` lists the names and trees the sandbox may never change.
 
 - A path may use `A-Z a-z 0-9 . _ / -` and at most 200 characters. A file with any other name cannot be edited from the sandbox. On 2026-12-29 agent-harness-core had no such file among 518.
-- An added line may hold no control, format or other invisible character except a tab. Unusual spaces and private-use characters are not caught.
+- An added line may hold no control, format or other invisible character except a tab. Unusual spaces, the blank braille pattern and private-use characters are not caught. Editing a line that already holds a hidden character is refused as well.
+- A check file may not change. Neither may a path that contains a check file's path, because `bun test a/b.test.ts` also runs `x/a/b.test.ts`. Write `./a/b.test.ts` in a check command, which runs that one file.
+- A new file that Bun could load in place of a check file is refused, such as `h.ts` next to `h/index.ts`.
+- The child answers `patch-unreadable` for a patch git cannot read, and also when the gate itself breaks or runs out of time.

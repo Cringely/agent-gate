@@ -11,11 +11,18 @@ const run = (args: string[], stdin: string | Uint8Array = "") => {
   return p.stdout;
 };
 const out = (args: string[], stdin?: string | Uint8Array) => run(args, stdin).toString().trim();
+const blobs = new Map<string, string>(); // One git process for each distinct text, not for each file.
+function blob(content: string | Uint8Array): string {
+  const key = Buffer.from(content).toString("hex");
+  const id = blobs.get(key) ?? out(["hash-object", "-w", "--stdin"], content);
+  blobs.set(key, id);
+  return id;
+}
 type Change = { path: string; content?: string | Uint8Array; mode?: string };
 function commit(parent: string | null, changes: Change[]): string {
   run(parent ? ["read-tree", parent] : ["read-tree", "--empty"]);
   // --index-info, because removing a path any other way needs a work tree, and this repository is bare.
-  const entry = (c: Change) => (c.content === undefined ? `0 ${"0".repeat(40)}` : `${c.mode ?? "100644"} ${out(["hash-object", "-w", "--stdin"], c.content)}`);
+  const entry = (c: Change) => (c.content === undefined ? `0 ${"0".repeat(40)}` : `${c.mode ?? "100644"} ${blob(c.content)}`);
   run(["update-index", "--index-info"], changes.map((c) => `${entry(c)}\t${c.path}\n`).join(""));
   const who = ["-c", "user.name=Fixture Person", "-c", "user.email=fixture@example.test"];
   return out([...who, "commit-tree", out(["write-tree"]), "-m", "x", ...(parent ? ["-p", parent] : [])]);
