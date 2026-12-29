@@ -6,7 +6,6 @@
 #
 # Needs tools/sandbox as it is in the repository, with three more files beside this script:
 #   worker.env    GATEWAY_SBX_IP, BROKER_PORT, WORKER_IP and SBX_PREFIX (a length, such as 24), one NAME=value a line.
-#                 No other name, because whatever is in the image can be read by an agent that becomes root.
 #   runner.pub    the runner's public SSH key
 #   harness.tar   git archive of agent-harness-core's master
 set -euo pipefail
@@ -24,24 +23,39 @@ read_pins() {
   done
 }
 
-read_inputs() {
-  local file name value ip='^[0-9]{1,3}(\.[0-9]{1,3}){3}$'
-  [ -s "$here/worker.env" ] || stop "worker.env is missing"
-  GATEWAY_SBX_IP='' BROKER_PORT='' WORKER_IP='' SBX_PREFIX=''
+# read_env <file> <name...>: NAME=value lines, one for each name. No other name may be in the file, because whatever is
+# in an image can be read by whoever becomes root there. The end of a name says what its value has to look like.
+read_env() {
+  local file=$1 name value form most octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'; shift
+  [ -s "$here/$file" ] || stop "$file is missing"
+  for name in "$@"; do printf -v "$name" %s ''; done
   while IFS='=' read -r name value || [ -n "$name" ]; do
+    [[ " $* " == *" $name "* ]] || stop "$file may not hold $name"
+    printf -v "$name" %s "${value%$'\r'}"
+  done < "$here/$file"
+  for name in "$@"; do
+    most=0
     case "$name" in
-      GATEWAY_SBX_IP | BROKER_PORT | WORKER_IP | SBX_PREFIX) printf -v "$name" %s "${value%$'\r'}" ;;
-      *) stop "worker.env may not hold $name" ;;
+      *_PORT) form='[1-9][0-9]{0,4}' most=65535 ;;
+      *_PREFIX) form='[1-9][0-9]?' most=32 ;;
+      *_HOST) form='[A-Za-z0-9.-]{1,64}' ;;
+      *) form="$octet(\.$octet){3}" ;;
     esac
-  done < "$here/worker.env"
-  [[ $GATEWAY_SBX_IP =~ $ip ]] || stop "GATEWAY_SBX_IP in worker.env is not valid"
-  [[ $WORKER_IP =~ $ip ]] || stop "WORKER_IP in worker.env is not valid"
-  [[ $BROKER_PORT =~ ^[0-9]{1,5}$ ]] || stop "BROKER_PORT in worker.env is not valid"
-  [[ $SBX_PREFIX =~ ^[0-9]{1,2}$ ]] || stop "SBX_PREFIX in worker.env is not valid"
-  for file in runner.pub harness.tar ../broker/probe.ts sbx claude.args claude.env preamble.txt; do
-    [ -s "$here/$file" ] || stop "$file is missing"
+    [[ ${!name} =~ ^($form)$ ]] && { [ "$most" = 0 ] || [ "${!name}" -le "$most" ]; } || stop "$name in $file is not valid"
   done
 }
+
+need_files() {
+  local file
+  for file in "$@"; do [ -s "$here/$file" ] || stop "$file is missing"; done
+}
+
+need_one_key() {
+  [ "$(wc -l < "$here/$1")" -le 1 ] && ssh-keygen -l -f "$here/$1" > /dev/null || stop "$1 is not one public key"
+}
+
+# The comment behind a key may name a person or a machine, so it stays out of the image.
+key_only() { cut -d ' ' -f 1,2 "$here/$1"; }
 
 # check_cpu <cpuinfo file>: the host must not pass on its virtualization support, and Bun needs AVX2.
 check_cpu() {
@@ -89,26 +103,32 @@ network:
 EOF
 }
 
+# install_packages <package...>, and no others: what is not needed goes.
 install_packages() {
+  local unwanted
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
   apt-get update -q -o APT::Update::Error-Mode=any   # without it, a list with a bad signature is only a warning
-  # libicu74 is what PowerShell needs and its archive does not hold.
-  apt-get install -y -q --no-install-recommends "git=$GIT_VERSION" jq curl unzip ca-certificates gnupg libicu74
-  local unwanted
+  apt-get install -y -q --no-install-recommends "$@"
   mapfile -t unwanted < <(dpkg-query -W -f '${Package} ${db:Status-Status}\n' snapd unattended-upgrades qemu-guest-agent 2>/dev/null | sed -n 's/ installed$//p')
   [ "${#unwanted[@]}" = 0 ] || apt-get purge -y -q "${unwanted[@]}"
   apt-get clean
 }
 
+# install_bun <folder for the download>
+install_bun() {
+  fetch "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64.zip" "$BUN_SHA256" "$1/bun.zip"
+  unzip -q "$1/bun.zip" -d "$1"
+  install -m 755 "$1/bun-linux-x64/bun" /usr/local/bin/
+}
+
 install_tools() {
   local dir modules=/usr/local/share/powershell/Modules/Pester
   dir=$(mktemp -d -p /var/tmp)   # over 400 MB, and /tmp can be in memory
-  fetch "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64.zip" "$BUN_SHA256" "$dir/bun.zip"
+  install_bun "$dir"
   fetch "https://downloads.claude.ai/claude-code-releases/$CLAUDE_VERSION/linux-x64/claude" "$CLAUDE_SHA256" "$dir/claude"
   fetch "https://github.com/PowerShell/PowerShell/releases/download/v$PWSH_VERSION/powershell-$PWSH_VERSION-linux-x64.tar.gz" "$PWSH_SHA256" "$dir/pwsh.tar.gz"
   fetch "https://www.powershellgallery.com/api/v2/package/Pester/$PESTER_VERSION" "$PESTER_SHA256" "$dir/pester.zip"
-  unzip -q "$dir/bun.zip" -d "$dir"
-  install -m 755 "$dir/bun-linux-x64/bun" "$dir/claude" /usr/local/bin/
+  install -m 755 "$dir/claude" /usr/local/bin/
   install -d /opt/powershell "$modules/$PESTER_VERSION"
   tar -xzf "$dir/pwsh.tar.gz" -C /opt/powershell --no-same-owner
   chmod 755 /opt/powershell/pwsh
@@ -158,11 +178,11 @@ write_settings() {
   echo "$text" > /etc/claude-code/managed-settings.json
 }
 
-# Only the runner's key, and without its comment, which may name a person or a machine. The file name sorts first,
-# because sshd keeps the first value it reads and cloud-init may have written its own.
+# Only the runner's key. The file name sorts first, because sshd keeps the first value it reads and cloud-init may
+# have written its own.
 lock_ssh() {
   install -d -m 700 /root/.ssh
-  cut -d ' ' -f 1,2 "$here/runner.pub" > /root/.ssh/authorized_keys
+  key_only runner.pub > /root/.ssh/authorized_keys
   chmod 600 /root/.ssh/authorized_keys
   cat > /etc/ssh/sshd_config.d/00-sandbox.conf << 'EOF'
 PasswordAuthentication no
@@ -177,10 +197,10 @@ EOF
   sshd -t
 }
 
-# The final network is written and checked here but starts with the next boot.
+# set_network, the netplan file on stdin: it is written and checked here but starts with the next boot.
 set_network() {
   rm -f /etc/netplan/*.yaml
-  network_file > /etc/netplan/60-sandbox.yaml
+  cat > /etc/netplan/60-sandbox.yaml
   chmod 600 /etc/netplan/60-sandbox.yaml
   netplan generate
 }
@@ -200,22 +220,24 @@ main() {
     exit 2
   fi
   read_pins
-  read_inputs
-  [ "$(wc -l < "$here/runner.pub")" -le 1 ] && ssh-keygen -l -f "$here/runner.pub" > /dev/null || stop "runner.pub is not one public key"
+  read_env worker.env GATEWAY_SBX_IP BROKER_PORT WORKER_IP SBX_PREFIX
+  need_files runner.pub harness.tar ../broker/probe.ts sbx claude.args claude.env preamble.txt
+  need_one_key runner.pub
   [ "$(id -u)" = 0 ] || stop "this needs root"
   check_cpu /proc/cpuinfo
-  install_packages
+  # libicu74 is what PowerShell needs and its archive does not hold.
+  install_packages "git=$GIT_VERSION" jq curl unzip ca-certificates gnupg libicu74
   install_tools
   add_users
   install_job
   write_settings "$1"
   install_payload
   lock_ssh
-  set_network
+  network_file | set_network
   clean_up
   echo "OK the worker is built and shuts down now"
   shutdown -h now
 }
 
-# Sourced by the tests for its functions, run by a person as a script.
+# Sourced by gateway-setup.sh and the tests for its functions, run by a person as a script.
 [ "${BASH_SOURCE[0]}" != "$0" ] || main "$@"

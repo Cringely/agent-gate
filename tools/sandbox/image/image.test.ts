@@ -1,4 +1,4 @@
-// The worker image's files, read and run without changing the machine. job.test.ts runs a whole job.
+// The two images' files, read and run without changing the machine. job.test.ts runs a whole job.
 import { afterEach, expect, test } from "bun:test";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -42,19 +42,19 @@ test("claude.args answers every permission question with none", () => {
 });
 test("the preamble ends right before the task", () => expect(read("preamble.txt")).toEndWith("\nThe task:\n"));
 
-// worker-setup.sh runs from a copy that lacks its inputs, so it stops before it touches the machine, even as root.
+// The build scripts run from a copy that lacks its inputs, so they stop before they touch the machine, even as root.
 const HASHES = lines("pins.env").map((l) => l.match(/^([A-Z]+_SHA256)=/)?.[1]).filter((n) => n !== undefined);
 const folders: string[] = [];
 afterEach(() => { for (const f of folders.splice(0)) rmSync(f, { recursive: true, force: true }); });
-function copy(change: (pins: string) => string = (p) => p, inputs: Record<string, string> = {}) {
-  const root = mkdtempSync(join(tmpdir(), "worker-setup-"));
+function copy(change: (pins: string) => string = (p) => p, inputs: Record<string, string> = {}, script = "worker-setup.sh") {
+  const root = mkdtempSync(join(tmpdir(), "setup-"));
   folders.push(root);
   const dir = join(root, "image");
   cpSync(import.meta.dir, dir, { recursive: true });
   writeFileSync(join(dir, "pins.env"), change(read("pins.env")));
   mkdirSync(join(root, "broker"));
   for (const [name, text] of Object.entries(inputs)) writeFileSync(join(dir, name), text);
-  return join(dir, "worker-setup.sh").replaceAll("\\", "/");
+  return join(dir, script).replaceAll("\\", "/");
 }
 const NET = "GATEWAY_SBX_IP=192.0.2.1\nBROKER_PORT=8080\nWORKER_IP=192.0.2.2\nSBX_PREFIX=24\n";
 
@@ -82,6 +82,8 @@ test.each([
   ["a port that is no number", NET.replace("8080", "80a"), "BROKER_PORT in worker.env is not valid"],
   ["a missing name", NET.replace(/WORKER_IP=.*\n/, ""), "WORKER_IP in worker.env is not valid"],
   ["a whole network where a prefix length belongs", NET.replace("PREFIX=24", "PREFIX=192.0.2.0/24"), "SBX_PREFIX in worker.env is not valid"],
+  ["an address that cannot be", NET.replace("192.0.2.2", "192.0.2.256"), "WORKER_IP in worker.env is not valid"],
+  ["a port that cannot be", NET.replace("8080", "65536"), "BROKER_PORT in worker.env is not valid"],
 ])("the build refuses worker.env with %s", (_what, env, said) => {
   expect(bash(copy(undefined, { "worker.env": env }), "api-key")).toEqual({ code: 1, out: "", err: `STOP ${said}\n` });
 });
@@ -90,9 +92,10 @@ test("a good worker.env is taken, with Windows line ends too", () => {
     expect(bash(copy(undefined, { "worker.env": env }), "api-key").err).toBe("STOP runner.pub is missing\n");
 });
 
-// A public key that belongs to nobody: 32 zero bytes in the form ssh-keygen reads.
+// Public keys that belong to nobody: 32 equal bytes in the form ssh-keygen reads.
 const field = (b: Buffer) => Buffer.concat([Buffer.from([0, 0, 0, b.length]), b]);
-const KEY = `ssh-ed25519 ${Buffer.concat([field(Buffer.from("ssh-ed25519")), field(Buffer.alloc(32))]).toString("base64")}\n`;
+const key = (fill: number) => `ssh-ed25519 ${Buffer.concat([field(Buffer.from("ssh-ed25519")), field(Buffer.alloc(32, fill))]).toString("base64")}`;
+const KEY = `${key(0)}\n`;
 // Runs main as the given user. It cannot get past the look at the processor, so nothing is built even as root.
 function mainAs(uid: number, key: string) {
   const script = copy(undefined, { "worker.env": NET, "runner.pub": key, "harness.tar": "x" });
