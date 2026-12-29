@@ -27,9 +27,9 @@ main() {
     ifdown "$bridge" > /dev/null 2>&1 || true
     [ ! -e "$net/$bridge" ] || stop "the bridge did not go away"
   fi
-  # Only now, so that the bridge is never up without the rules.
-  rm -f "${stanza:?}" "${rules:?}"
+  # Only now, so that the bridge is never up without the rules. The files go last, because a second run needs the name.
   if nft list table inet sandbox_host > /dev/null 2>&1; then nft delete table inet sandbox_host; fi
+  rm -f "${stanza:?}" "${rules:?}"
   echo "OK the bridge, its files and its rules are gone"
 }
 
