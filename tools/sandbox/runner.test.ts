@@ -612,7 +612,7 @@ describe("a task file", () => {
     ...[["an email address", "someone@example.org"], ["an address in brackets", "<someone@example.org>"], ["an address without a dot", "root@example"], ["an address in quotes", '"some one"@example.org'],
       ["a wide sign in an address", `someone${String.fromCharCode(0xff20)}example.org`], ["a small sign in an address", `someone${String.fromCharCode(0xfe6b)}example.org`],
       ["an address in wide letters", "someone@example.org".replace(/./g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0))],
-      ["an address split by hidden characters", ["some", "one", "@", "example.org"].join(String.fromCharCode(0x200b))],
+      ["an address split by hidden characters", ["some", "one", "@", "example.org"].join(String.fromCharCode(0xfeff))],
     ].map(([what, text]): [string, (t: any) => void] => [`a title with ${what}`, (t) => { t.title = `docs: ask ${text} first`; }]),
     // What the publish tool refuses in a title and in a body.
     ["a title that is an attribution line", (t) => { t.title = "Co-authored-by: Someone"; }], ["a title that names its generator", (t) => { t.title = "Generated with a tool"; }],
