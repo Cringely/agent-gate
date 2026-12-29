@@ -1,17 +1,21 @@
 // The runner's command line:
-//   bun --cwd <empty folder> <absolute path>/tools/sandbox/cli.ts <start --task <id> [--pr <n>] | collect | status | abandon | clear-failures> --config <absolute path>
+//   bun --cwd <empty folder> <absolute path>/tools/sandbox/cli.ts <start --task <id> [--pr <n>] | collect | status | publish | abandon | clear-failures> --config <absolute path>
 // It prints one JSON line (line.ts) and nothing else. Exit codes: 0 done, 2 refused, which includes a collected run that
 // failed, 1 anything else. The detail of an error goes to runner.log in the run's folder.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { tcpProbe } from "./broker/probe";
+import { runChecks } from "./checks";
 import { loadConfig, readBorrowed, type Borrowed, type SandboxConfig } from "./config";
 import { SandboxError, SandboxRefusal } from "./errors";
-import { childEnv, cwdHasAutoloadFile, requireCurrentCheckout, requireQuietFetch } from "./guard";
+import { runGateChild } from "./gate/cli";
+import { childEnv, cwdHasAutoloadFile, requireCurrentCheckout, requireQuietFetch, toolState } from "./guard";
+import { hasShape, isWhole, parseStrict } from "./json";
 import { formatLine, type CoordinatorLine } from "./line";
 import { runBounded } from "./proc";
 import { Proxmox } from "./proxmox";
+import { DEFAULT_BRANCH, hooksOf, publish, type PublishTools } from "./publish";
 import { openRemote } from "./remote";
 import { abandon, clearFailures, codeOf, collect, log, openRepo, readTask, start, status, type Deps } from "./runner";
 import { Store } from "./store";
@@ -20,7 +24,7 @@ const TOOL_REPO = "Cringely/agent-gate";
 // Long enough for a key command that has to ask a password manager over the network.
 const SECRET_LIMIT_MS = 60_000, MAX_SECRET_BYTES = 4096;
 
-const PLAIN = { collect, status, abandon, "clear-failures": clearFailures };
+const PLAIN = { collect, status, abandon, "clear-failures": clearFailures, publish: (d: Deps) => publish(d, openPublishTools(d.config, d.borrowed)) };
 export type Command = { config: string } & ({ name: "start"; task: string; pr: number | null } | { name: keyof typeof PLAIN });
 
 export function parseCommand(args: string[]): Command {
@@ -62,9 +66,74 @@ export function openDeps(config: SandboxConfig, borrowed: Borrowed, store: Store
     config, borrowed, store, proxmox: openProxmox(config), remote: openRemote(config), repo: openRepo(stateDir, `https://github.com/${config.repo}.git`),
     // Never with a longer limit. A device that is off would then read as one that answers, see broker/probe.ts.
     homeProbe: () => tcpProbe(config.probe.host, config.probe.port),
-    // No pull request is on file before publish exists, so start refuses a later round before it gets here.
+    // So a start with --pr fails here and counts as a failed run.
     feedback: async () => { throw new SandboxError("internal", "nothing reads the feedback of a pull request yet"); },
     runDir: (run) => join(stateDir, "runs", run),
+  };
+}
+
+const GIT_LIMIT_MS = 60_000, GH_LIMIT_MS = 60_000, PUBLISH_LIMIT_MS = 600_000, MAX_ANSWER_BYTES = 1_048_576;
+// pre-push reads the whole change again, and checks.ts gives it ten minutes for that.
+const PUSH_LIMIT_MS = 900_000;
+
+// The programs behind publish. The address of the repository is in the clone as its remote "origin". The token is in no
+// argument, because other processes can read those. It goes to git and gh as a variable of that one child.
+export function openPublishTools({ repo, paths: { stateDir, publishHome } }: SandboxConfig, { owner, toolClone }: Borrowed): PublishTools {
+  const run = (cmd: string[], timeoutMs: number, extra: Record<string, string> = {}, cwd = stateDir) =>
+    runBounded(cmd, { cwd, env: childEnv(process.env, extra), timeoutMs, maxBytes: MAX_ANSWER_BYTES });
+  const git = (settings: string[]) => ["git", "--git-dir", join(stateDir, "repo.git"), "-c", "credential.helper=", ...settings.flatMap((setting) => ["-c", setting])];
+  const failed = (what: string, end: { code: number | null; failure?: string | null }) => new SandboxError("publish-failed", `${what}: ${end.failure ?? `exit ${end.code}`}`);
+  // Of the named account, never of the one that is active in gh.
+  const token = (): string => {
+    let end;
+    try {
+      end = Bun.spawnSync(["gh", "auth", "token", "-u", owner.ghUser], { cwd: stateDir, env: childEnv(process.env), stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: GH_LIMIT_MS });
+    } catch {
+      throw new SandboxError("publish-failed", "gh cannot be started");
+    }
+    const value = end.stdout.toString().trim();
+    if (end.exitCode !== 0 || !/^[!-~]+$/.test(value)) throw failed("gh gave no token", { code: end.exitCode });
+    return value;
+  };
+  return {
+    gate: runGateChild, checks: runChecks, token,
+    toolState: () => toolState(toolClone, childEnv(process.env)),
+    async remoteHead(branch) {
+      const end = await run([...git([]), "ls-remote", "origin", `refs/heads/${branch}`], GIT_LIMIT_MS, { GIT_TERMINAL_PROMPT: "0" });
+      if (end.code !== 0) throw failed("git ls-remote", end);
+      // Git also lists a longer name that ends the same way.
+      const [id, name] = new TextDecoder().decode(end.stdout).split("\n").map((line) => line.split("\t")).find(([, name]) => name === `refs/heads/${branch}`) ?? [];
+      return name === undefined ? null : id!;
+    },
+    async push(commit, branch, isNew, token) {
+      const helper = `!f() { echo username=${owner.ghUser}; echo "password=$SANDBOX_GIT_TOKEN"; }; f`, ref = `refs/heads/${branch}`;
+      const end = await run([
+        ...git([`credential.https://github.com.helper=${helper}`, `core.hooksPath=${hooksOf(toolClone)}`]),
+        // The first push of a run may only make the branch. A later one may only add to it.
+        "push", "-q", "--no-follow-tags", ...(isNew ? [`--force-with-lease=${ref}:`] : []),
+        // By name, not by address. pre-push leaves out what the refs under refs/remotes/<name>/ hold, and with an address
+        // it would read the whole history again.
+        "origin", `${commit}:${ref}`,
+      ], PUSH_LIMIT_MS, { SANDBOX_GIT_TOKEN: token, GIT_TERMINAL_PROMPT: "0", USERNAME: process.env.USERNAME ?? "", COMPUTERNAME: process.env.COMPUTERNAME ?? "", LC_ALL: "C.UTF-8" });   // for the hook, as in checks.ts
+      return end.code === 0;
+    },
+    async findPull(branch) {
+      // The head is asked for with its owner, so a branch of the same name in a fork is not found.
+      const end = await run(["gh", "api", "--method", "GET", `repos/${repo}/pulls`, "-f", `head=${repo.split("/")[0]}:${branch}`, "-f", `base=${DEFAULT_BRANCH}`, "-f", "state=open", "--jq", ".[] | {number, head: .head.sha} | @json"],
+        GH_LIMIT_MS, { GH_TOKEN: token(), GH_PROMPT_DISABLED: "1" });
+      if (end.code !== 0) throw failed("gh api pulls", end);
+      const text = new TextDecoder().decode(end.stdout).trim();
+      if (text === "") return null;
+      try {
+        // Two pull requests are two documents, which do not parse as one.
+        const pull = parseStrict(new TextEncoder().encode(text));
+        if (hasShape(pull, { number: (value) => isWhole(value) && value !== 0, head: (value) => typeof value === "string" && /^[0-9a-f]{40}$/.test(value) })) return pull as { number: number; head: string };
+      } catch {}
+      throw new SandboxError("publish-failed", "gh api pulls: not the answer expected");
+    },
+    // It asks gh for a token itself. The folder is the only one it agrees to run in.
+    publishTool: (args) => run([process.execPath, "--cwd", join(publishHome, "work"), join(toolClone, "tools", "publish", "cli.ts"), ...args], PUBLISH_LIMIT_MS, {}, join(publishHome, "work"))
+      .then(({ code, stdout }) => ({ code, stdout: new TextDecoder().decode(stdout) })),
   };
 }
 

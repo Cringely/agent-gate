@@ -129,10 +129,10 @@ async function tried<T>(d: Deps, run: RunRecord | null, what: string, step: () =
   }
 }
 
-function save(d: Deps, run: RunRecord): void {
+export function save(d: Deps, run: RunRecord): void {
   d.store.write({ ...d.store.read(), run });
 }
-function saveFailed(d: Deps, run: RunRecord, code: Code): void {
+export function saveFailed(d: Deps, run: RunRecord, code: Code): void {
   const data = d.store.read();
   d.store.write({ ...data, run: { ...run, state: "failed", code }, failedInARow: data.failedInARow + 1 });
 }

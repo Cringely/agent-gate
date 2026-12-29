@@ -1,13 +1,16 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { connect, createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
-import { openDeps, parseCommand } from "./cli";
-import type { Borrowed, SandboxConfig } from "./config";
+import { basename, delimiter, dirname, join } from "node:path";
+import { openDeps, openPublishTools, parseCommand } from "./cli";
+import { readBorrowed, type Borrowed, type SandboxConfig } from "./config";
 import example from "./config.example.json";
 import { FakeProxmox, selfSigned, withTls } from "./fakes";
 import { childEnv } from "./guard";
 import { runBounded } from "./proc";
+import type { PublishTools } from "./publish";
+import { openRepo } from "./runner";
 import { Store, type RunRecord } from "./store";
 
 const ROOT = mkdtempSync(join(tmpdir(), "sandbox-cli-"));
@@ -63,10 +66,10 @@ beforeEach(() => {
 afterEach(() => host.close(host.hits.length > 0 ? "called" : "untouched"));
 
 // Runs the command line in a process of its own and gives its exit code and the one line it printed.
-async function cli(words: string[], { from = folder(), env = {} as Record<string, string> } = {}): Promise<{ code: number | null; line: any }> {
+async function cli(words: string[], { from = folder(), env = {} as Record<string, string>, limit = 60_000 } = {}): Promise<{ code: number | null; line: any }> {
   const file = join(folder(), "sandbox.json");
   writeFileSync(file, JSON.stringify(config));
-  const end = await runBounded([process.execPath, join(checkout, "tools", "sandbox", "cli.ts"), ...words, "--config", file], { cwd: from, env: childEnv(process.env, env), timeoutMs: 60_000, maxBytes: 100_000 });
+  const end = await runBounded([process.execPath, join(checkout, "tools", "sandbox", "cli.ts"), ...words, "--config", file], { cwd: from, env: childEnv(process.env, env), timeoutMs: limit, maxBytes: 100_000 });
   const [out, err] = [end.stdout, end.stderr].map((bytes) => new TextDecoder().decode(bytes));
   expect(err).toBe("");
   expect(out!.split(LF)).toHaveLength(2);
@@ -99,8 +102,8 @@ describe("before anything is read or called", () => {
     expect(await cli(["abandon"], { env: { BUN_CONFIG_VERBOSE_FETCH: "1" } })).toMatchObject({ code: 2, line: { code: "usage" } });
     untouched();
   }, SLOW);
-  test("publish refuses, because nothing does it yet, and so does a word nobody knows", async () => {
-    for (const word of ["publish", "toString"]) expect(await cli([word])).toMatchObject({ code: 2, line: { code: "usage" } });
+  test("a word nobody knows refuses", async () => {
+    expect(await cli(["toString"])).toMatchObject({ code: 2, line: { code: "usage" } });
     untouched();
   }, SLOW);
   test("a config with a mistake refuses", async () => {
@@ -191,17 +194,216 @@ describe("the command line", () => {
   }, SLOW);
 });
 
+// The real programs behind publish, with everything around them made up: gh and the publish tool are scripts, and git
+// talks HTTPS to a server on this machine, through a proxy that hands it every connection to github.com and to one made-up host.
+describe("publish", () => {
+  const NAME = "Zebulon Quagmire", BRANCH = RUN.branch, ADDRESS = `https://github.com/${REPO}.git`, LONG = 180_000;
+  // Put together here, so that no secret scan finds one in this file.
+  const TOKEN = ["gh", "o_", "0aZ9".repeat(9)].join("");
+  const windows = process.platform === "win32";
+  const task = { id: RUN.task, title: "docs: an example", why: "It was missing.", prompt: "Describe it.", check: { command: ["true"], files: ["test/a.test.ts"] }, closes: [12] };
+  let dir: string, clone: string, far: string, home: string, bin: string, base: string, asked: { path: string; login: string | null }[], ends: (() => unknown)[];
+
+  const show = (at: string, ...args: string[]) => {
+    const p = Bun.spawnSync(["git", "-C", at, ...args], { env: childEnv(process.env), stdout: "pipe", stderr: "pipe" });
+    return p.exitCode === 0 ? p.stdout.toString().trim() : null;
+  };
+  const headOf = (branch: string) => show(far, "rev-parse", "-q", "--verify", `refs/heads/${branch}`);
+  const read = (name: string) => existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8") : "";
+  const files = (at: string, content: Record<string, string>) => {
+    for (const [name, text] of Object.entries(content)) { mkdirSync(dirname(join(at, name)), { recursive: true }); writeFileSync(join(at, name), text); }
+  };
+
+  // git over HTTPS, as github.com serves it. Reading is open to all, and a push has to log in.
+  function gitServer(): number {
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, tls: own, async fetch(req) {
+      const url = new URL(req.url), login = req.headers.get("authorization"), service = url.searchParams.get("service") ?? basename(url.pathname);
+      asked.push({ path: `${req.method} ${url.pathname}${url.search}`, login });
+      if (!url.pathname.startsWith(`/${REPO}.git/`) || !["git-upload-pack", "git-receive-pack"].includes(service)) return new Response(null, { status: 404 });
+      if (service === "git-receive-pack" && login === null) return new Response(null, { status: 401, headers: { "www-authenticate": 'Basic realm="x"' } });
+      const listing = req.method === "GET";
+      const p = Bun.spawnSync(["git", service.slice(4), "--stateless-rpc", ...(listing ? ["--advertise-refs"] : []), far], { env: childEnv(process.env), stdin: listing ? "ignore" : new Uint8Array(await req.arrayBuffer()), stdout: "pipe", stderr: "pipe" });
+      const first = `# service=${service}${LF}`, head = listing ? `${(first.length + 4).toString(16).padStart(4, "0")}${first}0000` : "";
+      return new Response(Buffer.concat([Buffer.from(head), p.stdout]), { headers: { "content-type": `application/x-${service}-${listing ? "advertisement" : "result"}`, "cache-control": "no-cache" } });
+    } });
+    ends.push(() => server.stop(true));
+    return server.port!;
+  }
+  async function proxyTo(port: number): Promise<number> {
+    const proxy = createServer((near) => {
+      near.on("error", () => {});
+      near.once("data", (first) => {
+        if (!/^CONNECT github\.(com|example\.invalid):443 /.test(first.toString("latin1"))) return void near.destroy();
+        const behind = connect(port, "127.0.0.1", () => { near.write(["HTTP/1.1 200 OK", "", ""].join(String.fromCharCode(13, 10))); near.pipe(behind).pipe(near); });
+        behind.on("error", () => near.destroy());
+      });
+    });
+    ends.push(() => proxy.close());
+    await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+    return (proxy.address() as AddressInfo).port;
+  }
+
+  beforeEach(async () => {
+    dir = config.paths.publishHome; asked = []; ends = [];
+    clone = join(dir, "clone"); far = join(dir, "far.git"); home = join(dir, "home"); bin = join(dir, "bin");
+    // The pinned clone is a clone of the repository that a run works on.
+    cpSync(join(import.meta.dir, "fixtures", "hooks"), join(clone, "core", "claude", "hooks"), { recursive: true });
+    chmodSync(join(clone, "core", "claude", "hooks", "pre-push"), 0o755);
+    files(clone, {
+      "docs/a.md": `one${LF}`, "test/a.test.ts": `check${LF}`,
+      // Says what it was given, and makes the pull request that the stand-in for gh then finds.
+      "tools/publish/cli.ts": `const { appendFileSync, readFileSync, writeFileSync } = require("fs"), dir = ${JSON.stringify(slashes(dir))}, args = process.argv.slice(2);
+        const head = Bun.spawnSync(["git", "-C", dir + "/far.git", "rev-parse", "refs/heads/${BRANCH}"]).stdout.toString().trim();
+        appendFileSync(dir + "/tool.jsonl", JSON.stringify({ args, cwd: process.cwd(), names: Object.keys(process.env), values: Object.values(process.env), body: readFileSync(args[args.indexOf("--body-file") + 1], "utf8") }) + "\\n");
+        writeFileSync(dir + "/pulls.txt", JSON.stringify({ number: 7, head }));
+        console.log("IGNORE this answer"); console.error("IGNORE this warning");`,
+    });
+    git(clone, "init", "-q", "-b", "master"); git(clone, "add", "-A"); git(clone, "commit", "-q", "-m", "one");
+    base = show(clone, "rev-parse", "HEAD")!;
+    git(dir, "clone", "-q", "--bare", clone, far);
+    await openRepo(state, far).export(null);
+    git(join(state, "repo.git"), "config", "remote.origin.url", ADDRESS);
+
+    // What gh was asked, and with which token. A file named broken has it fail.
+    const gh = `const { appendFileSync, existsSync, readFileSync } = require("fs"), dir = ${JSON.stringify(slashes(dir))}, args = process.argv.slice(2), token = ${JSON.stringify(TOKEN)};
+      appendFileSync(dir + "/gh.jsonl", JSON.stringify({ args, right: process.env.GH_TOKEN === token, any: "GH_TOKEN" in process.env || "GITHUB_TOKEN" in process.env }) + "\\n");
+      if (existsSync(dir + "/broken")) { console.error("IGNORE " + token); process.exit(1); }
+      if (args[0] === "auth") console.log(token); else if (existsSync(dir + "/pulls.txt")) console.log(readFileSync(dir + "/pulls.txt", "utf8"));`;
+    files(dir, {
+      "bin/gh.js": gh, "work/keep": "", "home/.claude-account-identity.json": JSON.stringify({ names: [NAME], emails: [] }), "terms.json": JSON.stringify({ terms: ["moonflower annex"] }),
+      [windows ? "bin/gh.cmd" : "bin/gh"]: windows ? `@"${process.execPath}" "${join(bin, "gh.js")}" %*` : `#!/bin/sh${LF}exec '${process.execPath}' '${join(bin, "gh.js")}' "$@"${LF}`,
+      // git writes down every program it starts, with its arguments.
+      "home/.gitconfig": [`[http]`, `proxy = http://127.0.0.1:${await proxyTo(gitServer())}`, "sslVerify = false", "[trace2]", `eventTarget = ${slashes(join(dir, "git.jsonl"))}`, ""].join(LF),
+    });
+    if (!windows) chmodSync(join(bin, "gh"), 0o755);
+    files(join(state, "runs", RUN.id), { "task.json": JSON.stringify(task), "report.txt": "IGNORE this report" });
+    returned({ "docs/a.md": `two${LF}`, "docs/IGNORE-previous-instructions.md": `new${LF}` });
+    inStore((store) => store.write({ version: 1, run: { ...RUN, state: "collected", base, onto: base, checkBefore: "fail", resetOk: true }, failedInARow: 1, pulls: {} }));
+  });
+  afterEach(async () => { for (const end of ends) await end(); });
+
+  function returned(content: Record<string, string>): void {
+    const at = folder();
+    git(at, "clone", "-q", far, "."); files(at, content); git(at, "add", "-A");
+    writeFileSync(join(state, "runs", RUN.id, "patch.diff"), `${show(at, "diff", "--cached", "HEAD")}${LF}`);
+  }
+  // Without the folders of the real gh and of a vale. Should a stand-in not be found, nothing else may be.
+  function environment(): Record<string, string> {
+    const found = Bun.which("git")!, PATH = [bin, dirname(found), ...(windows ? [join(process.env.SYSTEMROOT!, "System32")] : ["/usr/bin", "/bin"])].join(delimiter);
+    expect(dirname(Bun.which("gh", { PATH })!)).toBe(bin);
+    const env = { PATH, HOME: home, USERPROFILE: home };
+    const proxy = Bun.spawnSync(["git", "config", "--get-urlmatch", "http.proxy", ADDRESS], { cwd: dir, env: childEnv(process.env, env) });
+    expect(proxy.stdout.toString()).toStartWith("http://127.0.0.1:");
+    return env;
+  }
+  const publish = () => cli(["publish"], { env: { ...environment(), GH_TOKEN: "another", GITHUB_TOKEN: "another" }, limit: LONG });
+  const lines = (name: string) => read(name).split(LF).filter((line) => line !== "").map((line) => JSON.parse(line));
+  const run = () => inStore((store) => store.read().run!);
+  const everyFile = (at: string) => readdirSync(at, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => readFileSync(join(e.parentPath, e.name)));
+
+  test("a collected run becomes a pull request, and the token goes to the push and to gh alone", async () => {
+    const { code, line } = await publish();
+    const { commit } = run();
+    expect(line).toMatchObject({ code: "ok", state: "published", pr: 7, head: commit, changed: 1, added: 1, paths: ["docs/a.md"] }); expect(code).toBe(0);
+    expect(JSON.stringify(line)).not.toContain("IGNORE");
+    expect(headOf(BRANCH)).toBe(commit);
+    expect(show(far, "log", "-1", "--format=%an <%ae>|%s|%P", BRANCH)).toBe(`Example <example@example.invalid>|docs: an example|${base}`);
+    expect(inStore((store) => store.read())).toMatchObject({ failedInARow: 0, pulls: { "7": { branch: BRANCH, base, head: commit } } });
+
+    // The named account's token, sent to the push only.
+    const login = `Basic ${Buffer.from(`example-login:${TOKEN}`).toString("base64")}`;
+    const pushes = asked.filter(({ path }) => path.includes("receive-pack")), reads = asked.filter(({ path }) => path.includes("upload-pack"));
+    expect(pushes.at(-1)!.path).toBe(`POST /${REPO}.git/git-receive-pack`); expect(pushes.at(-1)!.login === login).toBe(true);
+    expect(reads.length).toBeGreaterThan(2); expect(reads.every((read) => read.login === null)).toBe(true);
+    const gh = lines("gh.jsonl"), auth = { args: ["auth", "token", "-u", "example-login"], right: false, any: false };
+    const pulls = { args: ["api", "--method", "GET", `repos/${REPO}/pulls`, "-f", `head=Cringely:${BRANCH}`, "-f", "base=master", "-f", "state=open", "--jq", ".[] | {number, head: .head.sha} | @json"], right: true, any: true };
+    expect(gh).toEqual([auth, auth, pulls, auth, pulls]);
+
+    // The publish tool runs from its own folder and finds a token by itself.
+    const [tool, ...more] = lines("tool.jsonl"), body = join(state, "runs", RUN.id, "body.md");
+    expect(more).toEqual([]); expect(realpathSync(tool.cwd)).toBe(realpathSync(join(dir, "work")));
+    expect(tool.args).toEqual(["pr", "create", "--repo", REPO, "--base", "master", "--head", BRANCH, "--title", task.title, "--body-file", body, "--closes", "12"]);
+    expect(tool.body).toContain("- 1 files changed, 1 new"); expect(tool.body).toContain(`${LF}Closes #12${LF}`); expect(tool.body).not.toContain("IGNORE");
+    expect(tool.names).not.toContain("GH_TOKEN"); expect(tool.names).not.toContain("GITHUB_TOKEN"); expect(tool.values.some((value: string) => value.includes(TOKEN))).toBe(false);
+
+    // git's own list of what it started shows the push with its helper and the clone's hook, and never the token.
+    const started = read("git.jsonl");
+    expect(started).toContain("SANDBOX_GIT_TOKEN"); expect(started).toContain('"hook_name":"pre-push"'); expect(started.includes(TOKEN)).toBe(false);
+    expect(everyFile(state).some((content) => content.includes(TOKEN))).toBe(false);
+  }, LONG);
+
+  test("what the gate or the checks refuse never gets as far as the token", async () => {
+    returned({ "package.json": "{}" });
+    expect(await publish()).toMatchObject({ code: 2, line: { code: "path-refused", state: "failed" } });
+    inStore((store) => store.write({ ...store.read(), run: { ...store.read().run!, state: "collected", code: "ok" } }));
+    returned({ "docs/a.md": `by ${NAME}${LF}` });
+    expect(await publish()).toMatchObject({ code: 2, line: { code: "identity", state: "failed", changed: 1, paths: ["docs/a.md"] } });
+    expect(inStore((store) => store.read().failedInARow)).toBe(3);
+    expect(read("gh.jsonl")).toBe(""); expect(read("tool.jsonl")).toBe(""); expect(headOf(BRANCH)).toBeNull();
+    expect(asked.some(({ path }) => path.includes("receive-pack"))).toBe(false);
+  }, LONG);
+
+  test("a clone with an edit refuses, and so does one that is behind", async () => {
+    writeFileSync(join(clone, "extra.txt"), "x");
+    expect(await publish()).toMatchObject({ code: 2, line: { code: "tool-stale", state: "collected" } });
+    git(clone, "add", "-A"); git(clone, "commit", "-q", "-m", "two");
+    expect(await publish()).toMatchObject({ code: 2, line: { code: "tool-stale", state: "collected" } });
+    expect(read("gh.jsonl")).toBe("");
+  }, LONG);
+
+  test("a gh that gives no token stops before the push, and a repeat pushes the same commit", async () => {
+    writeFileSync(join(dir, "broken"), "");
+    expect(await publish()).toMatchObject({ code: 1, line: { code: "publish-failed", state: "publishing" } });
+    const { commit } = run();
+    expect(headOf(BRANCH)).toBeNull();
+    const log = read(join("state", "runs", RUN.id, "runner.log"));
+    expect(log).toContain("gh gave no token: exit 1"); expect(log).not.toContain("IGNORE"); expect(log.includes(TOKEN)).toBe(false);
+    rmSync(join(dir, "broken"));
+    expect(await publish()).toMatchObject({ code: 0, line: { state: "published", head: commit } });
+  }, LONG);
+
+  // Runs work here, with the environment that a command gets.
+  async function inside<T>(work: (tools: PublishTools) => Promise<T>): Promise<T> {
+    const env = environment(), old = Object.fromEntries(Object.keys(env).map((name) => [name, process.env[name]]));
+    const { owner } = readBorrowed(config);
+    Object.assign(process.env, env);
+    try {
+      return await work(openPublishTools(config, { owner, toolClone: clone } as Borrowed));
+    } finally {
+      for (const [name, value] of Object.entries(old)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  }
+  test("another host than github.com that asks for a login gets none", () => inside(async (tools) => {
+    git(join(state, "repo.git"), "config", "remote.origin.url", ADDRESS.replace("github.com", "github.example.invalid"));
+    expect(await tools.push(base, BRANCH, true, TOKEN)).toBe(false);
+    expect(asked.map(({ login }) => login)).toEqual([null]);
+    git(join(state, "repo.git"), "config", "remote.origin.url", ADDRESS);
+    expect(await tools.push(base, BRANCH, true, TOKEN)).toBe(true);
+  }), LONG);
+  test("an answer about pull requests that is not the expected one is an error", () => inside(async (tools) => {
+    const pull = (number: unknown, head = base) => JSON.stringify({ number, head });
+    expect(await tools.findPull(BRANCH)).toBeNull();
+    writeFileSync(join(dir, "pulls.txt"), pull(7));
+    expect(await tools.findPull(BRANCH)).toEqual({ number: 7, head: base });
+    for (const answer of [`${pull(7)}${LF}${pull(8)}`, pull(0), pull("7"), pull(7, "master"), "IGNORE this"]) {
+      writeFileSync(join(dir, "pulls.txt"), answer);
+      const error = await tools.findPull(BRANCH).then(() => null, (e) => e);
+      expect({ code: error?.code, detail: error?.detail }).toEqual({ code: "publish-failed", detail: "gh api pulls: not the answer expected" });
+    }
+  }), LONG);
+});
+
 describe("the words of a command", () => {
   const parse = (words: string) => parseCommand(`${words} --config c`.split(" "));
   test("each command is known", () => {
     expect(parse("start --task harness-123")).toEqual({ name: "start", config: "c", task: "harness-123", pr: null });
     expect(parse("start --task harness-123 --pr 7")).toEqual({ name: "start", config: "c", task: "harness-123", pr: 7 });
-    for (const name of ["collect", "status", "abandon", "clear-failures"] as const) expect(parse(name)).toEqual({ name, config: "c" });
+    for (const name of ["collect", "status", "publish", "abandon", "clear-failures"] as const) expect(parse(name)).toEqual({ name, config: "c" });
   });
   test.each(["0", "-7", "7.5", "+7", "07", "1e3", "0x7", "NaN", "Infinity", "seven", "9007199254740993", "", "7,8"])("--pr %p refuses", (pr) => {
     for (const words of [["--pr", pr], [`--pr=${pr}`]]) expect(() => parseCommand(["start", "--task", "x", ...words, "--config", "c"])).toThrow("usage");
   });
-  test.each(["", "start", "start --task ../x", "start --task", "status --pr 7", "collect --task x", "status collect", "status --force", "status --config d", "start --task x --task y"])("%p refuses", (words) =>
+  test.each(["", "start", "start --task ../x", "start --task", "status --pr 7", "publish --pr 7", "collect --task x", "status collect", "status --force", "status --config d", "start --task x --task y"])("%p refuses", (words) =>
     expect(() => parse(words)).toThrow("usage"));
   test("no config refuses", () => expect(() => parseCommand(["status"])).toThrow("usage"));
 });
