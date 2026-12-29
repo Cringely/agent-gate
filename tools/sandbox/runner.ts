@@ -31,20 +31,23 @@ const MB = 1_048_576;
 // From agent-harness-core's tools/pr-review/premerge.ts at 69bccf89127916a7d2ab094b197104388307d6c0.
 // GitHub's closing keywords followed by an issue reference: #N, owner/repo#N, or an issues or pull
 // URL. Matched anywhere, as a substring, so prose like "this closed #120" counts.
+// Not in the source: any white space in between and the form GH-N, which tools/publish/scan.ts there reads as well. A
+// task that passed here and not there would be refused only after the push.
 const CLOSING_KEYWORD_RE =
-  /(close[sd]?|fix(e[sd])?|resolve[sd]?)[ \t]*:?[ \t]*(?:(?:[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)?#|https?:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/(?:issues|pull)\/)[0-9]+/i;
+  /(close[sd]?|fix(e[sd])?|resolve[sd]?)\s*:?\s*(?:(?:[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)?#|gh-|https?:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/(?:issues|pull)\/)[0-9]+/i;
 
 const text = (accepts: (value: string) => boolean = () => true): Test => (value) => typeof value === "string" && value.trim() !== "" && accepts(value);
+const closesIssue = (value: string) => CLOSING_KEYWORD_RE.test(value.normalize("NFKC"));
 const oneLine = (value: string) => !value.includes("\n") && !hasHiddenCharacter(value);
 const list = (test: Test, min: number): Test => (value) => Array.isArray(value) && value.length >= min && value.every(test);
 const CHECK = { command: list(text(oneLine), 1), files: list(text(oneLine), 1) } satisfies Record<keyof Task["check"], Test>;
 const TASK = {
   id: text((value) => /^[a-z0-9-]{1,40}$/.test(value)),
-  title: text((value) => value.length <= 72 && oneLine(value) && !CLOSING_KEYWORD_RE.test(value)),
-  // It goes into the pull request's body, where a keyword closes an issue that closes does not name.
-  why: text((value) => value.length <= 600 && !hasHiddenCharacter(value) && !CLOSING_KEYWORD_RE.test(value)),
+  title: text((value) => value.length <= 72 && oneLine(value) && !closesIssue(value)),
+  // This and the command go into the pull request's body, where a keyword closes an issue that closes does not name.
+  why: text((value) => value.length <= 600 && !hasHiddenCharacter(value) && !closesIssue(value)),
   prompt: text(),
-  check: (value) => hasShape(value, CHECK),
+  check: (value) => hasShape(value, CHECK) && !closesIssue((value.command as string[]).join(" ")),
   closes: list((value) => Number.isSafeInteger(value) && (value as number) > 0, 0),
 } satisfies Record<keyof Task, Test>;
 

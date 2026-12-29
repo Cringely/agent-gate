@@ -41,7 +41,7 @@ const TOKEN_RE = new RegExp([
 ].map((part) => part.source).join("|"), "m");
 export const holdsToken = (text: string): boolean => TOKEN_RE.test(stripHidden(text));
 
-// The same pattern as in runner.ts, which checks a task with it.
+// The pattern of tools/pr-review/premerge.ts in agent-harness-core. runner.ts checks a task with a wider one.
 const CLOSING_KEYWORD_RE =
   /(close[sd]?|fix(e[sd])?|resolve[sd]?)[ \t]*:?[ \t]*(?:(?:[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)?#|https?:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/(?:issues|pull)\/)[0-9]+/i;
 
