@@ -16,7 +16,7 @@ import { runBounded } from "./proc";
 // the commit the new one stands on. In a later round that is the pull request's head.
 export interface CheckInput { hooks: string; gitDir: string; tree: string; base: string; parent: string; paths: string[]; branch: string; title: string; body: string; owner: Borrowed["owner"]; termsFile: string; identityHome: string }
 
-const GIT_LIMIT_MS = 60_000, HOOK_LIMIT_MS = 600_000, MAX_OUTPUT = 1_048_576;
+const ASK_LIMIT_MS = 10_000, GIT_LIMIT_MS = 60_000, HOOK_LIMIT_MS = 600_000, MAX_OUTPUT = 1_048_576;
 const TERMS_KEY = "harness.personalTermsFile";
 const bytes = (text: string) => new TextEncoder().encode(text);
 
@@ -62,13 +62,15 @@ function listedNames(home: string): string[] {
 // The shell, and the folders a hook finds git and its tools in. Nothing else of this process's PATH gets there, because
 // pre-commit opens changed markdown with Vale when it finds it. On Windows both come with git, and test/posix-sh.ts
 // finds that shell the same way.
-function hookTools(): { git: string; sh: string; path: string } {
+async function hookTools(): Promise<{ git: string; sh: string; path: string }> {
   const which = (name: string) => Bun.which(name, { PATH: process.env.PATH ?? "" });
   const git = which("git");
   if (git === null) throw setup();
   let sh = which("sh"), folders = [dirname(git), "/usr/bin", "/bin"];
   if (process.platform === "win32") {
-    const core = Bun.spawnSync([git, "--exec-path"], { env: childEnv(process.env), stdout: "pipe", stderr: "ignore" }).stdout.toString().trim();
+    const end = await runBounded([git, "--exec-path"], { cwd: tmpdir(), env: childEnv(process.env), timeoutMs: ASK_LIMIT_MS, maxBytes: MAX_OUTPUT });
+    if (end.failure !== null || end.code !== 0) throw setup();
+    const core = new TextDecoder().decode(end.stdout).trim();
     const root = core.replace(/[\\/](?:mingw\d*|usr|clang\d*)[\\/]libexec[\\/]git-core[\\/]?$/i, "");
     sh = join(root, "usr", "bin", "sh.exe");
     folders = [dirname(sh), join(core, "..", "..", "bin")];
@@ -82,7 +84,7 @@ function hookTools(): { git: string; sh: string; path: string } {
 export async function runChecks(i: CheckInput): Promise<{ commit: string }> {
   const names = listedNames(i.identityHome), list = loadTerms(i.termsFile);
   if (!list.ok) throw setup();
-  const terms = list.terms, tools = hookTools();
+  const terms = list.terms, tools = await hookTools();
   const dir = mkdtempSync(join(tmpdir(), "sandbox-checks-"));
 
   const envFor = (gitDir: string, index: string) => childEnv(process.env, {

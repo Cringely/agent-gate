@@ -9,7 +9,7 @@ import { childEnv } from "./guard";
 // The hooks run for real, from the copies in fixtures/hooks. Each case starts about eight of them.
 const LIMIT_MS = 120_000;
 const LF = String.fromCharCode(10), CR = String.fromCharCode(13), TAB = String.fromCharCode(9), ZWSP = String.fromCharCode(0x200b);
-const NAME = "Zebulon Quagmire", TERM = "moonflower annex", SECOND_TERM = "velvet anvil";
+const NAME = "Zebulon Quagmire", EMAIL = "zq@example.invalid", TERM = "moonflower annex", SECOND_TERM = "velvet anvil";
 // Put together here, so that no secret scan finds one in this file.
 const TOKEN = ["gh", "p_", "0aZ9".repeat(9)].join("");
 const OWNER = { gitName: "Fixture Owner", gitEmail: "owner@example.invalid", ghUser: "fixture-owner" };
@@ -65,7 +65,7 @@ const termsWith = (list: unknown) => {
   writeFileSync(file, JSON.stringify(list));
   return file;
 };
-const HOME = homeWith(JSON.stringify({ names: [NAME], emails: ["zq@example.invalid"] }));
+const HOME = homeWith(JSON.stringify({ names: [NAME], emails: [EMAIL] }));
 const TERMS = termsWith({ terms: [TERM, SECOND_TERM] });
 
 type Case = Partial<Omit<CheckInput, "tree">> & { files?: Record<string, string | null> };
@@ -116,6 +116,13 @@ describe("the commit", () => {
     const bad = commitOf(input.gitDir, named, BASE);
     expect(await codeOf({ ...input, parent: bad, tree: treeOf(input.gitDir, bad, { "docs/b.md": `three${LF}` }), paths: ["docs/a.md", "docs/b.md"] })).toBe("identity");
   }, LIMIT_MS);
+
+  // The parent is public already, and no later round could take a name out of its message.
+  test("only the commits after the parent are judged as a push", async () => {
+    const input = inputOf();
+    const parent = git(input.gitDir, ["commit-tree", input.tree, "-p", BASE], { stdin: `docs: thank ${NAME}${LF}` });
+    expect(await codeOf({ ...input, parent, tree: treeOf(input.gitDir, parent, { "docs/b.md": `three${LF}` }), paths: ["docs/a.md", "docs/b.md"] })).toBe("ok");
+  }, LIMIT_MS);
 });
 
 describe("what is refused", () => {
@@ -126,6 +133,7 @@ describe("what is refused", () => {
     ["a token in a file", () => ({ files: { "docs/a.md": `x ${TOKEN}${LF}` } }), "secret"],
     ["a token in the body", () => ({ body: `See ${TOKEN}.` }), "secret"],
     ["a token in the title", () => ({ title: `docs: ${TOKEN}` }), "secret"],
+    ["a token in the branch", () => ({ branch: `sandbox/${TOKEN}-0123456789ab` }), "secret"],
     ["the name in a file", () => ({ files: { "docs/a.md": `by ${NAME}${LF}` } }), "identity"],
     ["the name in a path", () => ({ ...oneWord(), files: { "docs/quagmire.md": `x${LF}` } }), "identity"],
     ["the name in the branch", () => ({ ...oneWord(), branch: branch("quagmire") }), "identity"],
@@ -177,6 +185,19 @@ describe("a check that does not work", () => {
     expect(await codeOf(inputOf({ hooks: hooksWith(name, () => `exit 0${LF}`) }))).toBe("canary-missed");
   }, LIMIT_MS);
 
+  // Each breaks one of the three searches and leaves the others working, so only the fault planted for it can tell.
+  test.each([
+    ["tokens", `if printf '%s\\n' "$secret_hits" | secret_unallowed_hit; then`],
+    ["names", `if identity_match "$identity_body"; then`],
+    ["terms", `if [ "$personal_terms_rc" -eq 0 ]; then`],
+  ])("a pre-commit that no longer finds %s", async (_, search) => {
+    const hooks = hooksWith("pre-commit", (old) => {
+      expect(old.split(search).length).toBe(2);
+      return old.replace(search, "if false; then");
+    });
+    expect(await codeOf(inputOf({ hooks }))).toBe("canary-missed");
+  }, LIMIT_MS);
+
   test("hooks that refuse for another reason than the planted one", async () => {
     // Without its library pre-commit ends with 1 every time.
     expect(await codeOf(inputOf({ hooks: hooksWith("identity-patterns.sh", null) }))).toBe("canary-missed");
@@ -192,7 +213,7 @@ describe("a check that does not work", () => {
 
   const setups: [string, () => Case][] = [
     ["an empty identity file", () => ({ identityHome: homeWith("") })],
-    ["an identity file that names nobody", () => ({ identityHome: homeWith(JSON.stringify({ names: [], emails: ["zq@example.invalid"] })) })],
+    ["an identity file that names nobody", () => ({ identityHome: homeWith(JSON.stringify({ names: [], emails: [EMAIL] })) })],
     ["no identity file", () => ({ identityHome: homeWith(null) })],
     ["no term list", () => ({ termsFile: join(folder(), "terms.json") })],
     ["a term list without terms", () => ({ termsFile: termsWith({ terms: [] }) })],
@@ -214,6 +235,15 @@ describe("a check that does not work", () => {
 
   test("a first term that holds a listed name does not stop the canaries", async () => {
     expect(await codeOf(inputOf({ termsFile: termsWith({ terms: [`${NAME} archive`, TERM] }) }))).toBe("ok");
+  }, LIMIT_MS);
+
+  // Only there is git asked where it keeps its shell.
+  test.skipIf(process.platform !== "win32")("a git that does not say where its shell is", async () => {
+    const bin = folder(), input = inputOf();
+    writeFileSync(join(bin, "git.cmd"), `@"%SystemRoot%\\System32\\ping.exe" -n 60 127.0.0.1 >nul${CR}${LF}`);
+    const start = performance.now();
+    expect(await withEnv({ PATH: bin }, () => codeOf(input))).toBe("check-setup");
+    expect(performance.now() - start).toBeLessThan(40_000);
   }, LIMIT_MS);
 });
 
