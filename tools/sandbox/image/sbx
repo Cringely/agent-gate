@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# The worker's side of a run. Root calls it over SSH. The runner trusts nothing it writes.
+set -euo pipefail
+umask 022
+run=/srv/run repo=/work/repo
+task=$run/in/task.json out=$run/out
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+who=(-c user.name=sandbox -c user.email=sandbox@example.invalid)
+
+# The base commit in a git folder the agent does not own, so its git settings cannot shape the patch.
+base() { git -C "$repo" --git-dir="$run/base.git" --work-tree="$repo" -c core.autocrlf=false -c core.fsmonitor=false -c core.hooksPath=/dev/null "${who[@]}" "$@"; }
+
+# as <user> <seconds> <folder> <command...>: in its own unit, so nothing it started outlives it.
+# worker-setup.sh closes the ways out of a unit, in add_users.
+# A oneshot unit, because for any other type systemd counts an end by SIGTERM, SIGHUP or SIGINT as a success.
+# RuntimeMaxSec does nothing for a oneshot, so the limit is TimeoutStartSec. Without the switch for the environment,
+# systemd would put its own values in place of every $ in the command.
+as() {
+  local user=$1 limit=$2 dir=$3; shift 3
+  systemd-run --quiet --wait --pipe --collect --service-type=oneshot --expand-environment=no --uid="$user" --gid="$user" --working-directory="$dir" \
+    -p TimeoutStartSec="$limit" -E HOME="/home/$user" -E PATH=/usr/local/bin:/usr/bin:/bin -E LANG=C.UTF-8 -- "$@"
+}
+seed() { as "$1" 300 "$2" bash -c 'git init -q -b base . && git add -A --force . && git -c user.name=sandbox -c user.email=sandbox@example.invalid commit -q --no-verify -m base'; }
+
+# prepare_check <tree>: that tree with the named files put back, for a user the agent never was.
+# Apart from run_check, so that a failure here stops the job and is never read as a check result.
+prepare_check() {
+  local files
+  rm -rf /srv/check
+  install -d -o check -g check /srv/check
+  base archive "$1" | tar -x -C /srv/check
+  mapfile -t files < <(jq -r '.check.files[]' "$task")
+  [ "${#files[@]}" -gt 0 ]   # with no names, archive would put back the whole base and the check would test that
+  base archive HEAD -- "${files[@]}" | tar -x -C /srv/check
+  chown -R check: /srv/check
+  seed check /srv/check
+  mapfile -t cmd < <(jq -r '.check.command[]' "$task")
+}
+# The runner reads at most 1 MB of the log, so the end of a longer one is kept.
+run_check() { as check "$(jq -er .checkSeconds "$task")" /srv/check "${cmd[@]}" 2>&1 | tail -c 1000000 > "$1"; }
+
+job() {
+  # Not local: the exit trap reads these after this function has returned.
+  stage=unpack agent=-1 calls=0 denied=0 before=-1 check=-1
+  install -d -m 700 "$out"
+  finish() {
+    jq -n --arg stage "$stage" --argjson a "$agent" --argjson c "$calls" --argjson d "$denied" --argjson b "$before" --argjson k "$check" \
+      '{version:1,stage:$stage,agentExit:$a,toolCalls:$c,toolDenied:$d,checkBefore:$b,check:$k}' > "$out/status.json"
+    touch "$out/done"
+  }
+  trap finish EXIT
+
+  install -d -o agent -g agent /work "$repo"
+  tar -xf "$run/in/base.tar" -C "$repo" --no-same-owner
+  chown -R agent: "$repo"
+  git init -q --bare "$run/base.git"
+  base add -A --force .
+  base commit -q -m base
+  seed agent "$repo"
+
+  # Does the check already pass on the untouched files? Then a pass afterward says little.
+  prepare_check HEAD
+  before=0
+  run_check "$out/before.log" || before=$?
+
+  stage=install
+  as agent 900 "$repo" pwsh -NoProfile -File install/Install-Harness.ps1 -Target "$repo" > "$out/install.log" 2>&1
+
+  stage=agent
+  { cat /opt/sandbox/preamble.txt; jq -r .prompt "$task"; } > "$run/in/prompt.txt"
+  if [ -f "$run/in/feedback.txt" ]; then
+    { echo; echo "Findings and logs from the last round:"; cat "$run/in/feedback.txt"; } >> "$run/in/prompt.txt"
+  fi
+  mapfile -t args < /opt/sandbox/claude.args
+  agent=0
+  as agent "$(jq -er .agentSeconds "$task")" "$repo" /usr/local/bin/claude "${args[@]}" \
+    --model "$(jq -er .model "$task")" --effort "$(jq -er .effort "$task")" --max-turns "$(jq -er .maxTurns "$task")" \
+    < "$run/in/prompt.txt" 2> "$out/agent.err" | head -c 200000000 > "$out/stream.jsonl" || agent=$?
+  # The ? around each filter skips a line that is no such message. Without it, one as the last line ends the job.
+  calls=$(jq -cR '(fromjson | select(.type=="assistant") | .message.content[] | select(.type=="tool_use") | 1)?' "$out/stream.jsonl" | wc -l)
+  denied=$(jq -cR '(fromjson | select(.type=="result") | .permission_denials[] | 1)?' "$out/stream.jsonl" | wc -l)
+  jq -rR '(fromjson | select(.type=="result") | .result // empty)?' "$out/stream.jsonl" > "$out/report.txt"
+
+  # --binary only so that a binary file comes back as one and the gate can say so.
+  stage=patch
+  base add -A .
+  base diff --cached --binary --full-index --no-color --no-ext-diff --no-textconv HEAD > "$out/patch.diff"
+
+  stage=check
+  tree=$(base write-tree)
+  prepare_check "$tree"
+  check=0
+  run_check "$out/check.log" || check=$?
+  stage=done
+}
+
+case "${1:-} ${2:-}" in
+  "put base.tar" | "put task.json" | "put feedback.txt") install -d -m 700 "$run/in"; cat > "$run/in/$2" ;;
+  "get status.json" | "get patch.diff" | "get report.txt" | "get check.log") cat "$out/$2" ;;
+  "start ") systemd-run --quiet --unit=sandbox-job --collect /opt/sandbox/sbx job ;;
+  "done ") if [ -f "$out/done" ]; then echo yes; else echo no; fi ;;
+  "probe ") read -r host port < /opt/sandbox/probe.target; exec /usr/local/bin/bun /opt/sandbox/probe.ts "$host" "$port" ;;
+  "job ") job ;;
+  *) echo unknown >&2; exit 2 ;;
+esac

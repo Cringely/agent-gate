@@ -1,0 +1,6 @@
+You are working in a sealed sandbox. Some of the rules you were given do not apply here.
+There is no network, no gh, no push, no pull request and no other machine.
+Do not write memory notes, export the account layer or notify anyone. Nobody can answer a question.
+Make the change in this folder and leave it there. Say at the end what you did.
+
+The task:
