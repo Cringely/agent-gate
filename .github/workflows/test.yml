@@ -110,7 +110,7 @@ jobs:
       # holds a newline, hence 32774 of them. A single newline would move a signature that sits one
       # byte early into place. Deleting NULs instead of decoding would leave stray letters where a
       # non-ASCII character touches a value, and the rules that need a word boundary would miss it.
-      # The canary and the binary step below both run it.
+      # The canary, the message scan and the binary step below all run it.
       - name: Write the binary file reader
         run: |
           cat > "$RUNNER_TEMP/blob-text.pl" <<'PERL'
@@ -143,7 +143,9 @@ jobs:
           rc=0; "$RUNNER_TEMP/gitleaks" dir --no-banner --ignore-gitleaks-allow --redact --log-level fatal --config "$RUNNER_TEMP/gitleaks.toml" --report-format json --report-path "$report" "$canary_dir" || rc=$?
           { [ "$rc" -eq 1 ] && jq -e 'length > 0' "$report" > /dev/null; } || { echo "::error::canary file was not detected (gitleaks exit $rc)"; exit 1; }
           rm -f "$report"
-          rc=0; printf 'api_%s = "%s"\n' key "$canary_value" | "$RUNNER_TEMP/gitleaks" stdin --no-banner --ignore-gitleaks-allow --redact --log-level fatal --config "$RUNNER_TEMP/gitleaks.toml" --report-format json --report-path "$report" || rc=$?
+          # The message scan's own path, with a first line that makes gitleaks alone skip the text.
+          printf 'MZ canary\n\napi_%s = "%s"\n' key "$canary_value" | perl "$RUNNER_TEMP/blob-text.pl" > "$RUNNER_TEMP/msg.text" || { echo "::error::cannot read the canary text"; exit 1; }
+          rc=0; "$RUNNER_TEMP/gitleaks" stdin --no-banner --ignore-gitleaks-allow --redact --log-level fatal --config "$RUNNER_TEMP/gitleaks.toml" --report-format json --report-path "$report" < "$RUNNER_TEMP/msg.text" || rc=$?
           { [ "$rc" -eq 1 ] && jq -e 'length > 0' "$report" > /dev/null; } || { echo "::error::canary text was not detected (gitleaks exit $rc)"; exit 1; }
           # The binary step's own path. Each form sits behind a SQLite header, which gitleaks skips
           # when it comes first, and the UTF-16 form starts at an odd byte.
@@ -186,6 +188,8 @@ jobs:
 
       # gitleaks git scans diffs, not commit messages, so each message and the paths the commit
       # touches go through the same rules as piped text. Names the commit and the rule, never the text.
+      # The reader above comes first, because a subject that starts with MZ, %PDF or %!PS would make
+      # gitleaks skip the whole message. Perl is last in its pipe, so its failure fails the step.
       - name: Scan commit messages and paths
         run: |
           fail=0
@@ -193,7 +197,8 @@ jobs:
           for c in $commits; do
             report="$RUNNER_TEMP/msg.json"
             text=$(git log -1 --diff-merges=first-parent --name-only --format=%B "$c") || { echo "::error::cannot read commit ${c:0:7}"; exit 1; }
-            rc=0; printf '%s\n' "$text" | "$RUNNER_TEMP/gitleaks" stdin --no-banner --ignore-gitleaks-allow --redact --log-level fatal --config "$RUNNER_TEMP/gitleaks.toml" --report-format json --report-path "$report" || rc=$?
+            printf '%s\n' "$text" | perl "$RUNNER_TEMP/blob-text.pl" > "$RUNNER_TEMP/msg.text" || { echo "::error::cannot read the message of commit ${c:0:7}"; exit 1; }
+            rc=0; "$RUNNER_TEMP/gitleaks" stdin --no-banner --ignore-gitleaks-allow --redact --log-level fatal --config "$RUNNER_TEMP/gitleaks.toml" --report-format json --report-path "$report" < "$RUNNER_TEMP/msg.text" || rc=$?
             if [ "$rc" -eq 0 ]; then continue; fi
             fail=1
             if [ "$rc" -eq 1 ] && jq -r --arg c "$c" '.[] | "::error::\(.RuleID) in the message or paths of commit \($c[0:7])"' "$report"; then continue; fi
