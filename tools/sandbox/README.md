@@ -4,7 +4,7 @@ For running an unattended agent in a virtual machine that holds no credential an
 
 What is here now:
 
-- `capture/` records what Claude Code sends, so that the broker's rules can be written from it. `capture/shape.json` is the merged result of the runs below.
+- `capture/` records what Claude Code sends, so that the broker's rules can be written from it. `capture/shape.json` is the merged result of the runs below, and only `capture/merge.ts` makes it.
 - `image/claude.env` and `image/claude.args` are the environment and flags that the capture and the worker image share.
 - `codes.ts`, `errors.ts` and `json.ts` are shared by the later parts.
 - `fakes.ts` holds local stand-ins for outside services, for tests.
@@ -35,13 +35,22 @@ The fifth argument names the variable that holds the dummy.
 | `count-missing` | As `bash`, with 404 on `count_tokens` |
 | `status-400`, `status-401`, `status-403`, `status-429`, `status-529` | That status every time, with `x-should-retry: false` |
 
-The out dir gets `shape.json`, `claude.jsonl`, `claude.err` and `exit`. Its `requests` folder gets `<n>.json` for each request, `<n>.body` with the body exactly as sent, and `connect.log`. `shape.json` holds names and no values. Treat every other file as private and keep it out of every repository: the requests hold a system prompt.
+The out dir gets `shape.json`, `claude.jsonl`, `claude.err` and `exit`. Its `requests` folder gets `<n>.json` for each request, `<n>.body` with the body exactly as sent, and `connect.log`. `shape.json` holds endpoints, names, model ids, beta values and type strings, never message text or the value of any other header. Treat the whole out dir as private and keep it out of every repository: the requests hold a system prompt, and nothing has checked the shape yet.
+
+## Merge the shapes
+
+```bash
+bun tools/sandbox/capture/merge.ts <term list> <out dir>/shape.json... > <new file> && mv <new file> tools/sandbox/capture/shape.json
+```
+
+The committed `shape.json` comes only from this command. It holds every string of the merged shape against the operator's term list, a file of the form `{"terms": ["..."]}` that lies outside every git checkout and is named by its full path. If a string holds a term, or the list or a shape cannot be used, it prints no shape and exits with 1. Never redirect it straight onto `shape.json`, because a refusal would leave that file empty.
 
 ## What the capture showed
 
 Claude Code 2.1.358 on Linux x64, 2026-12-29, a dummy credential, 18 runs, 34 requests: Opus 5.6, Sonnet 5.6, Haiku 5.5, a turn limit of 1, every scenario above, and two runs with the agent-harness-core payload installed.
 
 - **Endpoint:** only `POST /v1/messages?beta=true`. `count_tokens` was never called.
+- **Credential:** `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN` are sent as `authorization`, `ANTHROPIC_API_KEY` as `x-api-key`.
 - **Beta values:** the same three for every model. `CLAUDE_CODE_OAUTH_TOKEN` adds `oauth-2025-04-20`, and one more tool, `RemoteTrigger`.
 - **Tools:** none that the provider runs. WebSearch was not in the list, and asking for it sent no such tool.
 - **Roles:** `user`, `assistant` and also `system` inside `messages`. A role check that forgets the last one would refuse every request.
