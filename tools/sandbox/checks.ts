@@ -82,7 +82,7 @@ async function hookTools(): Promise<{ git: string; sh: string; path: string }> {
 }
 
 export async function runChecks(i: CheckInput): Promise<{ commit: string }> {
-  const names = listedNames(i.identityHome), list = loadTerms(i.termsFile);
+  const [name] = listedNames(i.identityHome), list = loadTerms(i.termsFile);
   if (!list.ok) throw setup();
   const terms = list.terms, tools = await hookTools();
   const dir = mkdtempSync(join(tmpdir(), "sandbox-checks-"));
@@ -122,7 +122,8 @@ export async function runChecks(i: CheckInput): Promise<{ commit: string }> {
   const prePush = (env: Env, branch: string, commit: string, parent: string) =>
     hook(env, "pre-push", ["origin", ""], `refs/heads/${branch} ${commit} refs/heads/${branch} ${parent}\n`);
 
-  async function canaries(): Promise<void> {
+  // Gives back what tells whether a text that no commit holds is clean, by the search of pre-push that is proved here.
+  async function canaries(): Promise<(text: string) => Promise<Said>> {
     const repo = join(dir, "canary.git"), main = envFor(repo, "canary.index");
     await git(main, ["init", "-q", "--bare", repo]);
     await setTerms(main);
@@ -134,23 +135,29 @@ export async function runChecks(i: CheckInput): Promise<{ commit: string }> {
       await git(env, ["update-index", "--add", "--cacheinfo", `100644,${blob},canary.txt`]);
       return hook(env, "pre-commit");
     };
-    // The hook looks for names first, so a term that holds one would prove nothing about the terms. With no other term
-    // there is nothing to plant, and that refuses.
-    const term = terms.find((t) => !names.some((name) => containsTerm(t, name)));
+    // The hook looks for names, emails and the names of the login and the machine first, so a term that holds one of them
+    // proves nothing about the terms. Nor does one listed with blanks around it, which loadTerms takes off and the hook
+    // does not. So the terms are planted one after the other, until the hook refuses one as a term.
+    const plantTerm = async (): Promise<Said> => {
+      for (const term of terms) if ((await staged("term.index", term)) === "term") return "term";
+      return "ok";
+    };
+    const asMessage = async (text: string) => prePush(main, "canary", await git(main, ["commit-tree", "-p", base, empty], `${text}\n`), base);
     const planted: [Code, Promise<Said>][] = [
       ["secret", staged("token.index", ["gh", "p_", "0aZ9".repeat(9)].join(""))],
-      ["identity", staged("name.index", names[0]!)],
-      ["term", term === undefined ? Promise.resolve<Said>("ok") : staged("term.index", term)],
+      ["identity", staged("name.index", name!)],
+      ["term", plantTerm()],
       ["attribution", commitMsg(main, "canary-message", `docs: canary\n\nClaude-Session: ${"0".repeat(8)}`)],
-      ["identity", git(main, ["commit-tree", "-p", base, empty], `canary ${names[0]}\n`).then((commit) => prePush(main, "canary", commit, base))],
+      ["identity", asMessage(`canary ${name}`)],
     ];
     // All of them end before the folder is removed.
     const caught = await Promise.allSettled(planted.map(([, said]) => said));
     if (caught.some((end, n) => end.status === "rejected" || end.value !== planted[n]![0])) throw new SandboxRefusal("canary-missed");
+    return asMessage;
   }
 
   try {
-    await canaries();
+    const asMessage = await canaries();
 
     const env = envFor(i.gitDir, "index");
     await setTerms(env);
@@ -167,7 +174,9 @@ export async function runChecks(i: CheckInput): Promise<{ commit: string }> {
     refuse(await commitMsg(env, "message", i.title), "attribution");
     refuse(await prePush(env, i.branch, commit, i.parent), "check-setup");
 
-    // No hook sees the body, and the terms are looked for here without hidden characters in between.
+    // No hook sees the body on its way out, and after the push it is too late to find a name in it.
+    refuse(await asMessage(`${i.body}\n${stripHidden(i.body)}`), "check-setup");
+    // The terms and tokens are looked for here without hidden characters in between.
     for (const text of [i.title, i.body, i.branch]) {
       if (terms.some((term) => containsTerm(text, term))) throw new SandboxRefusal("term");
       if (holdsToken(text)) throw new SandboxRefusal("secret");

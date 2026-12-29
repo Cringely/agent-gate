@@ -133,3 +133,12 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Accepted: a change to the hooks' wording stops every publish until `checks.ts` follows.
 - Rejected: folders of links that leave `vale` out, because on Windows links need a right the runner may not have. A machine with `vale` beside git is refused instead.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: names in the body, and which term is planted (agent-harness-core #236)
+
+- Choice: the body of a pull request goes through `pre-push` as the message of a commit in the throwaway repository. The publish tool looks for names in it only after the push, when the branch is public already. The same search has just caught a planted name in the same place.
+- Rejected: reading the names and emails in `checks.ts` and searching the body there, because a second reader of the operator's list can drift from the hooks. The body in a file given to `pre-commit`, which would work as well but needs a second index for no gain.
+- Choice: the terms are planted one after the other until `pre-commit` refuses one as a term. This replaces the choice above of the first term without a listed name. The hook also looks for emails, the login name and the machine name first, and it keeps the blanks around a term, so a good list could end every run with `canary-missed`.
+- Rejected: a copy in `checks.ts` of everything the hook looks for before the terms, for the same reason as above.
+- Accepted: with hooks that no longer find terms, a long list takes one hook run for each term before the run is refused.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.

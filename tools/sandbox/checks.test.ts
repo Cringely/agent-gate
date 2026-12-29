@@ -138,6 +138,9 @@ describe("what is refused", () => {
     ["the name in a path", () => ({ ...oneWord(), files: { "docs/quagmire.md": `x${LF}` } }), "identity"],
     ["the name in the branch", () => ({ ...oneWord(), branch: branch("quagmire") }), "identity"],
     ["the name in the title", () => ({ title: `docs: thank ${NAME}` }), "identity"],
+    ["the name in the body", () => ({ body: `It was missing.${LF}${LF}Thanks to ${NAME.toUpperCase()}.` }), "identity"],
+    ["the name in the body, split by a hidden character", () => ({ body: `Thanks to Zebu${ZWSP}lon Quagmire.` }), "identity"],
+    ["a listed email in the body", () => ({ body: `Ask ${EMAIL}.` }), "identity"],
     ["a term in a file", () => ({ files: { "docs/a.md": `the ${SECOND_TERM}${LF}` } }), "term"],
     ["a term in the title", () => ({ title: `docs: the ${TERM}` }), "term"],
     ["a term in the body", () => ({ body: `For the ${TERM.toUpperCase()}.` }), "term"],
@@ -233,8 +236,18 @@ describe("a check that does not work", () => {
     expect(await codeOf({ ...input, parent: "1".repeat(40) })).toBe("check-setup");
   }, LIMIT_MS);
 
-  test("a first term that holds a listed name does not stop the canaries", async () => {
-    expect(await codeOf(inputOf({ termsFile: termsWith({ terms: [`${NAME} archive`, TERM] }) }))).toBe("ok");
+  // pre-commit says "name" for the first four, and it looks for the last one with its blanks.
+  const unfit: [string, string][] = [
+    ["a listed name", `${NAME} archive`], ["a listed email", `mail of ${EMAIL}`], ["the login name", "quagmire-login shed"],
+    ["the machine name", "quagmire-box shed"], ["blanks around it", `  ${SECOND_TERM}  `],
+  ];
+  const machine = { USERNAME: "quagmire-login", COMPUTERNAME: "quagmire-box" };
+  test.each(unfit)("a first term with %s does not stop the canaries", async (_, first) => {
+    expect(await withEnv(machine, () => codeOf(inputOf({ termsFile: termsWith({ terms: [first, TERM] }) })))).toBe("ok");
+  }, LIMIT_MS);
+
+  test("a term list without one term the hook can be proved with", async () => {
+    expect(await withEnv(machine, () => codeOf(inputOf({ termsFile: termsWith({ terms: unfit.map(([, term]) => term) }) })))).toBe("canary-missed");
   }, LIMIT_MS);
 
   // Only there is git asked where it keeps its shell.
