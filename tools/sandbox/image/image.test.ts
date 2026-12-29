@@ -1,6 +1,6 @@
 // The two images' files, read and run without changing the machine. job.test.ts runs a whole job.
 import { afterEach, expect, test } from "bun:test";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { posixBash } from "../../../test/posix-sh";
@@ -16,6 +16,7 @@ const scripts = readdirSync(import.meta.dir).filter((f) => read(f).startsWith("#
 test("the scripts are found by their first line", () => {
   expect(scripts).toContain("sbx");
   expect(scripts).toContain("worker-setup.sh");
+  expect(scripts).toContain("gateway-setup.sh");
 });
 test.each(scripts)("bash can parse %s", (name) => expect(bash("-n", name)).toEqual({ code: 0, out: "", err: "" }));
 
@@ -168,4 +169,144 @@ test("no address, key or credential is written in these files", () => {
   for (const f of readdirSync(import.meta.dir).filter((f) => !f.endsWith(".test.ts"))) {
     expect(read(f)).not.toMatch(/\b(10|172|192)\.\d+\.\d+\.\d+\b|ssh-ed25519 AAAA/);
   }
+});
+
+// The gateway. Its build ran as a whole in a virtual machine only. These are the parts that can run anywhere.
+const GATE = "GATEWAY_HOME_IP=192.0.2.10\nHOME_PREFIX=24\nROUTER=192.0.2.9\nRESOLVER=192.0.2.3\nWORKSTATION=192.0.2.20\n"
+  + "GATEWAY_SBX_IP=198.51.100.1\nSBX_PREFIX=28\nWORKER_IP=198.51.100.2\nBROKER_PORT=8787\nPROBE_HOST=192.0.2.9\nPROBE_PORT=443\n";
+const ADMIN = `${key(1)} someone@example.invalid\n`, RUNNER = `${key(2)} someone@example.invalid\n`;
+const gateway = (inputs: Record<string, string>, change?: (pins: string) => string) => copy(change, inputs, "gateway-setup.sh");
+const buildGateway = (env: string) => bash(gateway({ "gateway.env": env }), "api-key");
+// A function of gateway-setup.sh, called with the values of a good gateway.env.
+const gate = (command: string) =>
+  bash("-c", `. '${gateway({ "gateway.env": GATE, "admin.pub": ADMIN, "runner.pub": RUNNER })}'; read_env gateway.env "\${gateway_names[@]}"; ${command}`);
+
+test.each([[[]], [["max"]], [["api-key", "more"]]])("the gateway build refuses the arguments %p", (args) => {
+  const run = bash(gateway({}), ...args);
+  expect(run.code).toBe(2);
+  expect(run.err).toStartWith("usage: gateway-setup.sh");
+});
+test("the gateway build stops at a broken pin and at a missing gateway.env", () => {
+  expect(bash(gateway({}, (p) => p.replace(/BUN_SHA256=.*/, "")), "api-key").err).toBe("STOP BUN_SHA256 in pins.env is not 64 hex characters\n");
+  expect(bash(gateway({}), "api-key")).toEqual({ code: 1, out: "", err: "STOP gateway.env is missing\n" });
+});
+test.each([
+  ["a name nobody reads", `${GATE}STORAGE=x\n`, "gateway.env may not hold STORAGE"],
+  ["a pattern where the workstation's address belongs", GATE.replace("192.0.2.20", "192.0.2.*"), "WORKSTATION in gateway.env is not valid"],
+  ["two workstations", GATE.replace("192.0.2.20", "192.0.2.20 root@192.0.2.21"), "WORKSTATION in gateway.env is not valid"],
+  ["a home prefix over 32", GATE.replace("HOME_PREFIX=24", "HOME_PREFIX=33"), "HOME_PREFIX in gateway.env is not valid"],
+  ["port 0", GATE.replace("8787", "0"), "BROKER_PORT in gateway.env is not valid"],
+  ["a probe host that would end the JSON string", GATE.replace("PROBE_HOST=192.0.2.9", "PROBE_HOST=x\",\"port\":1"), "PROBE_HOST in gateway.env is not valid"],
+  ["a missing name", GATE.replace(/RESOLVER=.*\n/, ""), "RESOLVER in gateway.env is not valid"],
+])("the gateway build refuses gateway.env with %s", (_what, env, said) => {
+  expect(buildGateway(env)).toEqual({ code: 1, out: "", err: `STOP ${said}\n` });
+});
+test("a good gateway.env is taken", () => expect(buildGateway(GATE).err).toBe("STOP admin.pub is missing\n"));
+
+// Runs main as the given user, and stops it at the first step that would change the machine.
+function gatewayAs(uid: number, admin: string, runner: string) {
+  const script = gateway({ "gateway.env": GATE, "admin.pub": admin, "runner.pub": runner });
+  for (const file of ["broker/main.ts", "broker/gatectl.ts", "json.ts"]) writeFileSync(join(script, "../..", file), "x");
+  return bash("-c", `. '${script}'; id() { echo ${uid}; }; install_packages() { stop "at the packages"; }; main subscription`).err;
+}
+test("the gateway build goes on as root with two keys", () => expect(gatewayAs(0, ADMIN, RUNNER)).toBe("STOP at the packages\n"));
+test("the gateway build refuses to run without root", () => expect(gatewayAs(1000, ADMIN, RUNNER)).toBe("STOP this needs root\n"));
+test("the runner may not hold the admin key", () => {
+  expect(gatewayAs(0, ADMIN, `${key(1)} another comment\n`)).toBe("STOP admin.pub and runner.pub hold the same key\n");
+});
+test.each([["admin.pub", ADMIN + RUNNER, RUNNER], ["runner.pub", ADMIN, RUNNER + ADMIN], ["runner.pub", ADMIN, "no key\n"]])("the gateway build refuses a bad %s", (name, admin, runner) => {
+  expect(gatewayAs(0, admin, runner)).toEndWith(`STOP ${name} is not one public key\n`);
+});
+
+test("root on the gateway takes the admin key and gate the runner's, both without the comment", () => {
+  const dir = mkdtempSync(join(tmpdir(), "keys-"));
+  folders.push(dir);
+  expect(gate(`write_keys '${dir.replaceAll("\\", "/")}'`)).toEqual({ code: 0, out: "", err: "" });
+  expect(readdirSync(dir).sort()).toEqual(["gate", "root"]);
+  expect(readFileSync(join(dir, "root"), "utf8")).toBe(`${key(1)}\n`);
+  expect(readFileSync(join(dir, "gate"), "utf8")).toBe(`${key(2)}\n`);
+});
+test("the gateway's sshd file forwards to one address and holds every value", () => {
+  const { err, out } = gate("sshd_file");
+  expect(err).toBe("");
+  const rows = out.split("\n").map((l) => l.trim());
+  expect(rows.filter((l) => l.startsWith("PermitOpen"))).toEqual(["PermitOpen 198.51.100.2:22"]);
+  expect(rows.filter((l) => l.startsWith("AllowUsers"))).toEqual(["AllowUsers root@192.0.2.20 gate@192.0.2.20"]);
+  expect(rows.filter((l) => l.startsWith("ListenAddress"))).toEqual(["ListenAddress 192.0.2.10"]);
+  expect(rows.slice(0, rows.indexOf("Match User gate"))).toEqual(expect.arrayContaining(["PasswordAuthentication no", "KbdInteractiveAuthentication no"]));
+  expect(rows.slice(rows.indexOf("Match User gate"))).toEqual(expect.arrayContaining(["ForceCommand /usr/local/bin/bun /opt/broker/gatectl.ts",
+    "AllowTcpForwarding local", "AllowStreamLocalForwarding no", "PermitTTY no"]));
+});
+test("an sshd file with a name nobody fills in stops the build", () => {
+  expect(gate(`echo 'Banner @NOBODY@' >> "$here/sshd-gate.conf"; sshd_file`)).toEqual({ code: 1, out: "", err: "STOP sshd-gate.conf has a name without a value\n" });
+});
+// What sshd makes of the file, asked of sshd itself. The key is made here, because reading the settings needs one.
+const canAskSshd = process.platform === "linux" && Bun.which("sshd") !== null && existsSync("/run/sshd");
+test.skipIf(!canAskSshd)("sshd holds gate to one command and one forward, and lets only root and gate in", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sshd-"));
+  folders.push(dir);
+  Bun.spawnSync(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", join(dir, "host")]);
+  // As on the machine: the file is included first, and Ubuntu's own settings follow.
+  writeFileSync(join(dir, "gate.conf"), gate("sshd_file").out);
+  writeFileSync(join(dir, "sshd_config"), `Include ${dir}/gate.conf\nPasswordAuthentication yes\nX11Forwarding yes\nHostKey ${dir}/host\n`);
+  const ask = (user: string) => Bun.spawnSync([Bun.which("sshd")!, "-T", "-f", join(dir, "sshd_config"), "-C", `user=${user},host=h,addr=192.0.2.20`]).stdout.toString().split("\n");
+  expect(ask("gate")).toEqual(expect.arrayContaining(["forcecommand /usr/local/bin/bun /opt/broker/gatectl.ts", "allowtcpforwarding local",
+    "permitopen 198.51.100.2:22", "allowstreamlocalforwarding no", "allowagentforwarding no", "x11forwarding no", "permittunnel no", "permittty no"]));
+  expect(ask("root")).toEqual(expect.arrayContaining(["passwordauthentication no", "kbdinteractiveauthentication no", "forcecommand none",
+    "authorizedkeysfile /etc/ssh/authorized_keys.d/%u", "allowusers root@192.0.2.20", "allowusers gate@192.0.2.20", "listenaddress 192.0.2.10:22"]));
+});
+
+test("the gateway has a way out on the home card only", () => {
+  const card = (name: string) => ({ match: { name }, dhcp4: false, dhcp6: false, "accept-ra": false, "link-local": [] });
+  expect(Bun.YAML.parse(gate("gateway_network").out)).toEqual({ network: { version: 2, ethernets: {
+    home: { ...card("en*s18"), addresses: ["192.0.2.10/24"], routes: [{ to: "default", via: "192.0.2.9" }], nameservers: { addresses: ["192.0.2.3"] } },
+    sandbox: { ...card("en*s19"), addresses: ["198.51.100.1/28"] } } } });
+});
+// The names seen on the machine types pc and q35, and the name cloud-init gives the card during the build.
+test.each([["ens18", ["home"]], ["enp2s18", ["home"]], ["ens19", ["sandbox"]], ["enp2s19", ["sandbox"]], ["eth0", []]])("the card %s belongs to %p", (name, sides) => {
+  const cards = (Bun.YAML.parse(gate("gateway_network").out) as { network: { ethernets: Record<string, { match?: { name: string } }> } }).network.ethernets;
+  expect(Object.keys(cards).filter((side) => new Bun.Glob(cards[side]!.match?.name ?? side).match(name))).toEqual(sides);
+});
+test.each(["api-key", "subscription"])("the broker listens on the sandbox side and knows the kind %s", (kind) => {
+  const { builtAt, ...config } = JSON.parse(gate(`broker_config ${kind}`).out);
+  expect(config).toEqual({ listen: "198.51.100.1", port: 8787, kind });
+  expect(builtAt).toEndWith("Z");
+  expect(Math.abs(Date.parse(builtAt) - Date.now())).toBeLessThan(60_000);
+});
+test("the probe calls the home device", () => expect(JSON.parse(gate("probe_config").out)).toEqual({ host: "192.0.2.9", port: 443 }));
+
+// switch_ssh with stand-ins for sshd, systemd and the journal, writing to a folder of its own.
+function switchSsh(journal: string, sshd = "true") {
+  const dir = mkdtempSync(join(tmpdir(), "switch-"));
+  folders.push(dir);
+  const at = dir.replaceAll("\\", "/");
+  const run = gate(`sleep() { :; }; sshd() { ${sshd}; }; systemctl() { echo "$*" >> '${at}/systemctl'; }; journalctl() { ${journal}; }; switch_ssh '${at}/sshd.conf' '${at}/keys' '${at}/run'; echo switched`);
+  return { ...run, kept: existsSync(join(dir, "sshd.conf")), restarts: readFileSync(join(dir, "systemctl"), "utf8").split("\n").filter((l) => l === "start ssh.socket").length };
+}
+const accepted = (user: string, from: string) => `echo 'Accepted publickey for ${user} from ${from} port 50000 ssh2: ED25519 SHA256:x'`;
+test("the new SSH settings stay once the administrator has logged in with them", () => {
+  const run = switchSsh(`echo before; ${accepted("root", "192.0.2.20")}; echo after`);
+  expect(run).toMatchObject({ code: 0, err: "", kept: true, restarts: 1 });
+  expect(run.out).toEndWith("switched\n");
+});
+test.each([
+  ["nobody logs in", "true", "true"],
+  ["only gate logs in", accepted("gate", "192.0.2.20"), "true"],
+  ["sshd does not take the file", accepted("root", "192.0.2.20"), "false"],
+])("the old SSH settings come back when %s", (_what, journal, sshd) => {
+  const run = switchSsh(journal, sshd);
+  expect(run).toMatchObject({ code: 1, err: "STOP no new login as root worked, so the old SSH settings are back\n", kept: false });
+  expect(run.out).not.toContain("switched");
+  expect(run.restarts).toBe(sshd === "true" ? 2 : 1);
+});
+
+test("the gateway script puts everything in its place, and the provider's key is no part of it", () => {
+  const text = read("gateway-setup.sh");
+  for (const part of ["/etc/ssh/authorized_keys.d", "/etc/ssh/sshd_config.d/00-sandbox.conf", "set_network", "systemctl enable broker"]) expect(text).toContain(part);
+  expect(text).not.toContain(["s", "k-"].join(""));
+  expect(text).not.toMatch(/\/credential\b/);
+});
+test("the broker runs as its own user without rights, and starts again after every stop", () => {
+  const rows = lines("broker.service");
+  for (const row of ["User=broker", "Group=gate", "UMask=0007", "Restart=always", "StartLimitIntervalSec=0", "MemoryMax=700M", "NoNewPrivileges=yes", "ProtectSystem=strict", "CapabilityBoundingSet="]) expect(rows).toContain(row);
 });
