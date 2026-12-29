@@ -2,7 +2,7 @@
 // must not lose, so each step that matters is written down before or right after it. What the worker wrote goes to the
 // run's folder for the operator, and only numbers and fixed words come back from here.
 import { randomBytes } from "node:crypto";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LeaseStatus } from "./broker/lease";
 import type { Code } from "./codes";
@@ -54,6 +54,23 @@ export function parseTask(raw: string): Task {
     if (hasShape(value, TASK) && !hasRepeatedKey(raw, value)) return value as unknown as Task;
   } catch {}
   throw new SandboxRefusal("task-invalid");
+}
+
+export function readTask(file: string, id: string): Task {
+  let raw: string;
+  try {
+    raw = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(file));
+  } catch {
+    throw new SandboxRefusal("task-invalid");
+  }
+  const task = parseTask(raw);
+  if (task.id !== id) throw new SandboxRefusal("task-invalid");
+  return task;
+}
+
+// The task as start got it. The file it came from may have changed since.
+export function startedTask(d: Pick<Deps, "runDir">, run: Pick<RunRecord, "id" | "task">): Task {
+  return readTask(join(d.runDir(run.id), "task.json"), run.task);
 }
 
 const FETCH_LIMIT_MS = 600_000, GIT_LIMIT_MS = 60_000, MAX_TAR_BYTES = 512 * MB;
@@ -167,6 +184,9 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
   // The device the gateway's probe will call. If it is silent from here too, "blocked" would prove nothing.
   if ((await d.homeProbe().catch(() => "blocked")) !== "answered") throw new SandboxRefusal("probe-target");
   const run = newRun(task, pr, pull, source);
+  // Before the save, so that every run on file has its task.
+  mkdirSync(d.runDir(run.id), { recursive: true });
+  writeFileSync(join(d.runDir(run.id), "task.json"), JSON.stringify(task));
   save(d, run);   // before the first effect
   let opened: LeaseStatus;
   try {

@@ -11,7 +11,7 @@ import { childEnv } from "./guard";
 import { formatLine } from "./line";
 import { Proxmox } from "./proxmox";
 import type { GatewayStatus, Remote, WorkerFile } from "./remote";
-import { abandon, clearFailures, collect, openRepo, parseTask, start, status, type Deps, type Task } from "./runner";
+import { abandon, clearFailures, collect, openRepo, parseTask, readTask, start, startedTask, status, type Deps, type Task } from "./runner";
 import { Store, type RunRecord, type StoreData } from "./store";
 
 const LF = String.fromCharCode(10), CR = String.fromCharCode(13), ESC = String.fromCharCode(27);
@@ -141,6 +141,26 @@ describe("start", () => {
     host.respond = () => { seen ??= run(); return null; };
     await start(d, task, null);
     expect(seen!).toMatchObject({ state: "starting" });
+  });
+
+  const taskFile = () => join(d.config.paths.stateDir, "harness-123.json");
+  test("the task is in the run's folder before anything is done to the worker, and an edit of its file changes nothing", async () => {
+    writeFileSync(taskFile(), JSON.stringify(task));
+    let seen: Task | null = null;
+    host.respond = () => { seen ??= startedTask(d, run()); return null; };
+    await start(d, readTask(taskFile(), "harness-123"), null);
+    writeFileSync(taskFile(), JSON.stringify({ ...task, title: "docs: another title", check: { ...task.check, files: ["docs/a.md"] } }));
+    expect(seen!).toEqual(task);
+    expect(startedTask(d, run())).toEqual(task);
+  });
+  test.each<[string, (file: string) => void]>([
+    ["is gone", (file) => rmSync(file)], ["breaks a rule", (file) => writeFileSync(file, JSON.stringify({ ...task, title: "" }))],
+    ["is another task's", (file) => writeFileSync(file, JSON.stringify({ ...task, id: "harness-124" }))],
+    ["is not UTF-8", (file) => writeFileSync(file, Buffer.from(JSON.stringify({ ...task, prompt: String.fromCharCode(0xff) }), "latin1"))],
+  ])("a kept task that %s refuses", async (_name, change) => {
+    await start(d, task, null);
+    change(inRunFolder("task.json"));
+    expect(() => startedTask(d, run())).toThrow("task-invalid");
   });
 
   let given: Task;
