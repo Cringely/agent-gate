@@ -13,7 +13,7 @@ import { formatLine, type CoordinatorLine } from "./line";
 import { runBounded } from "./proc";
 import { Proxmox } from "./proxmox";
 import { openRemote } from "./remote";
-import { abandon, clearFailures, codeOf, collect, log, openRepo, parseTask, start, status, type Deps, type Task } from "./runner";
+import { abandon, clearFailures, codeOf, collect, log, openRepo, readTask, start, status, type Deps } from "./runner";
 import { Store } from "./store";
 
 const TOOL_REPO = "Cringely/agent-gate";
@@ -37,18 +37,6 @@ export function parseCommand(args: string[]): Command {
     }
   } catch {}
   throw new SandboxRefusal("usage");
-}
-
-function readTask({ paths }: SandboxConfig, id: string): Task {
-  let raw: string;
-  try {
-    raw = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(join(paths.stateDir, "tasks", `${id}.json`)));
-  } catch {
-    throw new SandboxRefusal("task-invalid");
-  }
-  const task = parseTask(raw);
-  if (task.id !== id) throw new SandboxRefusal("task-invalid");
-  return task;
 }
 
 // Reads the certificate and the token at the first call that needs them, so that a command that only looks holds no
@@ -94,7 +82,7 @@ async function main(args: string[]): Promise<{ line: string; exit: 0 | 1 | 2 }> 
     requireCurrentCheckout(join(import.meta.dir, "..", ".."), TOOL_REPO, childEnv(process.env));
     const config = loadConfig(command.config), borrowed = readBorrowed(config);
     d = openDeps(config, borrowed, Store.open(config.paths.stateDir));
-    const line = command.name === "start" ? await start(d, readTask(config, command.task), command.pr) : await PLAIN[command.name](d);
+    const line = command.name === "start" ? await start(d, readTask(join(config.paths.stateDir, "tasks", `${command.task}.json`), command.task), command.pr) : await PLAIN[command.name](d);
     return { line: formatLine(line, borrowed.requiredChecks), exit: command.name === "collect" && line.code !== "ok" ? 2 : 0 };
   } catch (error) {
     const refused = error instanceof SandboxRefusal;

@@ -2,7 +2,7 @@
 // must not lose, so each step that matters is written down before or right after it. What the worker wrote goes to the
 // run's folder for the operator, and only numbers and fixed words come back from here.
 import { randomBytes } from "node:crypto";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LeaseStatus } from "./broker/lease";
 import type { Code } from "./codes";
@@ -54,6 +54,23 @@ export function parseTask(raw: string): Task {
     if (hasShape(value, TASK) && !hasRepeatedKey(raw, value)) return value as unknown as Task;
   } catch {}
   throw new SandboxRefusal("task-invalid");
+}
+
+export function readTask(file: string, id: string): Task {
+  let raw: string;
+  try {
+    raw = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(file));
+  } catch {
+    throw new SandboxRefusal("task-invalid");
+  }
+  const task = parseTask(raw);
+  if (task.id !== id) throw new SandboxRefusal("task-invalid");
+  return task;
+}
+
+// The task as start got it. The file it came from may have changed since.
+export function startedTask(d: Pick<Deps, "runDir">, run: Pick<RunRecord, "id" | "task">): Task {
+  return readTask(join(d.runDir(run.id), "task.json"), run.task);
 }
 
 const FETCH_LIMIT_MS = 600_000, GIT_LIMIT_MS = 60_000, MAX_TAR_BYTES = 512 * MB;
@@ -159,12 +176,17 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
   if (data.failedInARow >= limits.maxFailedRuns) throw new SandboxRefusal("too-many-failures");
   const pull = pr === null ? null : data.pulls[String(pr)];
   if (pull === undefined) throw new SandboxRefusal("unknown-pr");
+  // publish writes the pull request's text from the task, so another task may not take it over.
+  if (pull !== null && pull.task !== task.id) throw new SandboxRefusal("task-invalid");
   const source = await d.repo.export(pull?.branch ?? null);
   if (pull !== null && source.onto !== pull.head) throw new SandboxRefusal("head-mismatch");   // somebody else pushed
   if (!task.check.files.every((f) => source.files.some((p) => (f.endsWith("/") ? p.startsWith(f) : p === f)))) throw new SandboxRefusal("task-invalid");
   // The device the gateway's probe will call. If it is silent from here too, "blocked" would prove nothing.
   if ((await d.homeProbe().catch(() => "blocked")) !== "answered") throw new SandboxRefusal("probe-target");
   const run = newRun(task, pr, pull, source);
+  // Before the save, so that every run on file has its task.
+  mkdirSync(d.runDir(run.id), { recursive: true });
+  writeFileSync(join(d.runDir(run.id), "task.json"), JSON.stringify(task));
   save(d, run);   // before the first effect
   let opened: LeaseStatus;
   try {
@@ -201,6 +223,9 @@ export async function collect(d: Deps): Promise<CoordinatorLine> {
 
   save(d, { ...run, state: "collecting" });
   const closed = await d.remote.closeLease();
+  // An answer alone does not prove it. The numbers of an open lease are not final. The run stays "collecting", which can
+  // be repeated.
+  if (closed.state !== "closed") throw new SandboxError("gateway-down", "the lease stayed open after a close");
   // Another run or none: the broker was restarted, and what it counts now is not this run's.
   const lease = closed.run === run.id ? closed : { ...closed, succeeded: 0, refused: 0 };
   const held: RunRecord = { ...run, state: "collecting", lease: numbersOf(run, closed) };

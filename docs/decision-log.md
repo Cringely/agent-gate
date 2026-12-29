@@ -116,6 +116,13 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: leaving `publish` as a known command that answers `not-collected`, because that reads as if a repeat could help.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
 
+## 2026-12-29: a run keeps its own copy of the task (agent-harness-core #236)
+
+- Choice: `start` writes the task it read into the run's folder, and `publish` will read that copy. The check files and the pull request's text then stay the ones the run started with.
+- Choice: a later round refuses a task with another id than the one that opened the pull request, because it would rewrite that pull request's title and closing lines.
+- Rejected: storing the task in `store.json`, whose shape is fixed. Reading the task's own file again at `publish`.
+- Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
+
 ## 2026-12-29: what counts as a proof that a hook works (agent-harness-core #236)
 
 - Choice: a planted fault counts as caught only when the hook names the right kind of hit, not on exit code 1 alone.

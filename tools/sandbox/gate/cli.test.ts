@@ -141,8 +141,9 @@ test("no token reaches the child, from the environment or from a file in the wor
     delete process.env.SOME_NEW_SECRET;
   }
   const env = readFileSync(seen, "utf8");
-  expect(env).toContain("PATH");
-  expect(env).not.toContain("planted");
+  // Compared as true or false, because a failed toContain prints the whole environment.
+  expect(env.includes("PATH")).toBe(true);
+  expect(env.includes("planted")).toBe(false);
 });
 test("the child's own folder is gone afterward, also when it was stopped", async () => {
   const left = join(dir, "where.txt");

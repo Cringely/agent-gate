@@ -11,7 +11,7 @@ import { childEnv } from "./guard";
 import { formatLine } from "./line";
 import { Proxmox } from "./proxmox";
 import type { GatewayStatus, Remote, WorkerFile } from "./remote";
-import { abandon, clearFailures, collect, openRepo, parseTask, start, status, type Deps, type Task } from "./runner";
+import { abandon, clearFailures, collect, openRepo, parseTask, readTask, start, startedTask, status, type Deps, type Task } from "./runner";
 import { Store, type RunRecord, type StoreData } from "./store";
 
 const LF = String.fromCharCode(10), CR = String.fromCharCode(13), ESC = String.fromCharCode(27);
@@ -143,6 +143,26 @@ describe("start", () => {
     expect(seen!).toMatchObject({ state: "starting" });
   });
 
+  const taskFile = () => join(d.config.paths.stateDir, "harness-123.json");
+  test("the task is in the run's folder before anything is done to the worker, and an edit of its file changes nothing", async () => {
+    writeFileSync(taskFile(), JSON.stringify(task));
+    let seen: Task | null = null;
+    host.respond = () => { seen ??= startedTask(d, run()); return null; };
+    await start(d, readTask(taskFile(), "harness-123"), null);
+    writeFileSync(taskFile(), JSON.stringify({ ...task, title: "docs: another title", check: { ...task.check, files: ["docs/a.md"] } }));
+    expect(seen!).toEqual(task);
+    expect(startedTask(d, run())).toEqual(task);
+  });
+  test.each<[string, (file: string) => void]>([
+    ["is gone", (file) => rmSync(file)], ["breaks a rule", (file) => writeFileSync(file, JSON.stringify({ ...task, title: "" }))],
+    ["is another task's", (file) => writeFileSync(file, JSON.stringify({ ...task, id: "harness-124" }))],
+    ["is not UTF-8", (file) => writeFileSync(file, Buffer.from(JSON.stringify({ ...task, prompt: String.fromCharCode(0xff) }), "latin1"))],
+  ])("a kept task that %s refuses", async (_name, change) => {
+    await start(d, task, null);
+    change(inRunFolder("task.json"));
+    expect(() => startedTask(d, run())).toThrow("task-invalid");
+  });
+
   let given: Task;
   test.each<[string, string, () => void]>([
     ["a lease that is open", "lease-open", () => { remote.lease = { ...OPEN, run: "0".repeat(12) }; }],
@@ -151,6 +171,7 @@ describe("start", () => {
     ["a gateway with the other credential kind", "config-invalid", () => { remote.kind = "subscription"; }],
     ["a check file that the commit does not have", "task-invalid", () => { given = { ...task, check: { ...task.check, files: ["test/example.test.ts", "test/other.test.ts"] } }; }],
     ["a check folder that the commit does not have", "task-invalid", () => { given = { ...task, check: { ...task.check, files: ["tes/"] } }; }],
+    ["a check file that is only the start of a file's name", "task-invalid", () => { given = { ...task, check: { ...task.check, files: ["test/example"] } }; }],
     ["a home device that is silent from here too", "probe-target", () => { device = "blocked"; }],
     ["a home device that cannot be called", "probe-target", () => { d.homeProbe = async () => { throw new Error("no such name"); }; }],
   ])("%s refuses before the worker is touched and is no failed run", async (_name, code, change) => {
@@ -198,6 +219,14 @@ describe("start", () => {
     expect(run()).toMatchObject({ state: "failed", code: "worker-down" });
     expect(d.store.read().failedInARow).toBe(1);
     expect(readFileSync(inRunFolder("runner.log"), "utf8")).toMatch(/gateway-down|no answer/);
+  });
+  test("giving up over a lease that stays open still stops the worker, and the next start sees the lease", async () => {
+    remote.broken.set("startJob", new SandboxError("worker-down"));
+    remote.closeLease = async () => remote.lease;
+    expect((await errorOf(start(d, task, null))).code).toBe("worker-down");
+    expect(host.vmStatus).toBe("stopped");
+    expect(d.store.read()).toMatchObject({ failedInARow: 1, run: { state: "failed", code: "worker-down" } });
+    await refuses(start(d, task, null), "lease-open");
   });
   // The store takes whole cents only, and a save that is refused here would count no failure.
   test.each([[12_345.6, 1], [15_000, 2], [0.4, 0], [1e300, Number.MAX_SAFE_INTEGER]])("giving up over a lease that spent %d millionths of a dollar is saved as %d cents", async (spentMicroUsd, spentCents) => {
@@ -275,6 +304,11 @@ describe("a later round", () => {
     await refuses(start(d, task, 7), "head-mismatch");
     expect(posts()).toEqual([]); expect(run()).toBeNull();
   });
+  test("a task that is not the pull request's own refuses", async () => {
+    opened();
+    await refuses(start(d, { ...task, id: "harness-124" }, 7), "task-invalid");
+    expect(posts()).toEqual([]); expect(run()).toBeNull();
+  });
   test.each([8, 0, -7, 7.5, NaN, Infinity])("the number %d is not a pull request the runner opened", async (pr) => {
     opened();
     await refuses(start(d, task, pr), "unknown-pr");
@@ -319,6 +353,22 @@ describe("the repository a run starts from", () => {
     git(state, "init", "-q", "--bare", "repo.git");
     expect((await openRepo(state, shared.dir).export(null)).onto).toBe(shared.head);
   });
+  test("git gets no token from the environment and may not prompt", async () => {
+    // git reads its settings from HOME, and an address of this form has it start a command that sees its environment.
+    const home = folder(), script = join(home, "ssh.sh"), seen = join(home, "env.txt"), slashes = (path: string) => path.replaceAll("\\", "/");
+    writeFileSync(script, `env > '${slashes(seen)}'${LF}exec git upload-pack '${slashes(shared.dir)}'${LF}`);
+    writeFileSync(join(home, ".gitconfig"), `[core]${LF}sshCommand = sh '${slashes(script)}'${LF}[ssh]${LF}variant = simple${LF}`);
+    const { HOME, GH_TOKEN } = process.env, token = crypto.randomUUID();
+    try {
+      Object.assign(process.env, { HOME: home, GH_TOKEN: token });
+      expect((await openRepo(folder(), "git@example.invalid:example.git").export(null)).onto).toBe(shared.head);
+    } finally {
+      for (const [name, value] of Object.entries({ HOME, GH_TOKEN })) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+    const env = readFileSync(seen, "utf8");
+    // Compared as true or false, because a failed toContain prints the whole environment.
+    expect(env.includes("GIT_TERMINAL_PROMPT=0")).toBe(true); expect(env.includes(token)).toBe(false);
+  });
   test("a remote or a branch that is not there is an error", async () => {
     for (const [address, branch] of [[join(ROOT, "absent"), null], [shared.dir, "sandbox/absent"]] as const) {
       const error = await errorOf(openRepo(folder(), address).export(branch));
@@ -359,6 +409,22 @@ describe("collect", () => {
     await refuses(collect(d), "gateway-down"); expect(run().state).toBe("running");
     set({ run: null });
     await refuses(collect(d), "no-run");
+  });
+  test.each([["starting", "not-started"], ["collected", "already-collected"], ["publishing", "already-collected"], ["published", "already-collected"], ["failed", "already-collected"]] as const)("a run that is %s refuses with %s and changes nothing", async (state, code) => {
+    set({ run: { ...run(), state } });
+    const before = d.store.read(), lease = remote.lease, kept = readdirSync(d.config.paths.stateDir, { recursive: true });
+    await refuses(collect(d), code);
+    expect(d.store.read()).toEqual(before); expect(remote.lease).toBe(lease); expect(order).toEqual(["leaseStatus"]);
+    expect(readdirSync(d.config.paths.stateDir, { recursive: true })).toEqual(kept);
+  });
+  test("a lease that stays open after the close ends collect before the worker is read, and it can be repeated", async () => {
+    const { closeLease } = remote;
+    remote.closeLease = async () => remote.lease;
+    const error = await errorOf(collect(d));
+    expect(error).toBeInstanceOf(SandboxError); expect(error.code).toBe("gateway-down");
+    expect(order).toEqual(["leaseStatus", "jobDone"]); expect(run()).toMatchObject({ state: "collecting", lease: null });
+    remote.closeLease = closeLease;
+    expect(await collect(d)).toMatchObject({ state: "collected", code: "ok", lease: "closed", succeeded: 5 });
   });
   test("after a restart of the broker no model call counts", async () => {
     remote.lease = { ...NEVER };
@@ -453,6 +519,12 @@ describe("abandon", () => {
     expect(await abandon(d)).toMatchObject({ state: "failed", code: "abandoned", lease: "unreachable", resetOk: true });
     expect(posts()).toEqual(["stop", "rollback"]);
   });
+  test("with a lease that stays open it does the rest and says so", async () => {
+    await start(d, task, null); order.length = 0;
+    remote.closeLease = async () => remote.lease;
+    expect(await abandon(d)).toMatchObject({ state: "failed", code: "abandoned", lease: "open", resetOk: true });
+    expect(posts()).toEqual(["stop", "rollback"]);
+  });
   test("a stop that fails does not keep it from the rollback, which switches the machine off itself", async () => {
     await start(d, task, null);
     d.proxmox = { ...d.proxmox, rollback: () => new Proxmox(host.options).rollback(), stop: async () => { throw new SandboxError("proxmox"); } };
@@ -509,7 +581,7 @@ describe("a task file", () => {
     ["an id that is a path", (t) => { t.id = "../x"; }], ["an id in capitals", (t) => { t.id = "Harness"; }], ["an id of 41 characters", (t) => { t.id = "x".repeat(41); }],
     ["no title", (t) => { t.title = ""; }], ["a title of 73 characters", (t) => { t.title = "x".repeat(73); }], ["a title of two lines", (t) => { t.title = `a${LF}b`; }], ["a title with a hidden character", (t) => { t.title = `a${String.fromCharCode(0x200b)}b`; }],
     ["a title that closes an issue", (t) => { t.title = "docs: fix #12"; }], ["a title that closes one elsewhere", (t) => { t.title = "Resolves owner/example#3"; }], ["a reason that closes an issue", (t) => { t.why = "This closed https://github.com/owner/example/issues/4"; }],
-    ["a reason of 601 characters", (t) => { t.why = "x".repeat(601); }], ["no reason", (t) => { t.why = " "; }], ["no prompt", (t) => { t.prompt = ""; }], ["a prompt that is no text", (t) => { t.prompt = 1; }],
+    ["a reason of 601 characters", (t) => { t.why = "x".repeat(601); }], ["a reason with a hidden character", (t) => { t.why = `a${String.fromCharCode(0x200b)}b`; }], ["no reason", (t) => { t.why = " "; }], ["no prompt", (t) => { t.prompt = ""; }], ["a prompt that is no text", (t) => { t.prompt = 1; }],
     ["no command", (t) => { t.check.command = []; }], ["a command word with a line break", (t) => { t.check.command = ["bun", `a${LF}b`]; }], ["a command that is one text", (t) => { t.check.command = "bun test"; }],
     ["no check file", (t) => { t.check.files = []; }], ["a check file with a line break", (t) => { t.check.files = [`a${LF}b`]; }], ["an empty check file", (t) => { t.check.files = [""]; }],
     ["an issue 0", (t) => { t.closes = [0]; }], ["an issue as text", (t) => { t.closes = ["1"]; }], ["half an issue", (t) => { t.closes = [1.5]; }],
