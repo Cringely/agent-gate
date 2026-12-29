@@ -1,0 +1,261 @@
+// The commands of one run: start it, collect its result, say how it stands and give it up. The store holds what a crash
+// must not lose, so each step that matters is written down before or right after it. What the worker wrote goes to the
+// run's folder for the operator, and only numbers and fixed words come back from here.
+import { randomBytes } from "node:crypto";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { LeaseStatus } from "./broker/lease";
+import type { Code } from "./codes";
+import { agentSeconds, type Borrowed, type SandboxConfig } from "./config";
+import { SandboxError, SandboxRefusal } from "./errors";
+import { hasHiddenCharacter, stripHidden } from "./gate/gate";
+import { childEnv } from "./guard";
+import { hasRepeatedKey, hasShape, type Test } from "./json";
+import type { CoordinatorLine } from "./line";
+import { runBounded } from "./proc";
+import type { Proxmox } from "./proxmox";
+import type { Remote, WorkerFile } from "./remote";
+import { decide } from "./states";
+import type { PullRecord, RunRecord, Store } from "./store";
+import { parseJobStatus, verdict } from "./verdict";
+
+export interface Task { id: string; title: string; why: string; prompt: string; check: { command: string[]; files: string[] }; closes: number[] }
+export interface Export { base: string; onto: string; tar: Uint8Array; files: string[] }
+export interface RepoSource { export(branch: string | null): Promise<Export> }   // null: the default branch
+export interface Deps { config: SandboxConfig; borrowed: Borrowed; store: Store; proxmox: Pick<Proxmox, "rollback" | "start" | "stop">; remote: Remote; repo: RepoSource; homeProbe: () => Promise<"answered" | "blocked">; feedback: (pr: number, head: string) => Promise<Uint8Array>; runDir: (run: string) => string }
+
+const MAX_GATEWAY_AGE_DAYS = 35;
+const WORKER_START_LIMIT_MS = 180_000;
+const MB = 1_048_576;
+
+// From agent-harness-core's tools/pr-review/premerge.ts at 69bccf89127916a7d2ab094b197104388307d6c0.
+// GitHub's closing keywords followed by an issue reference: #N, owner/repo#N, or an issues or pull
+// URL. Matched anywhere, as a substring, so prose like "this closed #120" counts.
+const CLOSING_KEYWORD_RE =
+  /(close[sd]?|fix(e[sd])?|resolve[sd]?)[ \t]*:?[ \t]*(?:(?:[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)?#|https?:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/(?:issues|pull)\/)[0-9]+/i;
+
+const text = (accepts: (value: string) => boolean = () => true): Test => (value) => typeof value === "string" && value.trim() !== "" && accepts(value);
+const oneLine = (value: string) => !value.includes("\n") && !hasHiddenCharacter(value);
+const list = (test: Test, min: number): Test => (value) => Array.isArray(value) && value.length >= min && value.every(test);
+const CHECK = { command: list(text(oneLine), 1), files: list(text(oneLine), 1) } satisfies Record<keyof Task["check"], Test>;
+const TASK = {
+  id: text((value) => /^[a-z0-9-]{1,40}$/.test(value)),
+  title: text((value) => value.length <= 72 && oneLine(value) && !CLOSING_KEYWORD_RE.test(value)),
+  // It goes into the pull request's body, where a keyword closes an issue that closes does not name.
+  why: text((value) => value.length <= 600 && !hasHiddenCharacter(value) && !CLOSING_KEYWORD_RE.test(value)),
+  prompt: text(),
+  check: (value) => hasShape(value, CHECK),
+  closes: list((value) => Number.isSafeInteger(value) && (value as number) > 0, 0),
+} satisfies Record<keyof Task, Test>;
+
+export function parseTask(raw: string): Task {
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (hasShape(value, TASK) && !hasRepeatedKey(raw, value)) return value as unknown as Task;
+  } catch {}
+  throw new SandboxRefusal("task-invalid");
+}
+
+const FETCH_LIMIT_MS = 600_000, GIT_LIMIT_MS = 60_000, MAX_TAR_BYTES = 512 * MB;
+
+// The target repository as a bare clone in the state folder. It is public, so git gets no credential helper and may not
+// prompt. Every step can be repeated, so a clone that was cut off is finished by the next export.
+export function openRepo(stateDir: string, address: string): RepoSource {
+  async function git(args: string[], timeoutMs = GIT_LIMIT_MS): Promise<Buffer> {
+    // The settings of the workstation's git may ask for CRLF, which archive follows.
+    const end = await runBounded(["git", "--git-dir", join(stateDir, "repo.git"), "-c", "credential.helper=", "-c", "core.autocrlf=false", "-c", "core.eol=lf", ...args],
+      { cwd: stateDir, env: childEnv(process.env, { GIT_TERMINAL_PROMPT: "0" }), timeoutMs, maxBytes: MAX_TAR_BYTES });
+    if (end.code !== 0) throw new SandboxError("internal", `git ${args[0]}: ${end.failure ?? `exit ${end.code}`}`);
+    return Buffer.from(end.stdout);
+  }
+  return {
+    async export(branch) {
+      await git(["init", "-q", "--bare"]);
+      await git(["config", "remote.origin.url", address]);
+      await git(["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]);
+      // The pre-push hook leaves out what the refs under refs/remotes/origin/ hold. Without them it would scan the whole
+      // history. HEAD is the default branch, whatever its name.
+      const names = ["HEAD", ...(branch === null ? [] : [`refs/heads/${branch}`])];
+      const local = (name: string) => `refs/remotes/origin/${name.replace("refs/heads/", "")}`;
+      await git(["fetch", "-q", "--no-tags", "origin", ...names.map((name) => `+${name}:${local(name)}`)], FETCH_LIMIT_MS);
+      const [base, onto = base] = (await git(["rev-parse", ...names.map(local)])).toString().trim().split("\n") as [string, string?];
+      // With -z a name comes as it is, and each one ends in a zero.
+      const files = (await git(["ls-tree", "-r", "--name-only", "-z", onto])).toString().split(String.fromCharCode(0)).slice(0, -1);
+      return { base, onto, tar: await git(["archive", "--format=tar", onto]), files };
+    },
+  };
+}
+
+export const codeOf = (error: unknown): Code => (error instanceof SandboxRefusal || error instanceof SandboxError ? error.code : "internal");
+
+// Adds a line to the run's log, or to one in the state folder when there is no run. Only the operator reads it. A log that
+// cannot be written stops nothing, because a run is being given up in some of the places that call this.
+export function log(d: Pick<Deps, "config" | "runDir">, run: RunRecord | null, what: string, error?: unknown): void {
+  const detail = error === undefined ? "" : `: ${error instanceof SandboxError ? `${error.code} ${error.detail}` : error}`;
+  const dir = run === null ? d.config.paths.stateDir : d.runDir(run.id);
+  try {
+    mkdirSync(dir, { recursive: true });
+    appendFileSync(join(dir, "runner.log"), `${new Date().toISOString()} ${stripHidden(what + detail).replaceAll("\n", " ")}\n`);
+  } catch {}
+}
+
+// The result of a step whose failure must not stop the next one, or null.
+async function tried<T>(d: Deps, run: RunRecord | null, what: string, step: () => Promise<T>): Promise<T | null> {
+  try {
+    return await step();
+  } catch (error) {
+    log(d, run, what, error);
+    return null;
+  }
+}
+
+function save(d: Deps, run: RunRecord): void {
+  d.store.write({ ...d.store.read(), run });
+}
+function saveFailed(d: Deps, run: RunRecord, code: Code): void {
+  const data = d.store.read();
+  d.store.write({ ...data, run: { ...run, state: "failed", code }, failedInARow: data.failedInARow + 1 });
+}
+
+// What a lease says about this run. The broker's own numbers are fractions of a cent, and the store takes whole ones only.
+function numbersOf(run: RunRecord, lease: LeaseStatus | null): RunRecord["lease"] {
+  if (lease === null || lease.run !== run.id) return null;
+  return { succeeded: lease.succeeded, refused: lease.refused, spentCents: Math.min(Math.round(lease.spentMicroUsd / 10_000), Number.MAX_SAFE_INTEGER) };
+}
+
+function lineOf(d: Deps, lease: LeaseStatus | null): CoordinatorLine {
+  const { run } = d.store.read();
+  const isOn = run !== null && ["starting", "running", "collecting"].includes(run.state);
+  const numbers = (isOn ? numbersOf(run, lease) : null) ?? run?.lease ?? { succeeded: 0, refused: 0, spentCents: 0 };
+  const gate = run?.gate ?? { changed: 0, added: 0, diffBytes: 0, paths: [] };
+  return {
+    run: run?.id ?? null, task: run?.task ?? null, state: run?.state ?? "none", code: run?.code ?? "ok", lease: lease?.state ?? "unreachable",
+    resetOk: run?.resetOk ?? null, checkBefore: run?.checkBefore ?? null, ...numbers, ...gate,
+    pr: run?.pr ?? null, head: run?.state === "published" ? run.commit : null, checks: [], others: 0,
+  };
+}
+
+function newRun(task: Task, pr: number | null, pull: PullRecord | null, source: Export): RunRecord {
+  const id = randomBytes(6).toString("hex");
+  return {
+    // A later round is judged against the commit that the first one started from, so that all rounds count together.
+    id, task: task.id, state: "starting", code: "ok", base: pull?.base ?? source.base, onto: source.onto, branch: pull?.branch ?? `sandbox/${task.id}-${id}`,
+    pr, tree: null, commit: null, startedAt: new Date().toISOString(), checkBefore: null, resetOk: null, lease: null, gate: null,
+  };
+}
+
+// What image/sbx reads.
+function jobFile({ agent, limits }: SandboxConfig, { prompt, check }: Task): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify({ prompt, check, ...agent, checkSeconds: limits.checkSeconds, agentSeconds: agentSeconds(limits) }));
+}
+
+export async function start(d: Deps, task: Task, pr: number | null): Promise<CoordinatorLine> {
+  const { limits } = d.config, data = d.store.read();
+  const lease = await d.remote.leaseStatus().catch(() => null);
+  const answer = decide(data.run?.state ?? "none", lease?.state ?? "unreachable", "start");
+  if (answer !== "go") throw new SandboxRefusal(answer);
+  if (lease!.kind !== d.config.credentialKind) throw new SandboxRefusal("config-invalid");
+  if (lease!.gatewayAgeDays > MAX_GATEWAY_AGE_DAYS) throw new SandboxRefusal("gateway-stale");
+  if (data.failedInARow >= limits.maxFailedRuns) throw new SandboxRefusal("too-many-failures");
+  const pull = pr === null ? null : data.pulls[String(pr)];
+  if (pull === undefined) throw new SandboxRefusal("unknown-pr");
+  const source = await d.repo.export(pull?.branch ?? null);
+  if (pull !== null && source.onto !== pull.head) throw new SandboxRefusal("head-mismatch");   // somebody else pushed
+  if (!task.check.files.every((f) => source.files.some((p) => (f.endsWith("/") ? p.startsWith(f) : p === f)))) throw new SandboxRefusal("task-invalid");
+  // The device the gateway's probe will call. If it is silent from here too, "blocked" would prove nothing.
+  if ((await d.homeProbe().catch(() => "blocked")) !== "answered") throw new SandboxRefusal("probe-target");
+  const run = newRun(task, pr, pull, source);
+  save(d, run);   // before the first effect
+  let opened: LeaseStatus;
+  try {
+    await d.proxmox.rollback();
+    await d.proxmox.start();
+    await d.remote.waitForWorker(WORKER_START_LIMIT_MS);
+    if ((await d.remote.probeWorker()) !== "blocked" || (await d.remote.probeGateway()) !== "blocked") throw new SandboxRefusal("probe-answered");
+    await d.remote.put("base.tar", source.tar);
+    await d.remote.put("task.json", jobFile(d.config, task));
+    if (pr !== null) await d.remote.put("feedback.txt", await d.feedback(pr, source.onto));
+    opened = await d.remote.openLease({ run: run.id, minutes: limits.leaseMinutes, budgetUsd: limits.budgetUsd, maxInFlight: limits.maxInFlight, maxFailures: limits.maxFailures });
+    await d.remote.startJob();
+  } catch (error) {
+    await giveUp(d, run, error);
+    throw error;
+  }
+  save(d, { ...run, state: "running" });
+  return lineOf(d, opened);
+}
+
+// Every step is tried, whatever became of the one before. An unreachable gateway must not leave the worker running.
+async function giveUp(d: Deps, run: RunRecord, error: unknown): Promise<void> {
+  const lease = await tried(d, run, "giving up, close", () => d.remote.closeLease());
+  await tried(d, run, "giving up, stop", () => d.proxmox.stop());
+  saveFailed(d, { ...run, resetOk: false, lease: numbersOf(run, lease) }, codeOf(error));
+}
+
+export async function collect(d: Deps): Promise<CoordinatorLine> {
+  const run = d.store.read().run!;   // there is one when the answer is "go"
+  const view = await d.remote.leaseStatus().catch(() => null);
+  const answer = decide(run?.state ?? "none", view?.state ?? "unreachable", "collect");
+  if (answer !== "go") throw new SandboxRefusal(answer);
+  if (view!.state === "open" && !(await d.remote.jobDone())) throw new SandboxRefusal("still-running");
+
+  save(d, { ...run, state: "collecting" });
+  const closed = await d.remote.closeLease();
+  // Another run or none: the broker was restarted, and what it counts now is not this run's.
+  const lease = closed.run === run.id ? closed : { ...closed, succeeded: 0, refused: 0 };
+  const held: RunRecord = { ...run, state: "collecting", lease: numbersOf(run, closed) };
+  save(d, held);
+
+  // The patch is kept as it came. The rest is text for a person, so nothing in it may act on a terminal.
+  const fetched = async (name: WorkerFile, limit: number) => {
+    const bytes = await d.remote.get(name, limit);
+    mkdirSync(d.runDir(run.id), { recursive: true });
+    if (bytes === null) log(d, run, `${name} is missing or over its limit`);
+    else writeFileSync(join(d.runDir(run.id), name), name === "patch.diff" ? bytes : stripHidden(new TextDecoder().decode(bytes)));
+    return bytes;
+  };
+  const statusFile = await fetched("status.json", 4096), patch = await fetched("patch.diff", d.borrowed.maxDiffBytes);
+  await fetched("report.txt", MB);
+  await fetched("check.log", MB);
+
+  const job = statusFile === null ? null : parseJobStatus(statusFile);
+  // A job that got as far as "done" left a patch, so a missing one was over the limit.
+  const found = verdict(lease, job, patch === null ? 1 : patch.length);
+  const code = patch === null && (found === "ok" || found === "check-failed") ? "result-size" : found;
+  const judged: RunRecord = { ...held, checkBefore: job === null || job.checkBefore < 0 ? null : job.checkBefore === 0 ? "pass" : "fail", resetOk: false };
+  // Saved before the reset, which wipes the results. A crash before this line leaves them on the worker for a repeat.
+  if (code === "ok") save(d, { ...judged, state: "collected", code });
+  else saveFailed(d, judged, code);
+
+  if (await tried(d, run, "resetting the worker", async () => { await d.proxmox.rollback(); return true; })) save(d, { ...d.store.read().run!, resetOk: true });
+  else await tried(d, run, "stopping the worker", () => d.proxmox.stop());
+  return lineOf(d, closed);
+}
+
+export async function status(d: Deps): Promise<CoordinatorLine> {
+  return lineOf(d, await d.remote.leaseStatus().catch(() => null));
+}
+
+// Ends whatever is there. Each step is tried, and it can be repeated until the last one works.
+export async function abandon(d: Deps): Promise<CoordinatorLine> {
+  const { run } = d.store.read();
+  const lease = await tried(d, run, "abandon, close", () => d.remote.closeLease());
+  await tried(d, run, "abandon, stop", () => d.proxmox.stop());
+  let failure: { error: unknown } | null = null;
+  try { await d.proxmox.rollback(); } catch (error) { failure = { error }; }
+  if (run !== null) {
+    const next: RunRecord = { ...run, resetOk: failure === null, lease: run.lease ?? numbersOf(run, lease) };
+    if (run.state === "published") save(d, next);
+    else if (run.state === "failed") save(d, { ...next, code: "abandoned" });   // counted when it failed
+    else saveFailed(d, next, "abandoned");
+  }
+  // The run is given up, but the worker may still hold it, and the caller has to know.
+  if (failure !== null) throw failure.error;
+  return lineOf(d, lease);
+}
+
+// Lifts the stop that repeated failures put on start. It needs the operator's OK, which this code cannot check.
+export async function clearFailures(d: Deps): Promise<CoordinatorLine> {
+  d.store.write({ ...d.store.read(), failedInARow: 0 });
+  return status(d);
+}
