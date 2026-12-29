@@ -1,6 +1,6 @@
 # Sandbox
 
-For running an unattended agent in a virtual machine that holds no credential and reaches only a model broker. **It is not usable yet.** The runner can start a run, collect its result and publish it, but it has only met local stand-ins, and no machine has been built on a host.
+For running an unattended agent in a virtual machine that holds no credential and reaches only a model broker. **It is not usable yet.** The runner can start a run, collect its result, publish it and start a later round on its pull request, but it has only met local stand-ins, and no machine has been built on a host.
 
 What is here now:
 
@@ -18,6 +18,7 @@ What is here now:
 - `remote.ts` sends the gateway and the worker their commands over SSH. See "SSH to the machines".
 - `checks.ts` runs the git hooks and a few checks of its own on a change before it is pushed. See "Checks before the push".
 - `publish.ts` turns a collected run into a pull request. See "Publish".
+- `feedback.ts` reads what a later round starts with, and how the checks of a pull request stand. See "Later rounds".
 - `codes.ts`, `errors.ts` and `json.ts` are shared by the later parts.
 - `fakes.ts` holds local stand-ins for outside services, for tests.
 
@@ -53,14 +54,14 @@ bun --cwd <empty folder> <checkout>/tools/sandbox/cli.ts <command> --config <abs
 
 | Command | What it does |
 |---|---|
-| `start --task <id>` | Resets the worker and gives it the task in `<stateDir>/tasks/<id>.json`. `--pr <n>` is for a later round on a pull request that the runner opened. It fails today and counts as a failed run, because nothing reads the feedback of a pull request yet |
+| `start --task <id>` | Resets the worker and gives it the task in `<stateDir>/tasks/<id>.json`. `--pr <n>` is for a later round on a pull request that the runner opened. See "Later rounds" |
 | `collect` | Takes the result of a finished job, judges it and resets the worker. While the lease is open it refuses with `still-running` until then, and once the lease has ended it collects an unfinished job as failed |
-| `status` | Says how the run stands |
+| `status` | Says how the run stands. `--pr <n>` adds how the checks of that pull request stand. See "Later rounds" |
 | `publish` | Checks the change of a collected run, pushes it and opens or edits its pull request. See "Publish" |
 | `abandon` | Closes the lease, resets the worker and gives the run up. Repeat it if it fails or its line does not say `"lease":"closed"` |
 | `clear-failures` | Lets `start` go on after too many failed runs in a row. It needs the operator's OK each time |
 
-Each command prints one JSON line and nothing else. It exits with 0 when done, 2 when refused and 1 for anything else. A `collect` whose run failed also exits with 2. `"resetOk":false` means that the worker was not put back, and the next `start` does that first. The files of a run and `runner.log` lie in `<stateDir>/runs/<run>/`, but an error before a new run is on file goes to the log of the run before it, or to `<stateDir>/runner.log` when there is none. Except for `task.json`, the task as `start` read it, and `body.md`, the text of the pull request, they hold what the agent wrote, so they are for the operator and never for the coordinator.
+Each command prints one JSON line and nothing else. It exits with 0 when done, 2 when refused and 1 for anything else. A `collect` whose run failed also exits with 2. `"resetOk":false` means that the worker was not put back, and the next `start` does that first. The files of a run and `runner.log` lie in `<stateDir>/runs/<run>/`, but an error before a new run is on file goes to the log of the run before it, or to `<stateDir>/runner.log` when there is none. Except for `task.json`, the task as `start` read it, and `body.md`, the text of the pull request, they hold what the agent wrote or what GitHub gave for a later round, so they are for the operator and never for the coordinator.
 
 A task file holds `id`, `title`, `why`, `prompt`, `check` with `command` and `files`, and `closes`, a list of issue numbers. All of it may become public. A closing keyword with an issue such as `fixes #12`, an attribution line, a link to a Claude Code session or a replacement character refuses in the title, the reason and the command, and so does an issue number of more than ten digits. An email address in the title refuses as well, because the title becomes the message of the pushed commit. Any `@` with text directly before and after it counts as one, also in wide letters, so write `checkout v4` and not `checkout@v4`. The answer is `task-invalid` and does not say which. List the check file and every helper it imports in `files`, and write a path in `command` with `./` in front, because `bun test a.test.ts` also runs `x/a.test.ts`. Exit code 0 of a check is weak evidence, because the check loads code that the agent wrote and that code can end it early.
 
@@ -110,12 +111,22 @@ The git identity, the pinned clone, the term list, the diff limit, the required 
 It runs the patch gate and the checks, pushes the commit to the run's own branch and calls the publish tool of the pinned clone with `pr create` or `pr edit`. The title, the text and the closing lines come from the task that `start` kept, together with counts of files. The title is also the message of the pushed commit, so it is public as soon as the push is done. The agent's report goes nowhere.
 
 - The pinned clone has to be clean and at the head of `master` in agent-harness-core, or `publish` refuses with `tool-stale` and changes nothing. After each merge there, move the clone first.
-- `publishHome` has to be the folder that the publish tool itself uses, with its `work` folder in it. gh has to be on `PATH` and hold a token of the account in `ghUser`. The token is read after the gate and the checks have passed, just before the push.
+- `publishHome` has to be the folder that the publish tool itself uses, with its `work` folder in it. gh has to be on `PATH` and hold a token of the account in `ghUser`. `publish` reads the token only after the gate and the checks have passed.
 - A change that the gate refuses, or the checks refuse for what is in it, ends the run as failed. After any other refusal the run stays at `publishing`. Repeat `publish` once the cause is gone. Give a run up with `abandon`. It leaves a branch that was pushed, and its pull request, on GitHub, so close and delete them by hand.
 - A repeat uses the commit and the text that passed the checks before, without running them again. So a term that was added to the list since then is not looked for. To have it looked for, use `abandon` and start again.
 - `push-failed` does not say why, and `runner.log` gets only git's exit code, or `timeout`, `output` or `spawn` when git was cut off or never started. Someone else's commit on the branch and a refusal by `pre-push` both end with 1. A login that was refused ends with 128, and so does a connection that failed.
 - `publish-failed` comes every time, with the branch pushed already, when the title or the text holds something that only the publish tool finds. In both that is a listed name in a form that the hooks do not see, such as one written with two blanks, with a no-break space or in wide letters. In a title it is public by then. The text is not, because only the publish tool sends it. There it can also be such a name broken over two lines, a listed email address in wide letters, or the email address of the claude CLI's account. `start` does not know these names and does not look for addresses in the reason or the command, so keep both out of a task. The way out is `abandon` and a new run.
 - `tool-moved` or `head-mismatch` can come after the pull request was opened. Look at it before the repeat.
+- `unknown-pr` means that the run's pull request was closed or merged. No new one is opened in its place. The run stays at `publishing`, so end it with `abandon`, or open the pull request again and repeat `publish`.
+
+## Later rounds
+
+`start --task <id> --pr <n>` starts from the head of a pull request that the runner opened, with the task that opened it. `prompt` and the other fields of the task file may change in between, `id` may not. gh and GitHub have only been stand-ins so far.
+
+- The worker gets the logs of the failed jobs on that commit and the comments and reviews of the reviewer's account. That account is told by its number in the hub config, and every other one is left out. The same text is `feedback.txt` in the run's folder.
+- A log keeps its last 200,000 bytes and the whole text its last 1 MB, with the newest review at the end. The text says where something is missing, also for a log over 16 MB, a log that could not be read and failed jobs after the twentieth. A list from GitHub that cannot be read to its end stops the start with `internal`.
+- A closed or merged pull request gives `unknown-pr`, and so does one that no run opened. A branch that was deleted, or that somebody else pushed to, gives `head-mismatch`. All of this is read before the worker is reset, so it is no failed run. `publish` looks again before it pushes, and its push goes only onto the commit that the round started from.
+- `status --pr <n>` puts the required checks in `checks` and the number of all others in `others`, for the commit in `head`, the last one that a finished `publish` left there. The rest of the line is about the current run, which can belong to another pull request. A required check that has not reported yet reads as `pending`. With several results under one name the worst one counts. Commit statuses of the older kind are neither read nor counted.
 
 ## The host scripts
 
