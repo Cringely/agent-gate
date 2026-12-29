@@ -124,14 +124,14 @@ export function runGate(input: GateInput, patch: Uint8Array): GateResult {
     const names = (id: string) => list(git(["ls-tree", "-r", "-z", "--name-only", id]));
     if (caseClash([...names(input.base), ...names(tree)])) return no("case-clash");
 
-    // This round only. A name that holds the listed one counts, because "bun test a/b.test.ts" also runs x/a/b.test.ts,
+    // A name that holds the listed one counts, because "bun test a/b.test.ts" also runs x/a/b.test.ts,
     // and a test file can end the whole run with success.
+    const touchesCheck = (path: string, isNew: boolean) => input.checkFiles.some((c) => path.includes(c) || (isNew && standsIn(path, c)));
     const round = list(git(["diff-tree", "-r", "-z", "--name-status", "--no-renames", input.onto, tree]));
-    for (let i = 0; i < round.length; i += 2) {
-      const status = round[i]!, path = round[i + 1]!;
-      const covers = (c: string) => path.includes(c) || (status === "A" && standsIn(path, c));
-      if (input.checkFiles.some(covers)) return no("check-file-changed");
-    }
+    for (let i = 0; i < round.length; i += 2) if (touchesCheck(round[i + 1]!, round[i] === "A")) return no("check-file-changed");
+    // An earlier round had other check files, so what it changed is judged against these too. Only a file listed by its
+    // own name may come from there. A folder entry does not count, because nobody who wrote it saw what the worker put there.
+    if (files.some((f) => !input.checkFiles.includes(f.path) && touchesCheck(f.path, f.isNew))) return no("check-file-changed");
 
     const diff = (context: string) => git(["diff-tree", "-r", "-p", context, "--text", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", input.base, tree]);
     const diffBytes = diff("-U3").length;

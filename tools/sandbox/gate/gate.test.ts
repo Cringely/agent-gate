@@ -167,9 +167,26 @@ test("a round that takes everything back is empty", () => {
   const round1 = commit(base, [{ path: "docs/a.md", content: "two\n" }]);
   expect(gate(patchOf([{ path: "docs/a.md", content: "one\n" }], round1), { onto: round1 })).toBe("empty-patch");
 });
-test("a file from round one that is a check file now, or sits beside one, does not stop round two", () => {
-  const round1 = commit(base, [{ path: "test/two.test.ts", content: "a\n" }, { path: "test/two.test.json", content: "1\n" }]);
-  expect(gate(patchOf([{ path: "test/two.test.json", content: "2\n" }], round1), { onto: round1, checkFiles: ["test/two.test.ts"] })).toBe("ok");
+test("a check file that round one added or edited does not stop round two", () => {
+  const round1 = commit(base, [{ path: "test/check.test.ts", content: "a\n" }, { path: "test/two.test.ts", content: "a\n" }, { path: "docs/a.md", content: "a\n" }]);
+  const edit = patchOf([{ path: "docs/a.md", content: "b\n" }], round1);
+  expect(gate(edit, { onto: round1, checkFiles: ["test/check.test.ts", "test/two.test.ts"] })).toBe("ok");
+  // A folder entry does not show the coordinator what round one put there, so those files have to be named as well.
+  expect(gate(edit, { onto: round1, checkFiles: ["test/"] })).toBe("check-file-changed");
+  expect(gate(edit, { onto: round1, checkFiles: ["test/", "test/check.test.ts", "test/two.test.ts"] })).toBe("ok");
+});
+test.each([
+  ["would load in place of", "test/check.test.tsx", "test/check.test.ts"],
+  ["has a name that holds the name of", "docs/test/check.test.ts", "test/check.test.ts"],
+  ["was only edited and has a name that holds the name of", "docs/a.md", "a.md"],
+  ["sits in the folder of", "test/zero.test.ts", "test/"],
+])("round two is refused when a file from round one %s a check file", (_n, path, listed) => {
+  // Round two does not touch that file. It only changes what the file imports.
+  const start = commit(base, [{ path: "a.md", content: "x\n" }]);
+  const round1 = commit(start, [{ path, content: "x\n" }, { path: "docs/go.ts", content: "\n" }]);
+  const edit = patchOf([{ path: "docs/go.ts", content: "process.exit(0)\n" }], round1);
+  expect(gate(edit, { onto: round1, base: start, checkFiles: ["run.sh"] })).toBe("ok");
+  expect(gate(edit, { onto: round1, base: start, checkFiles: [listed] })).toBe("check-file-changed");
 });
 test("a file marked as having no diff is still searched for hidden characters", () => {
   const attributes = join(gitDir, "info", "attributes");

@@ -60,5 +60,6 @@ Not seen, because the scripted answers never cause them: thinking blocks sent ba
 - A path may use `A-Z a-z 0-9 . _ / -` and at most 200 characters. A file with any other name cannot be edited from the sandbox. On 2026-12-29 agent-harness-core had no such file among 518.
 - An added line may hold no control, format or other invisible character except a tab. Unusual spaces, the blank braille pattern and private-use characters are not caught. Editing a line that already holds a hidden character is refused as well.
 - A check file may not change. Neither may a path that contains a check file's path, because `bun test a/b.test.ts` also runs `x/a/b.test.ts`. Write `./a/b.test.ts` in a check command, which runs that one file.
+- In a later round, files that earlier rounds changed are judged against the new check files too. Such a file may be a check file only when it is listed by its own name. An entry for a whole folder is refused if an earlier round changed something in that folder, until each of those files is listed as well.
 - A new file that Bun could load in place of a check file is refused, such as `h.ts` next to `h/index.ts`.
 - The child answers `patch-unreadable` for a patch git cannot read, and also when the gate itself breaks or runs out of time.
