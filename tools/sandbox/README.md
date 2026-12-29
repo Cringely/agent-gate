@@ -12,6 +12,7 @@ What is here now:
 - `image/gateway-setup.sh` builds the gateway. See "The gateway image".
 - `host/` prepares the Proxmox host's network and machines and watches them. See "The host scripts".
 - `guard.ts`, `proc.ts` and `config.ts` are the first parts of the runner. See "The runner's config".
+- `states.ts`, `store.ts`, `verdict.ts` and `line.ts` hold what the runner decides, remembers and prints. See "The runner's store".
 - `codes.ts`, `errors.ts` and `json.ts` are shared by the later parts.
 - `fakes.ts` holds local stand-ins for outside services, for tests.
 
@@ -42,6 +43,13 @@ Then wait a few seconds and check that `systemctl is-active broker` on the gatew
 One JSON file in the operator's private folder, outside every checkout. Copy `config.example.json` and replace every `<placeholder>` and the example `vmid`, which must be the worker's. Every key is required and an unknown one refuses. A file with a mistake refuses with `config-invalid` and does not say where. `credentialKind` must name the kind that the gateway and the worker were built with, the argument of their setup scripts. Changing it here changes neither machine.
 
 The git identity, the pinned clone, the term list, the diff limit, the required checks and the reviewer's bot id are not in it. They are read from `config.json` in `publishHome`, which belongs to the publish tool, and from the hub config that file names.
+
+## The runner's store
+
+`store.json` in `stateDir` holds the current run, the number of failed runs in a row and the pull requests that runs opened. No command uses it yet. The folder has to exist, and a missing file counts as an empty store.
+
+- `store.lock` beside it is there while a command runs. A crash leaves it, and every later command then refuses with `locked`. Delete it only after checking that no runner is alive.
+- A store file with a mistake refuses with `internal` and is left alone. Deleting it forgets the run, the failure count and the pull requests, so a later round on one of those is no longer possible.
 
 ## The host scripts
 

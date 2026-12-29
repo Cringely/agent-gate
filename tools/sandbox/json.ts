@@ -26,3 +26,20 @@ function parsedKeyCount(value: unknown): number {
 export function hasRepeatedKey(raw: string, parsed: unknown): boolean {
   return rawKeyCount(raw) !== parsedKeyCount(parsed);
 }
+
+// One JSON document from bytes, read without leniency. Throws on anything else, nesting too deep to walk included.
+export function parseStrict(bytes: Uint8Array): unknown {
+  const raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  const value: unknown = JSON.parse(raw);
+  if (hasRepeatedKey(raw, value)) throw new SyntaxError("repeated key");
+  return value;
+}
+
+export type Test = (value: unknown) => boolean;
+export const isWhole: Test = (value) => Number.isSafeInteger(value) && (value as number) >= 0;
+
+// Whether value is an object with exactly these keys, each passing its own test.
+export function hasShape(value: unknown, shape: Record<string, Test>): value is Record<string, unknown> {
+  const names = Object.keys(shape);
+  return isRecord(value) && Object.keys(value).length === names.length && names.every((name) => Object.hasOwn(value, name) && shape[name]!(value[name]));
+}

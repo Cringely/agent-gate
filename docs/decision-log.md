@@ -70,3 +70,12 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Accepted: the operator has to compare a refused file with `config.example.json` by hand.
 - Rejected: a list of the known effort levels, because the pinned client's list was not read here. Any lowercase word passes. An upper limit for `maxDiffBytes`, because the file that owns it already has one.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: the runner's store is checked field by field (agent-harness-core #236)
+
+- Choice: `store.ts` refuses a store whose content is not exactly what the runner writes, on reading and before writing. A branch must have the form `sandbox/<task>-<run>`, and a stored run may not have the state `none`.
+- Why: `start` goes ahead when it finds no run, so a damaged file read leniently could start a second run. `publish` pushes to the branch the store names.
+- Accepted: after a change to the record, an old store refuses. The operator finishes or abandons the run first, or deletes the file and loses the pull requests in it.
+- Choice: the coordinator's line replaces a state or lease view that nobody planned with `failed` and `unreachable`, as it already does for an unknown code.
+- Rejected: checking only the state. Reading a damaged file as an empty store.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
