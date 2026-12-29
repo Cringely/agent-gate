@@ -127,7 +127,7 @@ export function openPublishTools(config: SandboxConfig, borrowed: Borrowed, note
   const token = () => ghToken(config, borrowed);
   return {
     gate: runGateChild, checks: runChecks, token,
-    toolState: () => toolState(toolClone, childEnv(process.env)),
+    toolState: () => toolState(toolClone, childEnv(process.env), note),
     async remoteHead(branch) {
       const end = await run([...git([]), "ls-remote", "origin", `refs/heads/${branch}`], GIT_LIMIT_MS, { GIT_TERMINAL_PROMPT: "0" });
       if (end.code !== 0) throw failed("git ls-remote", end);

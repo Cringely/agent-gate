@@ -1,6 +1,6 @@
 // What has to hold before the runner does anything: which variables a child may see, where it runs from, which
-// commit it is, and where the operator's files may lie. Everything here but childEnv's extra and
-// requireCurrentCheckout is copied from agent-harness-core at 69bccf89127916a7d2ab094b197104388307d6c0. Above each
+// commit it is, and where the operator's files may lie. Everything here but childEnv's extra, toolState's
+// note and requireCurrentCheckout is copied from agent-harness-core at 69bccf89127916a7d2ab094b197104388307d6c0. Above each
 // part stands the file it came from. A refusal there with a text of its own is a code here, and a comment says where
 // a check is stricter than its source.
 import { closeSync, existsSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync } from "node:fs";
@@ -245,12 +245,18 @@ const HIDDEN_INDEX_TAG_RE = /^[a-zS]/;
 // A git error fails closed on both fields: an unreadable revision throws, and a status or ls-files
 // read that cannot be read counts as dirty.
 // parentEnv is all a git child gets, beside the variable set here. childEnv() keeps no variable that points git at another repository.
-export function toolState(root: string, parentEnv: Record<string, string>): { revision: string; dirty: boolean } {
+// note gets a line for each look that fails: which one and how git ended, and nothing that git printed.
+export function toolState(root: string, parentEnv: Record<string, string>, note: (what: string) => void = () => {}): { revision: string; dirty: boolean } {
+  const fails = (look: string, end: { exitCode: number | null; signalCode?: string }, found: boolean): boolean => {
+    const ended = end.exitCode !== 0;
+    if (ended || found) note(`the look at a checkout: git ${look} ${ended ? `ended with ${end.signalCode ?? `exit ${end.exitCode}`}` : "found something"}`);
+    return ended || found;
+  };
   // Not in the source: a replace object would let the files of another commit read as this one, as in gate/gate.ts.
   const env = { ...parentEnv, GIT_NO_REPLACE_OBJECTS: "1" };
   const rev = Bun.spawnSync(["git", "-C", root, "rev-parse", "HEAD"], { env, stdout: "pipe", stderr: "pipe" });
   const revision = rev.stdout.toString().trim();
-  if (rev.exitCode !== 0 || !SHA_RE.test(revision)) throw new SandboxRefusal("tool-stale");
+  if (fails("rev-parse", rev, !SHA_RE.test(revision))) throw new SandboxRefusal("tool-stale");
 
   // The whole working tree, untracked files included, not only this tool's folder: a checkout carrying
   // anyone's uncommitted edits cannot run (coordinator ruling, 2026-09-11). --untracked-files=all
@@ -260,14 +266,13 @@ export function toolState(root: string, parentEnv: Record<string, string>): { re
     ["git", "-C", root, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"],
     { env, stdout: "pipe", stderr: "pipe" },
   );
-  const statusDirty = status.exitCode !== 0 || status.stdout.toString().trim() !== "";
+  const statusDirty = fails("status", status, status.stdout.toString().trim() !== "");
 
   // status --porcelain says nothing about a tracked file the index itself marks assume-unchanged or
   // skip-worktree: git treats those as unchanged by definition, so a real edit underneath one is
   // invisible to the check above (A8.5).
   const lsFiles = Bun.spawnSync(["git", "-C", root, "ls-files", "-v"], { env, stdout: "pipe", stderr: "pipe" });
-  const hiddenIndexBits =
-    lsFiles.exitCode !== 0 || lsFiles.stdout.toString().split(/\r?\n/).some((line) => HIDDEN_INDEX_TAG_RE.test(line));
+  const hiddenIndexBits = fails("ls-files -v", lsFiles, lsFiles.stdout.toString().split(/\r?\n/).some((line) => HIDDEN_INDEX_TAG_RE.test(line)));
 
   // status also leaves out a file ignored by a rule that no commit holds: .git/info/exclude, the user's
   // core.excludesFile, or an untracked .gitignore that ignores itself. Bun loads an untracked frames.tsx
@@ -275,7 +280,7 @@ export function toolState(root: string, parentEnv: Record<string, string>): { re
   // .gitignore alone, whose own edits the two checks above report.
   const exclude = existsSync(join(root, ".gitignore")) ? ["--exclude-from=.gitignore"] : [];
   const others = Bun.spawnSync(["git", "-C", root, "ls-files", "--others", ...exclude], { env, stdout: "pipe", stderr: "pipe" });
-  const locallyIgnored = others.exitCode !== 0 || others.stdout.toString().trim() !== "";
+  const locallyIgnored = fails("ls-files --others", others, others.stdout.toString().trim() !== "");
 
   return { revision, dirty: statusDirty || hiddenIndexBits || locallyIgnored };
 }

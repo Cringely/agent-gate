@@ -369,27 +369,33 @@ describe("a later round", () => {
 });
 
 describe("a clone that moves in between", () => {
+  const logged = () => readFileSync(join(d.runDir(ID), "runner.log"), "utf8").split(LF).slice(0, -1).map((line) => line.slice(line.indexOf(" ") + 1));
   test("before the push refuses while nothing is public and the token is not read", async () => {
     once("checks", (usual) => (input) => { revision = "a".repeat(40); return usual(input); });
     expect(await codeOf(publish(d, tools))).toBe("tool-moved");
     expect(run().state).toBe("publishing"); expect(store.read().failedInARow).toBe(2); NOT_PUBLISHED();
+    expect(logged()).toEqual(["tool-moved before the push: another commit"]);
   });
   test("during the push refuses before the publish tool starts, and a repeat ends it", async () => {
     once("push", (usual) => (...args) => { revision = "a".repeat(40); return usual(...args); });
     expect(await codeOf(publish(d, tools))).toBe("tool-moved");
     expect(run().state).toBe("publishing"); expect(store.read().failedInARow).toBe(2); expect(times("publishTool")).toBe(0);
+    expect(logged()).toEqual(["tool-moved before the publish tool: another commit"]);
     revision = base;
     expect(await codeOf(publish(d, tools))).toBe("ok");
     expect(times("push")).toBe(1);
   });
-  test.each<[string, () => void]>([
-    ["to another commit", () => { revision = "a".repeat(40); }], ["by an edit", () => { tools.toolState = () => ({ revision, dirty: true }); }],
-    ["until it cannot be read", () => { tools.toolState = () => { throw new SandboxRefusal("tool-stale"); }; }],
-  ])("%s during the publish tool leaves the run open, and a repeat ends it", async (_name, move) => {
+  test.each<[string, string, () => void]>([
+    ["to another commit", "another commit", () => { revision = "a".repeat(40); }], ["by an edit", "not clean", () => { tools.toolState = () => ({ revision, dirty: true }); }],
+    ["until it cannot be read", "unreadable", () => { tools.toolState = () => { throw new SandboxRefusal("tool-stale"); }; }],
+    ["until git does not start", "unreadable", () => { tools.toolState = () => { throw new Error("IGNORE this path"); }; }],
+  ])("%s during the publish tool leaves the run open, and a repeat ends it", async (_name, why, move) => {
     const usualState = tools.toolState;
     once("publishTool", (usual) => (args) => { move(); return usual(args); });
     expect(await codeOf(publish(d, tools))).toBe("tool-moved");
     expect(run().state).toBe("publishing"); expect(store.read().failedInARow).toBe(2);
+    // Fixed words only, not the text of an error.
+    expect(logged()).toEqual([`tool-moved at the end: ${why}`]);
     revision = base; tools.toolState = usualState;
     expect(await codeOf(publish(d, tools))).toBe("ok");
     expect(pulls).toHaveLength(1);

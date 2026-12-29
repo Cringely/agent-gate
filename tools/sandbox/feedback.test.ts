@@ -13,7 +13,7 @@ import { childEnv } from "./guard";
 import { formatLine, type CoordinatorLine } from "./line";
 import { publish, type PublishTools } from "./publish";
 import type { Remote } from "./remote";
-import { collect, openRepo, start, status, type Deps, type Task } from "./runner";
+import { collect, log, openRepo, start, status, type Deps, type Task } from "./runner";
 import { Store } from "./store";
 
 const LF = String.fromCharCode(10), ESC = String.fromCharCode(27), MB = 1_048_576;
@@ -291,7 +291,7 @@ describe("a whole second round", () => {
     d = { config, borrowed, store, remote, repo: openRepo(state, far), runDir: (run) => join(state, "runs", run), homeProbe: async () => "answered",
       proxmox: { rollback: async () => {}, start: async () => {}, stop: async () => {} } as Deps["proxmox"], feedback: (pr, head) => readFeedback(REPO, pr, head, BOT, github.read) };
 
-    const real = openPublishTools(config, borrowed, () => {}), branch = () => store.read().run!.branch;
+    const real = openPublishTools(config, borrowed, (what) => log(d, store.read().run, what)), branch = () => store.read().run!.branch;
     tools = {
       ...real, token: () => "made-up", checks: (input) => runChecks({ ...input, identityHome: home }),
       // The hook looks for the names in the home folder, which must not be the one of whoever runs the tests.
@@ -305,6 +305,8 @@ describe("a whole second round", () => {
     };
   });
   afterEach(() => store.close());
+  // One that has to work. A refusal is only a code, so the log goes with it.
+  const published = () => publish(d, tools).catch((error) => { throw new Error(`${error.code ?? error}: ${readFileSync(join(d.runDir(store.read().run!.id), "runner.log"), "utf8")}`); });
 
   test("adds a commit to the branch, and no line of either round holds a name or a word of the worker", async () => {
     const spies = [...(["log", "error", "warn"] as const).map((name) => spyOn(console, name).mockImplementation(() => {})), spyOn(process.stdout, "write").mockImplementation(() => true), spyOn(process.stderr, "write").mockImplementation(() => true)];
@@ -314,7 +316,7 @@ describe("a whole second round", () => {
     try {
       edits = { [NEW]: `new${LF}` };
       say(await start(d, task, null)); say(await collect(d));
-      expect(say(await publish(d, tools))).toMatchObject({ state: "published", code: "ok", pr: PR, changed: 0, added: 1, paths: [] });
+      expect(say(await published())).toMatchObject({ state: "published", code: "ok", pr: PR, changed: 0, added: 1, paths: [] });
       ({ branch, commit: first } = store.read().run as { branch: string; commit: string });
       expect(git(far, "rev-parse", branch)).toBe(first);
 
@@ -328,7 +330,7 @@ describe("a whole second round", () => {
       expect(given).toContain(`the failed log. ${ORDER}`); expect(given).toContain(`the finding. ${ORDER}`); expect(given).toContain(`the comment. ${ORDER}`);
       expect(readFileSync(join(d.runDir(store.read().run!.id), "feedback.txt"), "utf8")).toBe(given);
       say(await collect(d));
-      expect(say(await publish(d, tools))).toMatchObject({ state: "published", code: "ok", pr: PR, changed: 1, added: 1, paths: ["docs/a.md"] });
+      expect(say(await published())).toMatchObject({ state: "published", code: "ok", pr: PR, changed: 1, added: 1, paths: ["docs/a.md"] });
       say(await status(d));
       second = store.read().run!.commit!;
     } finally {
@@ -345,7 +347,7 @@ describe("a whole second round", () => {
   });
   test("one whose pull request was closed never touches the worker, and one that is closed during the run never reaches the branch", async () => {
     edits = { [NEW]: `new${LF}` };
-    await start(d, task, null); await collect(d); await publish(d, tools);
+    await start(d, task, null); await collect(d); await published();
     const { branch, commit: first } = store.read().run as { branch: string; commit: string };
     const before = store.read(); sent.clear();
     github.pull = { state: "closed", head: { sha: first } };

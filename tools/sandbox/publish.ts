@@ -58,10 +58,16 @@ export async function publish(d: Deps, tools: PublishTools): Promise<Coordinator
   if (answer !== "go") throw new SandboxRefusal(answer);
   const tool = tools.toolState();
   if (tool.dirty || tool.revision !== (await tools.remoteHead(DEFAULT_BRANCH))) throw new SandboxRefusal("tool-stale");
-  const requireSameTool = () => {
-    let now: ReturnType<PublishTools["toolState"]> | null = null;
-    try { now = tools.toolState(); } catch {}
-    if (now === null || now.dirty || now.revision !== tool.revision) throw new SandboxRefusal("tool-moved");
+  const requireSameTool = (when: string) => {
+    let why: string | null = "unreadable";
+    try {
+      const now = tools.toolState();
+      why = now.dirty ? "not clean" : now.revision !== tool.revision ? "another commit" : null;
+    } catch {}
+    if (why === null) return;
+    // Fixed words only. The text of an error could hold a path.
+    log(d, run, `tool-moved ${when}: ${why}`);
+    throw new SandboxRefusal("tool-moved");
   };
 
   const task = startedTask(d, found!), bodyFile = join(d.runDir(found!.id), BODY_FILE);
@@ -85,7 +91,7 @@ export async function publish(d: Deps, tools: PublishTools): Promise<Coordinator
       if (at !== run.onto) throw new SandboxRefusal("head-mismatch");
     }
     // The checks can take minutes. The hooks that this push starts come from the clone and get the token with it.
-    requireSameTool();
+    requireSameTool("before the push");
     const token = tools.token();
     // The text of an error stays here, because it could hold what the call was given.
     if (!(await tools.push(commit, branch, run.pr === null, token).catch(() => false))) throw new SandboxRefusal("push-failed");
@@ -94,7 +100,7 @@ export async function publish(d: Deps, tools: PublishTools): Promise<Coordinator
 
   const pull = await openPull();
   // The push can take minutes as well, and the publish tool comes from the clone and asks gh for a token.
-  requireSameTool();
+  requireSameTool("before the publish tool");
   const { code } = await tools.publishTool([
     "pr", ...(pull === null ? ["create"] : ["edit", "--pr", String(pull.number)]), "--repo", config.repo, "--base", DEFAULT_BRANCH,
     // The title in one word with its option, because the publish tool would take one that starts with a hyphen for another option.
@@ -107,7 +113,7 @@ export async function publish(d: Deps, tools: PublishTools): Promise<Coordinator
   const made = await openPull();
   if (made === null) throw new SandboxRefusal("publish-failed");
   if (made.head !== commit) throw new SandboxRefusal("head-mismatch");
-  requireSameTool();
+  requireSameTool("at the end");
 
   const data = d.store.read();
   d.store.write({

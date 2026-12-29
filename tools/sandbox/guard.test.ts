@@ -169,24 +169,32 @@ describe("toolState", () => {
   test("a clean checkout reads clean, with its commit", () => {
     const dir = repository();
     writeFileSync(join(dir, "run.log"), "ignored by the committed list");
-    expect(toolState(dir, env)).toEqual({ revision: git(dir, "rev-parse", "HEAD"), dirty: false });
+    const noted: string[] = [];
+    expect(toolState(dir, env, (what) => noted.push(what))).toEqual({ revision: git(dir, "rev-parse", "HEAD"), dirty: false });
+    expect(noted).toEqual([]);
   });
   // Bun loads an untracked frames.tsx in place of frames.ts.
-  test.each<[string, (dir: string) => void]>([
-    ["an edit", (d) => writeFileSync(join(d, "frames.ts"), "edited")],
-    ["an untracked file that settings hide", (d) => { git(d, "config", "status.showUntrackedFiles", "no"); writeFileSync(join(d, "frames.tsx"), ""); }],
-    ["a file that only .git/info/exclude ignores", (d) => { mkdirSync(join(d, ".git", "info"), { recursive: true }); writeFileSync(join(d, ".git", "info", "exclude"), "*.tsx\n"); writeFileSync(join(d, "frames.tsx"), ""); }],
-    ["a folder that ignores itself", (d) => { mkdirSync(join(d, "sub")); writeFileSync(join(d, "sub", ".gitignore"), "*\n"); }],
-    ["an edit git was told to overlook", (d) => { git(d, "update-index", "--assume-unchanged", "frames.ts"); writeFileSync(join(d, "frames.ts"), "edited"); }],
-    ["an edit behind a replaced commit", (d) => { const head = git(d, "rev-parse", "HEAD"), other = commit(d, "frames.ts", "edited"); git(d, "update-ref", "HEAD", head); git(d, "replace", head, other); }],
-    ["an index git cannot read, over an edit", (d) => { writeFileSync(join(d, "frames.ts"), "edited"); writeFileSync(join(d, ".git", "index"), "damaged"); }],
-    ["an edit under skip-worktree", (d) => { git(d, "update-index", "--skip-worktree", "frames.ts"); writeFileSync(join(d, "frames.ts"), "edited"); }],
-  ])("%s makes it dirty", (_name, change) => {
-    const dir = repository();
+  test.each<[string, string[], (dir: string) => void]>([
+    ["an edit", ["status found something"], (d) => writeFileSync(join(d, "frames.ts"), "edited")],
+    ["an untracked file that settings hide", ["status found something", "ls-files --others found something"], (d) => { git(d, "config", "status.showUntrackedFiles", "no"); writeFileSync(join(d, "frames.tsx"), ""); }],
+    ["a file that only .git/info/exclude ignores", ["ls-files --others found something"], (d) => { mkdirSync(join(d, ".git", "info"), { recursive: true }); writeFileSync(join(d, ".git", "info", "exclude"), "*.tsx\n"); writeFileSync(join(d, "frames.tsx"), ""); }],
+    ["a folder that ignores itself", ["ls-files --others found something"], (d) => { mkdirSync(join(d, "sub")); writeFileSync(join(d, "sub", ".gitignore"), "*\n"); }],
+    ["an edit git was told to overlook", ["ls-files -v found something"], (d) => { git(d, "update-index", "--assume-unchanged", "frames.ts"); writeFileSync(join(d, "frames.ts"), "edited"); }],
+    ["an edit behind a replaced commit", ["status found something"], (d) => { const head = git(d, "rev-parse", "HEAD"), other = commit(d, "frames.ts", "edited"); git(d, "update-ref", "HEAD", head); git(d, "replace", head, other); }],
+    ["an index git cannot read, over an edit", ["status ended with exit 128", "ls-files -v ended with exit 128", "ls-files --others ended with exit 128"], (d) => { writeFileSync(join(d, "frames.ts"), "edited"); writeFileSync(join(d, ".git", "index"), "damaged"); }],
+    ["an edit under skip-worktree", ["ls-files -v found something"], (d) => { git(d, "update-index", "--skip-worktree", "frames.ts"); writeFileSync(join(d, "frames.ts"), "edited"); }],
+  ])("%s makes it dirty and says which look found it", (_name, looks, change) => {
+    const dir = repository(), noted: string[] = [];
     change(dir);
-    expect(toolState(dir, env).dirty).toBe(true);
+    expect(toolState(dir, env, (what) => noted.push(what)).dirty).toBe(true);
+    // The whole of it, so no name of a file and nothing that git said.
+    expect(noted).toEqual(looks.map((look) => `the look at a checkout: git ${look}`));
   });
-  test("a folder that is no checkout throws", () => expect(() => toolState(folder("none"), env)).toThrow("tool-stale"));
+  test("a folder that is no checkout throws and says which look failed", () => {
+    const noted: string[] = [];
+    expect(() => toolState(folder("none"), env, (what) => noted.push(what))).toThrow("tool-stale");
+    expect(noted).toEqual(["the look at a checkout: git rev-parse ended with exit 128"]);
+  });
 });
 
 describe("requireCurrentCheckout", () => {

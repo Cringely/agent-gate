@@ -368,6 +368,8 @@ describe("publish", () => {
   test("a clone with an edit refuses, and so does one that is behind", async () => {
     writeFileSync(join(clone, "extra.txt"), "x");
     expect(await publish()).toMatchObject({ code: 2, line: { code: "tool-stale", state: "collected" } });
+    const log = read(join("state", "runs", RUN.id, "runner.log"));
+    expect(log).toContain("git status found something"); expect(log).not.toContain("extra");
     git(clone, "add", "-A"); git(clone, "commit", "-q", "-m", "two");
     expect(await publish()).toMatchObject({ code: 2, line: { code: "tool-stale", state: "collected" } });
     expect(read("gh.jsonl")).toBe("");
