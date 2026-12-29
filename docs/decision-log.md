@@ -15,3 +15,11 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: owning `/tools/` from the start, which asks the operator to order every build step's merge.
 - Accepted: a flaw the App misses can sit in `master` until that change, so the change that adds the ownership is reviewed against the whole folder, not only its own diff.
 - Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: the reviewer App may approve pull requests here (agent-harness-core #236)
+
+- Choice: the App's review can be an approval in this repository, as in agent-harness-core, and an approved pull request outside the owned paths can be merged on it.
+- Why: the sandbox comes in several stacked pull requests. CI, the App's review and the later ownership of the sandbox's folder guard them, and nothing runs the code before that ownership is in place.
+- Rejected: comments only, which leaves every merge to the operator.
+- Accepted: a wrong approval can merge a flaw. Going back is one setting, and a merge made until then has to be reverted.
+- Drafted by: coordinator. Decided by: operator.
