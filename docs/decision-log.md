@@ -27,7 +27,7 @@ One entry per consequential choice, written when the choice is made. Entries nam
 ## 2026-12-29: the register of security controls comes with the broker (agent-harness-core #236)
 
 - Choice: the pull request that adds the broker brings the register of security controls. The first entry of this log gave that to the first sandbox pull request.
-- Why: the first sandbox pull request adds the capture tools, and no control that runs. The broker is the first one.
-- Rejected: a register now, which would list nothing that runs.
+- Why: the first sandbox pull request adds the capture tools, and no control of the sandbox while it runs an agent. Its one check is `merge.ts`, on what gets committed. The broker is the first control of a run.
+- Rejected: a register now, which would list no control of a run.
 - What CodeQL waits for: its default setup needs code on the default branch, which so far holds only the two test files of the secret scan, and the check can be required only after one finished analysis. So it follows the first merge that brings code.
 - Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
