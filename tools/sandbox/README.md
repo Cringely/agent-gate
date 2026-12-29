@@ -59,7 +59,7 @@ bun --cwd <empty folder> <checkout>/tools/sandbox/cli.ts <command> --config <abs
 
 `publish` does not exist yet and refuses.
 
-Each command prints one JSON line and nothing else. It exits with 0 when done, 2 when refused and 1 for anything else. A `collect` whose run failed also exits with 2. `"resetOk":false` means that the worker was not put back, and the next `start` does that first. The files of a run and `runner.log` lie in `<stateDir>/runs/<run>/`, but an error before a new run is on file goes to the log of the run before it, or to `<stateDir>/runner.log` when there is none. They hold what the agent wrote, so they are for the operator and never for the coordinator.
+Each command prints one JSON line and nothing else. It exits with 0 when done, 2 when refused and 1 for anything else. A `collect` whose run failed also exits with 2. `"resetOk":false` means that the worker was not put back, and the next `start` does that first. The files of a run and `runner.log` lie in `<stateDir>/runs/<run>/`, but an error before a new run is on file goes to the log of the run before it, or to `<stateDir>/runner.log` when there is none. Except for `task.json`, the task as `start` read it, they hold what the agent wrote, so they are for the operator and never for the coordinator.
 
 A task file holds `id`, `title`, `why`, `prompt`, `check` with `command` and `files`, and `closes`, a list of issue numbers. All of it may become public. List the check file and every helper it imports in `files`, and write a path in `command` with `./` in front, because `bun test a.test.ts` also runs `x/a.test.ts`. Exit code 0 of a check is weak evidence, because the check loads code that the agent wrote and that code can end it early.
 

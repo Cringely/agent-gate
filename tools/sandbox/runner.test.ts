@@ -366,7 +366,8 @@ describe("the repository a run starts from", () => {
       for (const [name, value] of Object.entries({ HOME, GH_TOKEN })) if (value === undefined) delete process.env[name]; else process.env[name] = value;
     }
     const env = readFileSync(seen, "utf8");
-    expect(env).toContain("GIT_TERMINAL_PROMPT=0"); expect(env).not.toContain(token);
+    // Compared as true or false, because a failed toContain prints the whole environment.
+    expect(env.includes("GIT_TERMINAL_PROMPT=0")).toBe(true); expect(env.includes(token)).toBe(false);
   });
   test("a remote or a branch that is not there is an error", async () => {
     for (const [address, branch] of [[join(ROOT, "absent"), null], [shared.dir, "sandbox/absent"]] as const) {
