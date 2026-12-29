@@ -64,6 +64,13 @@ test("a second large request waits until the first has ended", async () => {
   await first.text();
   expect((await broker()(post(large))).status).toBe(200);
 });
+test("a request with a large body holds what its size could cost", async () => {
+  lease.open(ARGS); const price = RULES.models[MODEL]!.cacheWrite;
+  const first = await broker()(post({ messages: [{ role: "user", content: "a".repeat(Math.ceil((3 * 1_000_000) / price)) }] }));
+  expect((await broker()(post())).status).toBe(429);
+  await first.text();
+  expect((await broker()(post())).status).toBe(200);
+});
 test("a stream that breaks off is charged at the most it could cost and is a failure", async () => {
   lease.open({ ...ARGS, budgetUsd: 100 });
   provider.respond = () => new Response('event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":1,"output_tokens":1}}}\n\n', { headers: { "content-type": "text/event-stream" } });
@@ -151,6 +158,22 @@ test("a provider that hangs up without an answer is a failure, charged at the mo
   expect(lease.status().spentMicroUsd).toBeGreaterThanOrEqual(100 * RULES.models[MODEL]!.output);
   expect(lease.status().errors).toBe(1);
   gone.stop(true);
+});
+test("a provider that drops the connection in the middle of an answer is a failure, and its place is free again", async () => {
+  lease.open({ ...ARGS, budgetUsd: 100, maxInFlight: 1 });
+  const event = 'data: {"type":"message_start","message":{"usage":{"input_tokens":1,"output_tokens":1}}}\n\n';
+  const dropping = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { async data(socket) {
+    socket.write(`HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n${event.length.toString(16)}\r\n${event}\r\n`);
+    await Bun.sleep(50); socket.terminate();
+  } } });
+  const res = await broker({ upstream: `http://127.0.0.1:${dropping.port}` })(post());
+  expect(res.status).toBe(200);
+  await expect(res.text()).rejects.toThrow();
+  expect(lease.status()).toMatchObject({ state: "open", succeeded: 0, errors: 1 });
+  expect(lease.status().spentMicroUsd).toBeGreaterThanOrEqual(100 * RULES.models[MODEL]!.output);
+  expect(log).toMatchObject([{ status: 200, code: "cut" }]);
+  dropping.stop(true);
+  expect((await broker()(post())).status).toBe(200);
 });
 test("a provider that stays silent for longer than Bun's own idle limit still gets its answer through", async () => {
   untouched = true;
