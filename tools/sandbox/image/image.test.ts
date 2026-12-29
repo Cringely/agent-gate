@@ -105,7 +105,7 @@ function mainAs(uid: number, key: string) {
 }
 test("the build goes on as root with one public key", () => expect(mainAs(0, KEY)).toBe("STOP at the processor\n"));
 test("the build refuses to run without root", () => expect(mainAs(1000, KEY)).toBe("STOP this needs root\n"));
-test.each([["two keys", KEY + KEY], ["something else", "no key\n"]])("the build refuses a runner.pub with %s", (_what, key) => {
+test.each([["two keys", KEY + KEY], ["two keys and no last line end", KEY + KEY.trimEnd()], ["something else", "no key\n"]])("the build refuses a runner.pub with %s", (_what, key) => {
   expect(mainAs(0, key)).toEndWith("STOP runner.pub is not one public key\n");
 });
 
@@ -211,17 +211,34 @@ function gatewayAs(uid: number, admin: string, runner: string) {
 }
 test("the gateway build goes on as root with two keys", () => expect(gatewayAs(0, ADMIN, RUNNER)).toBe("STOP at the packages\n"));
 test("the gateway build refuses to run without root", () => expect(gatewayAs(1000, ADMIN, RUNNER)).toBe("STOP this needs root\n"));
-test("the runner may not hold the admin key", () => {
-  expect(gatewayAs(0, ADMIN, `${key(1)} another comment\n`)).toBe("STOP admin.pub and runner.pub hold the same key\n");
+// To ssh-keygen all these forms are the same key, and so are the two RSA names below. The one with the carriage return only shows on Linux,
+// because Git's tools on Windows drop it.
+test.each([
+  ["another comment", `${key(1)} another comment\n`],
+  ["no comment and a Windows line end", `${key(1)}\r\n`],
+  ["a tab before the comment", `${key(1)}\tanother comment\n`],
+])("the runner may not hold the admin key with %s", (_what, runner) => {
+  expect(gatewayAs(0, ADMIN, runner)).toBe("STOP admin.pub and runner.pub hold the same key\n");
 });
-test.each([["admin.pub", ADMIN + RUNNER, RUNNER], ["runner.pub", ADMIN, RUNNER + ADMIN], ["runner.pub", ADMIN, "no key\n"]])("the gateway build refuses a bad %s", (name, admin, runner) => {
+test("the runner may not hold the admin key under the other name of an RSA key", () => {
+  const rsa = Buffer.concat([Buffer.from("ssh-rsa"), Buffer.from([1, 0, 1]), Buffer.concat([Buffer.from([0]), Buffer.alloc(128, 0xc1)])].map(field)).toString("base64");
+  expect(gatewayAs(0, `ssh-rsa ${rsa}\n`, `rsa-sha2-256 ${rsa}\n`)).toBe("STOP admin.pub and runner.pub hold the same key\n");
+});
+test.each([
+  ["admin.pub", ADMIN + RUNNER, RUNNER],
+  ["runner.pub", ADMIN, RUNNER + ADMIN],
+  ["runner.pub", ADMIN, RUNNER + ADMIN.trimEnd()],
+  ["runner.pub", ADMIN, `no-pty ${RUNNER}`],
+  ["runner.pub", ADMIN, "no key\n"],
+])("the gateway build refuses a bad %s", (name, admin, runner) => {
   expect(gatewayAs(0, admin, runner)).toEndWith(`STOP ${name} is not one public key\n`);
 });
 
 test("root on the gateway takes the admin key and gate the runner's, both without the comment", () => {
   const dir = mkdtempSync(join(tmpdir(), "keys-"));
   folders.push(dir);
-  expect(gate(`write_keys '${dir.replaceAll("\\", "/")}'`)).toEqual({ code: 0, out: "", err: "" });
+  const script = gateway({ "admin.pub": ADMIN, "runner.pub": `${key(2)}\tsomeone@example.invalid\n` });
+  expect(bash("-c", `. '${script}'; write_keys '${dir.replaceAll("\\", "/")}'`)).toEqual({ code: 0, out: "", err: "" });
   expect(readdirSync(dir).sort()).toEqual(["gate", "root"]);
   expect(readFileSync(join(dir, "root"), "utf8")).toBe(`${key(1)}\n`);
   expect(readFileSync(join(dir, "gate"), "utf8")).toBe(`${key(2)}\n`);
@@ -275,29 +292,42 @@ test.each(["api-key", "subscription"])("the broker listens on the sandbox side a
 });
 test("the probe calls the home device", () => expect(JSON.parse(gate("probe_config").out)).toEqual({ host: "192.0.2.9", port: 443 }));
 
+test.each([
+  ["whose parts are all there", "true", '{"error":"unknown"}', ""],
+  ["with a part missing", "false", '{"error":"unknown"}', "STOP the broker is not complete\n"],
+  ["whose gatectl.ts gives no answer", "true", "", "STOP gatectl.ts does not work\n"],
+])("the build looks at a broker %s", (_what, built, answer, said) => {
+  const run = gate(`cd() { :; }; bun() { ${built}; }; runuser() { echo '${answer}'; }; check_broker x; echo used`);
+  expect(run).toEqual(said === "" ? { code: 0, out: "used\n", err: "" } : { code: 1, out: "", err: said });
+});
+
 // switch_ssh with stand-ins for sshd, systemd and the journal, writing to a folder of its own.
 function switchSsh(journal: string, sshd = "true") {
   const dir = mkdtempSync(join(tmpdir(), "switch-"));
   folders.push(dir);
   const at = dir.replaceAll("\\", "/");
-  const run = gate(`sleep() { :; }; sshd() { ${sshd}; }; systemctl() { echo "$*" >> '${at}/systemctl'; }; journalctl() { ${journal}; }; switch_ssh '${at}/sshd.conf' '${at}/keys' '${at}/run'; echo switched`);
-  return { ...run, kept: existsSync(join(dir, "sshd.conf")), restarts: readFileSync(join(dir, "systemctl"), "utf8").split("\n").filter((l) => l === "start ssh.socket").length };
+  const run = gate(`sleep() { :; }; sshd() { ${sshd}; }; systemctl() { echo "$*" >> '${at}/systemctl'; }; journalctl() { local head='Jan 01 00:00:00 h sshd[1]: '; [[ "$*" != *"--output=cat"* ]] || head=; ${journal}; }; switch_ssh '${at}/sshd.conf' '${at}/keys' '${at}/run'; echo switched`);
+  return { ...run, kept: existsSync(join(dir, "sshd.conf")), systemctl: readFileSync(join(dir, "systemctl"), "utf8") };
 }
-const accepted = (user: string, from: string) => `echo 'Accepted publickey for ${user} from ${from} port 50000 ssh2: ED25519 SHA256:x'`;
+// ssh.socket reads the new address only after both steps before its start. Without them sshd stays on every address.
+const RESTART = "daemon-reload\nstop ssh.socket ssh.service\nstart ssh.socket\n";
+const accepted = (user: string, from: string, before = "") => `echo "$head"'${before}Accepted publickey for ${user} from ${from} port 50000 ssh2: ED25519 SHA256:x'`;
 test("the new SSH settings stay once the administrator has logged in with them", () => {
   const run = switchSsh(`echo before; ${accepted("root", "192.0.2.20")}; echo after`);
-  expect(run).toMatchObject({ code: 0, err: "", kept: true, restarts: 1 });
+  expect(run).toMatchObject({ code: 0, err: "", kept: true, systemctl: RESTART });
   expect(run.out).toEndWith("switched\n");
 });
 test.each([
   ["nobody logs in", "true", "true"],
   ["only gate logs in", accepted("gate", "192.0.2.20"), "true"],
+  ["root logs in from elsewhere", accepted("root", "192.0.2.21"), "true"],
+  ["a refused user name reads like a login", accepted("root", "192.0.2.20", "Invalid user "), "true"],
   ["sshd does not take the file", accepted("root", "192.0.2.20"), "false"],
 ])("the old SSH settings come back when %s", (_what, journal, sshd) => {
   const run = switchSsh(journal, sshd);
   expect(run).toMatchObject({ code: 1, err: "STOP no new login as root worked, so the old SSH settings are back\n", kept: false });
   expect(run.out).not.toContain("switched");
-  expect(run.restarts).toBe(sshd === "true" ? 2 : 1);
+  expect(run.systemctl).toBe(sshd === "true" ? RESTART + RESTART : RESTART);
 });
 
 test("the gateway script puts everything in its place, and the provider's key is no part of it", () => {

@@ -50,12 +50,16 @@ need_files() {
   for file in "$@"; do [ -s "$here/$file" ] || stop "$file is missing"; done
 }
 
-need_one_key() {
-  [ "$(wc -l < "$here/$1")" -le 1 ] && ssh-keygen -l -f "$here/$1" > /dev/null || stop "$1 is not one public key"
-}
+# The comment behind a key may name a person or a machine, so it stays out of the image. A tab can stand before it.
+key_only() { tr '\t' ' ' < "$here/$1" | cut -d ' ' -f 1,2; }
 
-# The comment behind a key may name a person or a machine, so it stays out of the image.
-key_only() { cut -d ' ' -f 1,2 "$here/$1"; }
+# fingerprint <file>: of the line that key_only puts on the machine, so what is checked is what sshd will read.
+fingerprint() { key_only "$1" | ssh-keygen -l -f - | cut -d ' ' -f 2; }
+
+# grep counts a last line without a line end too. wc does not, and a second key could hide there.
+need_one_key() {
+  [ "$(grep -c '' "$here/$1")" = 1 ] && fingerprint "$1" > /dev/null || stop "$1 is not one public key"
+}
 
 # check_cpu <cpuinfo file>: the host must not pass on its virtualization support, and Bun needs AVX2.
 check_cpu() {

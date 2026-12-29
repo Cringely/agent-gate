@@ -70,8 +70,16 @@ add_gateway_users() {
   install -d /home/gate
 }
 
+# check_broker <empty folder>: the broker cannot start yet, so this shows at least that all its parts are here.
+check_broker() {
+  local said
+  bun build --target=bun --outdir="$1" "$opt/main.ts" > /dev/null || stop "the broker is not complete"
+  said=$(cd /home/gate && runuser -u gate -- env SSH_ORIGINAL_COMMAND=x bun "$opt/gatectl.ts") || true
+  [ "$said" = '{"error":"unknown"}' ] || stop "gatectl.ts does not work"
+}
+
 install_broker() {
-  local file dir said
+  local file dir
   dir=$(mktemp -d -p /var/tmp)
   install_bun "$dir"
   install -d "$opt" /etc/sandbox-broker
@@ -81,10 +89,7 @@ install_broker() {
   install -m 644 "$here/../json.ts" /opt/json.ts
   broker_config "$1" > /etc/sandbox-broker/config.json
   probe_config > /etc/sandbox-broker/probe.json
-  # The broker cannot start yet, so this shows at least that all its parts are here.
-  bun build --target=bun --outdir="$dir/built" "$opt/main.ts" > /dev/null || stop "the broker is not complete"
-  said=$(cd /home/gate && runuser -u gate -- env SSH_ORIGINAL_COMMAND=x bun "$opt/gatectl.ts") || true
-  [ "$said" = '{"error":"unknown"}' ] || stop "gatectl.ts does not work"
+  check_broker "$dir/built"
   rm -rf "$dir"
   install -m 644 "$here/broker.service" /etc/systemd/system/
   systemctl enable broker
@@ -99,12 +104,13 @@ set_kernel() {
 # would leave it listening everywhere. Open sessions stay.
 restart_ssh() { systemctl daemon-reload && systemctl stop ssh.socket ssh.service && systemctl start ssh.socket; }
 
-# admin_came_back <time>: a login as root since then, from the workstation.
+# admin_came_back <time>: a login as root since then, from the workstation. sshd also logs a refused user name word for
+# word, so the text counts only at the start of a message.
 admin_came_back() {
   local try
   echo "LOGIN needed now: log in as root in a second session. Leave this one open."
   for try in {1..100}; do
-    if journalctl --quiet --identifier=sshd --since="@$1" | grep -F "Accepted publickey for root from $WORKSTATION port" > /dev/null; then return 0; fi
+    if journalctl --quiet --output=cat --identifier=sshd --since="@$1" | grep "^Accepted publickey for root from $WORKSTATION port " > /dev/null; then return 0; fi
     sleep 3
   done
   return 1
@@ -131,7 +137,8 @@ main() {
   need_files admin.pub runner.pub sshd-gate.conf broker.service ../broker/main.ts ../broker/gatectl.ts ../json.ts
   need_one_key admin.pub
   need_one_key runner.pub
-  [ "$(key_only admin.pub)" != "$(key_only runner.pub)" ] || stop "admin.pub and runner.pub hold the same key"
+  # Not by their text, because one key can be written in more than one way.
+  [ "$(fingerprint admin.pub)" != "$(fingerprint runner.pub)" ] || stop "admin.pub and runner.pub hold the same key"
   [ "$(id -u)" = 0 ] || stop "this needs root"
   install_packages curl unzip ca-certificates
   add_gateway_users

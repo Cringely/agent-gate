@@ -15,3 +15,17 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: owning `/tools/` from the start, which asks the operator to order every build step's merge.
 - Accepted: a flaw the App misses can sit in `master` until that change, so the change that adds the ownership is reviewed against the whole folder, not only its own diff.
 - Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: the gateway's cards are matched by slot, not by full name (agent-harness-core #236)
+
+- Choice: the netplan file matches `en*s18` for the home card and `en*s19` for the sandbox card.
+- Why: the same card has another name on another machine type, and with full names the gateway had no network on one of the two types tried. That Proxmox uses these slots for `net0` and `net1` is not confirmed yet. The build on the real host has to show it.
+- Rejected: full names. Hardware addresses, because the second card does not exist when the script runs.
+- Drafted by: task worker. Decided by: task worker, as a reversible default the coordinator or operator may overturn.
+
+## 2026-12-29: the gateway build waits for a real login before it keeps the new SSH settings (agent-harness-core #236)
+
+- Choice: the build asks for a login as root from the workstation, looks for it in the journal for about five minutes, and puts the old settings back when none comes.
+- Why: a mistake in the new settings would otherwise leave a machine nobody can enter. The script holds no private key, so it cannot log in by itself.
+- Rejected: only `sshd -t`, which accepts a file that locks everybody out. A throwaway key made by the script, which would prove that key and not the administrator's.
+- Drafted by: task worker. Decided by: task worker, as a reversible default the coordinator or operator may overturn.
