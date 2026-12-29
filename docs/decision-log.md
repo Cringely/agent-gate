@@ -165,3 +165,14 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: a task refuses when its check command holds a closing keyword, and also for a keyword that a line break parts from its number and for the form `GH-12`. The command goes into the pull request's text, and the publish tool reads those forms too. It would refuse them after the push, when the branch is public.
 - Rejected: a search in `publish`, because the run would be paid for before anybody hears of the mistake. `publish` reads the kept task with the same rules anyway.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: what a task may not hold, and what a failed push says (agent-harness-core #236)
+
+- Choice: a task also refuses for an attribution line, a session link, a replacement character or half a character in its title, reason or command, and for an issue number of more than ten digits. The publish tool refuses each of them for good, and it runs only after the push.
+- Accepted: the rules are a copy of those in `tools/publish/scan.ts` and `tools/publish/cli.ts` there, and a new rule there has to be copied. What that tool reads from the machine, such as the email address of the claude CLI's account, is not looked for at the start.
+- Rejected: loading the rules from the pinned clone, because `start` would then run code of another repository only to read a task.
+- Choice: the title goes to the publish tool in one word with its option. Without that, a title that starts with a hyphen was refused after the push.
+- Rejected: refusing such a title, which would be one more rule for a title that is fine.
+- Choice: the pinned clone is looked at a third time, right before the publish tool starts. A push can take minutes, and that tool comes from the clone and asks gh for a token.
+- Choice: the log gets the exit code of a failed push or the kind of failure, and never what git printed, because that can hold the address, a name or the text that was refused. The part that starts git writes the line, because `push` answers only yes or no.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.

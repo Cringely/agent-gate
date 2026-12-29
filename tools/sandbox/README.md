@@ -62,7 +62,7 @@ bun --cwd <empty folder> <checkout>/tools/sandbox/cli.ts <command> --config <abs
 
 Each command prints one JSON line and nothing else. It exits with 0 when done, 2 when refused and 1 for anything else. A `collect` whose run failed also exits with 2. `"resetOk":false` means that the worker was not put back, and the next `start` does that first. The files of a run and `runner.log` lie in `<stateDir>/runs/<run>/`, but an error before a new run is on file goes to the log of the run before it, or to `<stateDir>/runner.log` when there is none. Except for `task.json`, the task as `start` read it, and `body.md`, the text of the pull request, they hold what the agent wrote, so they are for the operator and never for the coordinator.
 
-A task file holds `id`, `title`, `why`, `prompt`, `check` with `command` and `files`, and `closes`, a list of issue numbers. All of it may become public. List the check file and every helper it imports in `files`, and write a path in `command` with `./` in front, because `bun test a.test.ts` also runs `x/a.test.ts`. Exit code 0 of a check is weak evidence, because the check loads code that the agent wrote and that code can end it early.
+A task file holds `id`, `title`, `why`, `prompt`, `check` with `command` and `files`, and `closes`, a list of issue numbers. All of it may become public. A closing keyword with an issue such as `fixes #12`, an attribution line, a link to a Claude Code session or a replacement character refuses in the title, the reason and the command, and so does an issue number of more than ten digits. The answer is `task-invalid` and does not say which. List the check file and every helper it imports in `files`, and write a path in `command` with `./` in front, because `bun test a.test.ts` also runs `x/a.test.ts`. Exit code 0 of a check is weak evidence, because the check loads code that the agent wrote and that code can end it early.
 
 ## The runner's config
 
@@ -111,9 +111,10 @@ It runs the patch gate and the checks, pushes the commit to the run's own branch
 
 - The pinned clone has to be clean and at the head of `master` in agent-harness-core, or `publish` refuses with `tool-stale` and changes nothing. After each merge there, move the clone first.
 - `publishHome` has to be the folder that the publish tool itself uses, with its `work` folder in it. gh has to be on `PATH` and hold a token of the account in `ghUser`. The token is read after the gate and the checks have passed, just before the push.
-- A change that the gate refuses, or the checks refuse for what is in it, ends the run as failed. After any other refusal the run stays at `publishing`. Repeat `publish` once the cause is gone. Give a run up with `abandon`.
+- A change that the gate refuses, or the checks refuse for what is in it, ends the run as failed. After any other refusal the run stays at `publishing`. Repeat `publish` once the cause is gone. Give a run up with `abandon`. It leaves a branch that was pushed, and its pull request, on GitHub, so close and delete them by hand.
 - A repeat uses the commit and the text that passed the checks before, without running them again. So a term that was added to the list since then is not looked for. To have it looked for, use `abandon` and start again.
-- `push-failed` does not say why. Someone else's commit on the branch, a login that GitHub refused and a refusal by `pre-push` all look the same.
+- `push-failed` does not say why, and `runner.log` gets only git's exit code, or `timeout`, `output` or `spawn` when git was cut off or never started. Someone else's commit on the branch and a refusal by `pre-push` both end with 1. A login that was refused ends with 128, and so does a connection that failed.
+- `publish-failed` comes every time, with the branch pushed already, when the title or the text holds something that only the publish tool finds. That is the email address of the claude CLI's account, and a listed name in a form that the hooks do not see, such as one broken over two lines. `start` cannot know either, so keep names and addresses out of a task. The way out is `abandon` and a new run.
 - `tool-moved` or `head-mismatch` can come after the pull request was opened. Look at it before the repeat.
 
 ## The host scripts
