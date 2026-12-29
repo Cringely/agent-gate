@@ -83,3 +83,10 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: an idle limit for the whole server, because it also ends a streamed answer that is silent for longer. The header `connection: close`, because Bun sends it and leaves the connection open.
 - Accepted: a connection without a request, or one that was answered before its body was read, still has no limit.
 - Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: the sandbox may not change the git hooks (agent-harness-core #236)
+
+- Choice: `core/claude/hooks` joins the trees that the patch gate refuses.
+- Why: the push runs `pre-push` from the pinned clone's copy of that folder, with the GitHub token in its environment. A hook that a worker wrote would run there after its merge, and the planted faults would not show an added side effect.
+- Rejected: resting on the code-owner merge alone, because that is one person reading one diff.
+- Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
