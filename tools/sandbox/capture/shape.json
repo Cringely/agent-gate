@@ -1,0 +1,101 @@
+{
+  "endpoints": [
+    "POST /v1/messages?beta=true"
+  ],
+  "headers": [
+    "accept",
+    "accept-encoding",
+    "anthropic-beta",
+    "anthropic-dangerous-direct-browser-access",
+    "anthropic-version",
+    "authorization",
+    "connection",
+    "content-length",
+    "content-type",
+    "host",
+    "user-agent",
+    "x-api-key",
+    "x-app",
+    "x-claude-code-agent-id",
+    "x-claude-code-session-id",
+    "x-stainless-arch",
+    "x-stainless-lang",
+    "x-stainless-os",
+    "x-stainless-package-version",
+    "x-stainless-retry-count",
+    "x-stainless-runtime",
+    "x-stainless-runtime-version",
+    "x-stainless-timeout"
+  ],
+  "betas": [
+    "claude-code-20250219",
+    "effort-2025-11-24",
+    "interleaved-thinking-2025-05-14",
+    "oauth-2025-04-20"
+  ],
+  "bodyFields": [
+    "max_tokens",
+    "messages",
+    "metadata",
+    "model",
+    "output_config",
+    "stream",
+    "system",
+    "thinking",
+    "tools"
+  ],
+  "inner": {
+    "cache_control": [
+      "ttl",
+      "type"
+    ],
+    "metadata": [
+      "user_id"
+    ],
+    "output_config": [
+      "effort"
+    ],
+    "thinking": [
+      "type"
+    ]
+  },
+  "messageFields": [
+    "content",
+    "role"
+  ],
+  "toolTypes": [
+    "(none)"
+  ],
+  "toolFields": [
+    "description",
+    "input_schema",
+    "name"
+  ],
+  "blocks": {
+    "text": [
+      "cache_control",
+      "text",
+      "type"
+    ],
+    "tool_result": [
+      "cache_control",
+      "content",
+      "is_error",
+      "tool_use_id",
+      "type"
+    ],
+    "tool_use": [
+      "id",
+      "input",
+      "name",
+      "type"
+    ]
+  },
+  "sources": {},
+  "models": [
+    "claude-fable-5-2",
+    "claude-haiku-5-5",
+    "claude-opus-5-6",
+    "claude-sonnet-5-6"
+  ]
+}
