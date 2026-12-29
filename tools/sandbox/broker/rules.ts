@@ -15,6 +15,11 @@ export type Checked = { ok: true; kind: Kind; model: string; maxTokens: number; 
 // provider's docs. rules.test.ts lists them.
 export const RULES = json as Rules;
 const MAX_DEPTH = 5;
+// A key that is a whole number, also when its digits are written as escapes. Bun keeps such keys as a list with room up to
+// the number, so the 9 bytes {"999":0} take 8 KB and one body of 1 MB took all the memory the broker may use. In valid
+// JSON a string before a colon is always a key. The limit of ten digits is the longest a list index can be, and without
+// one the pattern gives up on a string of some million digits and finds nothing behind it.
+const NUMBER_KEY = /"(?:\d|\\u003\d){1,10}"\s*:/;
 
 const only = (value: Record<string, unknown>, names: readonly string[]) => Object.keys(value).every((key) => names.includes(key));
 // An object that sits inside a request, a block or a tool may hold only the names the capture saw there. A tool's
@@ -67,6 +72,7 @@ export function checkRequest(req: Incoming, rules: Rules = RULES): Checked {
   let body: unknown;
   try {
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(req.body);
+    if (NUMBER_KEY.test(text)) return no("json");
     body = JSON.parse(text);
     if (!isRecord(body) || hasRepeatedKey(text, body)) return no("json");
   } catch {

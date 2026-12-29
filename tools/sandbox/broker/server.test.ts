@@ -162,7 +162,8 @@ test("a provider that hangs up without an answer is a failure, charged at the mo
 });
 test("a provider that drops the connection in the middle of an answer is a failure, and its place is free again", async () => {
   lease.open({ ...ARGS, budgetUsd: 100, maxInFlight: 1 });
-  const event = 'data: {"type":"message_start","message":{"usage":{"input_tokens":1,"output_tokens":1}}}\n\n';
+  // The final usage has come, so only the drop itself tells that the answer is not whole.
+  const event = 'data: {"type":"message_delta","usage":{"input_tokens":1,"output_tokens":1}}\n\n';
   const dropping = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { async data(socket) {
     socket.write(`HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n${event.length.toString(16)}\r\n${event}\r\n`);
     await Bun.sleep(50); socket.terminate();

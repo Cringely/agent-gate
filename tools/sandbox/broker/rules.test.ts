@@ -102,6 +102,25 @@ test.each([
   ["content sources nested past the limit", () => { let b: object = { type: "text", text: "t" }; for (let i = 0; i < 9; i++) b = { type: "document", source: { type: "content", content: [b] } }; return block(b); }, "block"],
 ])("%s is refused", (_name, run, expected) => expect(run()).toBe(expected));
 
+// The tool's input as text, because JSON.stringify would write an escaped key plain.
+const input = (raw: string) => {
+  const body = JSON.stringify({ ...good(), messages: [{ role: "user", content: [{ type: "tool_use", id: "t", name: "Write", input: "~" }] }] });
+  return code(send(null, { raw: body.replace('"~"', () => raw) }));
+};
+const ESCAPED_9 = `${String.fromCharCode(92)}u0039`;
+test.each([
+  ["one digit", '{"9":0}'],
+  ["the dearest one", '[{"999":0}]'],
+  ["the largest list index", '{"4294967294":0}'],
+  ["written as escapes", `{"${ESCAPED_9.repeat(3)}":0}`],
+  ["half written as escapes", `{"9${ESCAPED_9}9":0}`],
+  ["beside another key, with space before the colon", '{"a":0,"999" :0}'],
+  ["after a very long run of digits, on which a pattern without a limit gives up", `["${"1".repeat(3_000_000)}",{"999":0}]`],
+])("a key that is a number is refused, because it can take a thousand times its size in memory: %s", (_name, raw) => expect(input(raw)).toBe("json"));
+test("numbers in values, in file text and inside longer keys are not such a key", () => {
+  for (const value of [["999", 999, { a: "999" }], { content: JSON.stringify({ 999: 0 }) }, { "9a": 0, a9: 0, "-9": 0, "9.5": 0 }]) expect(input(JSON.stringify(value))).toBe("ok");
+});
+
 test("counting tokens needs no max_tokens and is reported as its own kind", () => {
   const { max_tokens: _, ...body } = good();
   const r = send(body, { path: "/v1/messages/count_tokens" });

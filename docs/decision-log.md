@@ -32,3 +32,12 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Accepted: a request over 4 MiB is refused. The largest captured body has 200 KB, but no capture held an image or a long conversation. A run that needs more shows up as status 413 at the client.
 - Rejected: 6 MiB, because it leaves almost no room. Counting the bodies that wait for a parse against a smaller number, because they are parsed one after the other and it is the leftovers that add up. Limiting the number of values in a body, a new rule that would need its own evidence.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: a JSON key that is a whole number is refused (agent-harness-core #236)
+
+- Choice: the broker refuses a body with such a key, code `json`, before it parses it. Keys whose digits are written as escapes count too. Keys of more than ten digits pass, because they cannot be a list index and cost no more than other keys.
+- Why: Bun keeps such keys as a list with room up to the number, so the 9 bytes `{"999":0}` take 8 KB. The measurement in the entry above missed this shape. One body of 1 MB killed the broker under its 700 MB, and the lease and what was spent were lost.
+- Measured: the same setup on Linux. Before, one body of 500 KB peaked at 431 MiB and one of 1 MB was killed. Now that body is refused at 14 MiB, and eight of 4 MiB at once for eight rounds peak at 82 MiB. Of the shapes tried that are still accepted, eight at once peaked at 506 MiB for empty objects and at 459 MiB for nested objects with different keys, the dearest by a single check.
+- Accepted: a tool input or a tool schema with a whole number as a key is refused, and each such request counts as a failure of the run. None of the 34 captured bodies has one. Such a key inside file text is not affected, because its quotes are escaped there.
+- Rejected: a smaller body limit, which would have to be under about 800 KB. A limit on the number of values, because 90,000 of these are enough. The same pattern without a limit on the digits, because it gives up on a string of three million digits and then misses the keys behind it.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
