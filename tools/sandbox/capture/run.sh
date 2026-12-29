@@ -6,10 +6,14 @@
 # capture user, who could otherwise swap a file there for a link and have root write through it.
 set -euo pipefail
 claude=$1 model=$2 out=$3 scenario=$4 var=$5 home= work= code=0
+# The script changes to a folder of the capture user's, where root would write to a path that is not full.
+for path in "$claude" "$out" "${6:-/}" "${7:-/}"; do
+  [[ $path == /* ]] || { echo "run.sh: every path must start with /" >&2; exit 2; }
+done
 here=$(cd "$(dirname "$0")" && pwd)
 bun=/usr/local/bin/bun   # must be readable by the capture user
-id capture >/dev/null 2>&1 || useradd --create-home --shell /bin/bash capture
 mkdir "$out"; mkdir "$out/requests"
+id capture >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin capture
 stop() {
   pkill -TERM -u capture -f capture/server.ts || true
   ip netns del sbxcap 2>/dev/null || true

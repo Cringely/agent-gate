@@ -1,5 +1,5 @@
-// Local stand-ins for outside services. close() throws when nothing called the fake, so a test that never
-// reached it cannot pass.
+// Local stand-ins for outside services. close() throws when nothing called the fake, so a test that awaits it
+// cannot pass without having reached the fake.
 export abstract class Fake {
   readonly hits: string[] = [];
   readonly #server = Bun.serve({
