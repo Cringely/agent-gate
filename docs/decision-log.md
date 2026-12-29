@@ -16,6 +16,32 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Accepted: a flaw the App misses can sit in `master` until that change, so the change that adds the ownership is reviewed against the whole folder, not only its own diff.
 - Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
 
+## 2026-12-29: the broker's lists hold what the capture saw (agent-harness-core #236)
+
+- Choice: `tools/sandbox/broker/rules.json` allows the names in `capture/shape.json`, plus the few that the scripted answers could not cause. Those are thinking blocks sent back, images, documents, `citations`, `caller`, a tool typed `custom`, the header of a nested subagent and the `count_tokens` endpoint. A test lists them, so any other addition fails until it is declared.
+- Choice: the worker may not send the OAuth beta. The broker adds it in subscription mode.
+- Rejected: keeping names the docs mention and no capture sent, such as `tool_choice`, `temperature`, `output_config.format` and the 1M context beta. A run that needs one is refused with a code, and the name can then be added on evidence.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: a request body may have 4 MiB (agent-harness-core #236)
+
+- Choice: `maxBodyBytes` goes from 32 MiB to 4 MiB, and the broker collects memory before it checks each body.
+- Why: a body of empty objects needs up to about 60 times its size once it is parsed. The gateway gives the broker 700 MB, and a broker that is killed loses the lease and what was spent.
+- Measured: `main.ts` on Linux under that limit without swap, with an open lease and eight hostile bodies of the full size at once, in several rounds and shapes. With 8 MiB it was killed, also with the collection. With 6 MiB it was killed without the collection. With it one run each of three shapes survived, at up to 666 MiB. With 4 MiB and the collection it survived and answered in all 33 runs, each with a new broker. The highest peak was 584 MiB, and 627 MiB with 16 more bodies of the full size held by running requests. With 4 MiB and no collection it survived too, but peaked at 696 MiB.
+- Accepted: some 70 MiB of room is not much, and the gateway itself has not been tried.
+- Accepted: a request over 4 MiB is refused. The largest captured body has 200 KB, but no capture held an image or a long conversation. A run that needs more shows up as status 413 at the client.
+- Rejected: 6 MiB, because it leaves almost no room. Counting the bodies that wait for a parse against a smaller number, because they are parsed one after the other and it is the leftovers that add up. Limiting the number of values in a body, a new rule that would need its own evidence.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: a JSON key that is a whole number is refused (agent-harness-core #236)
+
+- Choice: the broker refuses a body with such a key, code `json`, before it parses it. Keys whose digits are written as escapes count too. Keys of more than ten digits pass, because they cannot be a list index and cost no more than other keys.
+- Why: Bun keeps such keys as a list with room up to the number, so the 9 bytes `{"999":0}` take 8 KB. The measurement in the entry above missed this shape. One body of 1 MB killed the broker under its 700 MB, and the lease and what was spent were lost.
+- Measured: the same setup on Linux. Before, one body of 500 KB peaked at 431 MiB and one of 1 MB was killed. Now that body is refused at 14 MiB, and eight of 4 MiB at once for eight rounds peak at 82 MiB. Of the shapes tried that are still accepted, eight at once peaked at 506 MiB for empty objects and at 459 MiB for nested objects with different keys, the dearest by a single check.
+- Accepted: a tool input or a tool schema with a whole number as a key is refused, and each such request counts as a failure of the run. None of the 34 captured bodies has one. Such a key inside file text is not affected, because its quotes are escaped there.
+- Rejected: a smaller body limit, which would have to be under about 800 KB. A limit on the number of values, because 90,000 of these are enough. The same pattern without a limit on the digits, because it gives up on a string of three million digits and then misses the keys behind it.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
 ## 2026-12-29: the gateway's cards are matched by slot, not by full name (agent-harness-core #236)
 
 - Choice: the netplan file matches `en*s18` for the home card and `en*s19` for the sandbox card.

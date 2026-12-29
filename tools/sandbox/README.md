@@ -1,12 +1,16 @@
 # Sandbox
 
-For running an unattended agent in a virtual machine that holds no credential and reaches only a model broker. **It is not usable yet.** There is no broker, patch gate, runner or machine image.
+For running an unattended agent in a virtual machine that holds no credential and reaches only a model broker. **It is not usable yet.** There is no runner, and no machine has been built on a host yet.
 
 What is here now:
 
 - `capture/` records what Claude Code sends, so that the broker's rules can be written from it. `capture/shape.json` is the merged result of the runs below.
 - `image/claude.env` and `image/claude.args` are the environment and flags that the capture and the worker image share.
+- `broker/` is the model broker: its rules, the lease and the server. See "Broker rules", "Broker lease" and "Broker server".
+- `gate/` judges the patch a worker returns. See "Patch gate" below.
 - `image/worker-setup.sh` builds the worker, and `image/sbx` runs a job on it. See "The worker image".
+- `image/gateway-setup.sh` builds the gateway. See "The gateway image".
+- `host/` prepares the Proxmox host's network and machines and watches them. See "The host scripts".
 - `codes.ts`, `errors.ts` and `json.ts` are shared by the later parts.
 - `fakes.ts` holds local stand-ins for outside services, for tests.
 
@@ -83,3 +87,40 @@ Claude Code 2.1.358 on Linux x64, 2026-12-29, a dummy credential, 18 runs, 34 re
 - **Identifiers:** `metadata.user_id` holds a device id, a session id, an account id and the entry point. The account id is empty with a dummy.
 
 Not seen, because the scripted answers never cause them: thinking blocks sent back, images, documents, and a conversation long enough to be compacted. Every run used the default effort, `medium`.
+
+## Broker rules
+
+`broker/rules.ts` decides whether one request may go to the model provider, and `broker/rules.json` holds the lists it goes by. Anything not listed is refused.
+
+The names come from `capture/shape.json`. `broker/rules.test.ts` lists the few that no capture could show and that were only read in the provider's docs. For a new Claude Code release, run the captures again, merge the shapes and let that test say what is missing. Never add a tool that the provider runs.
+
+The worker must hold its dummy in `ANTHROPIC_AUTH_TOKEN`. With `CLAUDE_CODE_OAUTH_TOKEN` the client sends the OAuth beta itself, and the rules refuse that. No real credential has been tried yet, and that test may still change this for a subscription.
+
+## Broker lease
+
+`broker/lease.ts` is one run's permission to use the model. The runner opens it with a time limit, a budget, a limit on requests at once and a limit on failures in a row. It sits in memory only, so a restart leaves it closed.
+
+- A request gets a ticket, and the most it could cost is held until the ticket is settled. While spent plus held has reached the budget, the next request is told to wait.
+- A lease that ends cuts its running requests. What they cost still counts.
+- `cutOff` in the status says that work was still going on or still wanted when the lease ended.
+
+## Broker server
+
+`broker/main.ts` runs the broker on the gateway. No gateway image exists yet, and it has only answered local stand-ins.
+
+- `broker/server.ts` takes model requests on a network port and lease commands on a local socket. It puts the gateway's credential in place of the client's and reads the cost out of each answer as it passes.
+- `broker/gatectl.ts` is the one command the runner's SSH key can start: `open`, `close`, `status` or `probe`. It prints one line of JSON and exits 0 when done, 2 when refused, 1 when something broke.
+- `broker/probe.ts` shows whether a firewall stops a call. It imports nothing of ours, so it can be copied to the worker alone.
+
+## Patch gate
+
+`gate/gate.ts` applies a worker's patch to a temporary index on a bare clone and judges the resulting tree. No returned file is written to disk as a file, though the clone does keep the new objects. `gate/cli.ts` runs it in a process of its own, with no token in its environment and 60 seconds to answer. The gate works, and nothing calls it yet. `gate/refused.json` lists the names and trees the sandbox may never change.
+
+- A path may use `A-Z a-z 0-9 . _ / -` and at most 200 characters. A file with any other name cannot be edited from the sandbox. On 2026-12-29 agent-harness-core had no such file among 518.
+- A file or folder whose name starts with a dot is refused at any depth, whatever tool it belongs to. So is one named `HEAD`, in any letter case, because git takes a folder that holds that file, `objects` and `refs` for a repository, and runs commands that its config names.
+- `test/preload-allowlist.ts` is refused because Bun runs it before every test in agent-harness-core, so an edit there could turn any check green. A target repository whose `bunfig.toml` preloads another file needs that file added to `trees` in `gate/refused.json`, in lower case, along with every file it imports.
+- An added line may hold no control, format or other invisible character except a tab. Unusual spaces, the blank braille pattern and private-use characters are not caught. Editing a line that already holds a hidden character is refused as well.
+- A check file may not change. Neither may a path that contains a check file's path, because `bun test a/b.test.ts` also runs `x/a/b.test.ts`. Write `./a/b.test.ts` in a check command, which runs that one file. In the list of check files the name has no `./`, and an entry that matches no file stops the gate.
+- In a later round, files that earlier rounds changed are judged against the new check files too. Such a file may be a check file only when it is listed by its own name. An entry for a whole folder is refused if an earlier round changed something in that folder, until each of those files is listed as well. A file that was deleted there cannot be listed, so then list the folder's files one by one.
+- A new file that Bun could load in place of a check file is refused, such as `h.ts` next to `h/index.ts`. Letter case does not matter there: `H` stands in for `h.ts` too.
+- The child answers `patch-unreadable` for a patch git cannot read, and also when the gate itself breaks or runs out of time.

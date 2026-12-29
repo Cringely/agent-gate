@@ -1,0 +1,194 @@
+import { isRecord } from "../json";
+import { LeaseError, parseOpen, type Lease } from "./lease";
+import { checkRequest, type Price, type Rules } from "./rules";
+
+export type CredentialKind = "api-key" | "subscription";
+export interface LogEntry { at: string; path: string; status: number; code: string; bytes: number }
+export interface BrokerOptions { rules: Rules; lease: Lease; upstream: string; kind: CredentialKind; secret: string; log: (entry: LogEntry) => void; readMs?: number }
+export interface GatewayFacts { kind: CredentialKind; ageDays: () => number }
+export interface GatewayConfig { listen: string; port: number; kind: CredentialKind; builtAt: number }
+
+const RESPONSE_HEADERS = ["content-type", "retry-after", "x-should-retry", "request-id"];
+// Bodies being read at once. Eight of the largest size are 32 MiB, and the broker may use 700 MB.
+const MAX_READING = 8;
+// The longest one body may take to arrive. A worker that is cut off in the middle of an upload sends no end, so without
+// a limit its eight places would stay taken for every later run. Ending the reads with the lease was rejected: a worker
+// could then still block its own run for good with eight uploads that never finish.
+const READ_MS = 60_000;
+
+// Bun's own error page shows the error to the client, and it is on unless development is false.
+export const SERVER = { idleTimeout: 0, development: false, error: () => new Response(null, { status: 500 }) } as const;
+
+// Reads what gateway-setup.sh wrote, already parsed. Without an address Bun would listen on every card, the home
+// network's included, and without a port it would pick one.
+export function parseConfig(value: unknown, rules: Rules): GatewayConfig {
+  const { listen, port, kind, builtAt } = isRecord(value) ? value : {};
+  const built = typeof builtAt === "string" ? Date.parse(builtAt) : NaN;
+  if (typeof listen !== "string" || listen === "" || !Number.isInteger(port) || (port as number) < 1 || (port as number) > 65535 ||
+    (kind !== "api-key" && kind !== "subscription") || Number.isNaN(built)) throw new Error("the gateway's config is not usable");
+  if (kind === "subscription" && rules.oauthBeta === "") throw new Error("subscription mode needs oauthBeta in rules.json");
+  return { listen, port: port as number, kind, builtAt: built };
+}
+
+function refuse(status: number, code: string): Response {
+  const body = { type: "error", error: { type: "permission_error", message: `sandbox broker: ${code}` } };
+  const headers: Record<string, string> = code === "busy" ? { "retry-after": "2" } : { "x-should-retry": "false" };
+  return Response.json(body, { status, headers });
+}
+
+// Reads the usage numbers out of an answer as it passes by. The provider's numbers are running totals, so
+// the last one counts. complete is false until the final numbers have been seen.
+class UsageMeter {
+  #text = "";
+  readonly #decoder = new TextDecoder();
+  readonly #usage: Record<string, number> = {};
+  complete = false;
+  serverTool = false;
+  constructor(private readonly streaming: boolean) {}
+  push(chunk: Uint8Array): void {
+    this.#text += this.#decoder.decode(chunk, { stream: true });
+    if (!this.streaming) return;
+    const lines = this.#text.split("\n");
+    this.#text = lines.pop()!;
+    for (const line of lines) if (line.startsWith("data:") && line.includes('"usage"')) this.#take(line.slice(5));
+  }
+  end(): void {
+    if (!this.streaming) this.#take(this.#text);
+  }
+  microUsd(p: Price): number {
+    const n = (name: string) => this.#usage[name] ?? 0;
+    return n("input_tokens") * p.input + n("cache_creation_input_tokens") * p.cacheWrite + n("cache_read_input_tokens") * p.cacheRead + n("output_tokens") * p.output;
+  }
+  #take(json: string): void {
+    let event: any;
+    try { event = JSON.parse(json); } catch { return; }
+    const usage = event?.usage ?? event?.message?.usage;
+    if (typeof usage !== "object" || usage === null) return;
+    for (const [name, value] of Object.entries(usage)) if (typeof value === "number") this.#usage[name] = value;
+    if (Object.values(usage.server_tool_use ?? {}).some((n) => typeof n === "number" && n > 0)) this.serverTool = true;
+    if (!this.streaming || event.type === "message_delta") this.complete = true;
+  }
+}
+
+// Passes the stream on unchanged. onEnd(false) means that the client went away or the stream broke.
+function tap(body: ReadableStream<Uint8Array>, onChunk: (c: Uint8Array) => void, onEnd: (whole: boolean) => void): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  return new ReadableStream({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) { onEnd(true); controller.close(); } else { onChunk(value); controller.enqueue(value); }
+      } catch (error) { onEnd(false); controller.error(error); }
+    },
+    async cancel(reason) { onEnd(false); await reader.cancel(reason); },
+  });
+}
+
+export function brokerFetch(o: BrokerOptions): (req: Request) => Promise<Response> {
+  // A space or line break inside it would make every request throw later, and that error can quote the value.
+  if (!/^[!-~]+$/.test(o.secret)) throw new Error("the credential is not one printable word");
+  let reading = 0;
+  return async (req) => {
+    const url = new URL(req.url);
+    const known = o.rules.endpoints.some((e) => e.path === url.pathname);
+    const log = (status: number, code: string, bytes: number) => o.log({ at: new Date().toISOString(), path: known ? url.pathname : "other", status, code, bytes });
+    const deny = (status: number, code: string, bytes: number) => { log(status, code, bytes); return refuse(status, code); };
+
+    // Both before the body is read, so a hostile worker cannot fill the gateway's memory.
+    if (o.lease.turnedAway()) return deny(o.rules.refusalStatus, "lease-closed", 0);
+    if (reading >= MAX_READING) return deny(429, "busy", 0);
+    let body: Uint8Array;
+    const late = Promise.withResolvers<null>();
+    const timer = setTimeout(() => late.resolve(null), o.readMs ?? READ_MS);
+    reading++;
+    try {
+      const read = await Promise.race([req.arrayBuffer(), late.promise]);
+      // Not counted by the lease, because the upload may have begun under an earlier one.
+      if (read === null) return deny(o.rules.refusalStatus, "slow-body", 0);
+      body = new Uint8Array(read);
+    } finally { clearTimeout(timer); reading--; }
+
+    // Collects what the check of the body before this one left behind, which can be some 250 MB for a hostile body of
+    // 4 MiB. Bun does not do it in time on its own: without this line eight of them came within 4 MiB of the broker's
+    // memory limit. After the check would be too early, because the stack still points at what was parsed.
+    Bun.gc(true);
+    const checked = checkRequest({ method: req.method, path: url.pathname, query: url.search, headers: req.headers, body }, o.rules);
+    if (!checked.ok) { o.lease.refused(); return deny(o.rules.refusalStatus, checked.code, body.length); }
+    const price = o.rules.models[checked.model]!;
+    // Three bytes a token is low for text, so this errs high. A small image or document can cost more than its size
+    // suggests. Nothing here can tell how much, and its real cost is counted when the answer ends.
+    const worst = checked.kind === "count" ? 0 : Math.ceil((body.length / 3) * price.cacheWrite + checked.maxTokens * price.output);
+    const ticket = o.lease.admit(checked.kind, worst);
+    if (ticket === "busy") return deny(429, "busy", body.length);
+    if (ticket === "lease-closed") return deny(o.rules.refusalStatus, "lease-closed", body.length);
+
+    const { headers } = checked;
+    headers.set("accept-encoding", "identity");
+    headers.set("content-type", "application/json");
+    if (o.kind === "api-key") headers.set("x-api-key", o.secret);
+    else {
+      headers.set("authorization", `Bearer ${o.secret}`);
+      const betas = headers.get("anthropic-beta") ?? "";
+      if (o.rules.oauthBeta !== "" && !betas.includes(o.rules.oauthBeta)) headers.set("anthropic-beta", [betas, o.rules.oauthBeta].filter((b) => b !== "").join(","));
+    }
+
+    let res: Response | null = null;
+    let meter: UsageMeter | null = null;
+    let settled = false;
+    const settle = (status: number, code: string, cost: number, ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      for (const signal of ends) signal.removeEventListener("abort", stop);
+      o.lease.settle(ticket, cost, ok, meter?.serverTool);
+      log(status, code, body.length);
+    };
+    const finish = (whole: boolean) => {
+      if (res !== null && !res.ok) return settle(res.status, "upstream", 0, false);
+      meter?.end();
+      const complete = whole && (checked.kind === "count" || meter?.complete === true);
+      const seen = checked.kind === "count" ? 0 : (meter?.microUsd(price) ?? 0);
+      settle(res?.status ?? 502, complete ? "ok" : "cut", complete ? seen : Math.max(worst, seen), complete);
+    };
+    // Settled here and not when the stream notices. The answer to the runner's close then holds this cost, and a client
+    // that leaves before the first byte does not keep its place: Bun never reads or cancels an answer nobody waits for.
+    // The listeners come off again, because one left on the lease's signal keeps the request's body for the whole run.
+    // AbortSignal.any was rejected for that reason: it kept every body.
+    const cut = new AbortController();
+    const ends = [ticket.signal, req.signal];
+    const stop = () => { finish(false); cut.abort(); };
+    for (const signal of ends) signal.addEventListener("abort", stop);
+    if (req.signal.aborted) stop();
+
+    try {
+      // Bun gives up on a provider that is silent for 300 seconds, unless timeout is false (https://bun.sh/blog/bun-v1.0.4).
+      // Its type files leave the option out, hence the cast. The lease's deadline still ends a request.
+      const options = { method: "POST", headers, body, signal: cut.signal, redirect: "manual", timeout: false } as RequestInit;
+      res = await fetch(`${o.upstream}${url.pathname}${url.search}`, options);
+    } catch {
+      settle(502, "upstream", worst, false);
+      return refuse(502, "upstream");
+    }
+    if (res.status >= 300 && res.status < 400) { settle(502, "redirect", 0, false); return refuse(502, "redirect"); }
+
+    const usage = new UsageMeter((res.headers.get("content-type") ?? "").startsWith("text/event-stream"));
+    meter = usage;
+    const out = new Headers();
+    for (const [name, value] of res.headers) if (RESPONSE_HEADERS.includes(name) || name.startsWith("anthropic-ratelimit-")) out.set(name, value);
+    if (res.body === null) { finish(true); return new Response(null, { status: res.status, headers: out }); }
+    return new Response(tap(res.body, (c) => usage.push(c), finish), { status: res.status, headers: out });
+  };
+}
+
+export function controlFetch(lease: Lease, facts: GatewayFacts): (req: Request) => Promise<Response> {
+  return async (req) => {
+    const route = `${req.method} ${new URL(req.url).pathname}`;
+    try {
+      if (route === "GET /status") return Response.json({ ...lease.status(), gatewayAgeDays: facts.ageDays(), kind: facts.kind });
+      if (route === "POST /open") return Response.json(lease.open(parseOpen(await req.json())));
+      if (route === "POST /close") return Response.json(lease.close());
+    } catch (error) {
+      return Response.json({ error: error instanceof LeaseError ? error.code : "bad-request" }, { status: 409 });
+    }
+    return Response.json({ error: "unknown" }, { status: 404 });
+  };
+}

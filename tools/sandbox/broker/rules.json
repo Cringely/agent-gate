@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "claudeCode": "2.1.358",
+  "refusalStatus": 403,
+  "endpoints": [
+    { "path": "/v1/messages", "kind": "messages" },
+    { "path": "/v1/messages/count_tokens", "kind": "count" }
+  ],
+  "queries": ["?beta=true"],
+  "models": {
+    "claude-opus-5-6": { "input": 4, "cacheWrite": 8, "cacheRead": 0.2, "output": 20 },
+    "claude-sonnet-5-6": { "input": 2, "cacheWrite": 4, "cacheRead": 0.1, "output": 10 },
+    "claude-haiku-5-5": { "input": 0.5, "cacheWrite": 1, "cacheRead": 0.05, "output": 2.5 }
+  },
+  "headers": {
+    "authorization": "drop", "x-api-key": "drop",
+    "host": "drop", "connection": "drop", "content-length": "drop", "accept-encoding": "drop",
+    "content-type": "drop",
+    "accept": "pass", "user-agent": "pass", "x-app": "pass",
+    "anthropic-version": "pass", "anthropic-beta": "pass", "anthropic-dangerous-direct-browser-access": "pass",
+    "x-claude-code-session-id": "pass", "x-claude-code-agent-id": "pass",
+    "x-claude-code-parent-agent-id": "pass",
+    "x-stainless-arch": "pass", "x-stainless-lang": "pass", "x-stainless-os": "pass",
+    "x-stainless-package-version": "pass", "x-stainless-retry-count": "pass", "x-stainless-runtime": "pass",
+    "x-stainless-runtime-version": "pass", "x-stainless-timeout": "pass"
+  },
+  "betas": ["claude-code-20250219", "effort-2025-11-24", "interleaved-thinking-2025-05-14"],
+  "oauthBeta": "oauth-2025-04-20",
+  "bodyFields": ["model", "max_tokens", "messages", "system", "tools", "stream", "thinking", "output_config", "metadata"],
+  "inner": {
+    "thinking": ["type"],
+    "output_config": ["effort"],
+    "metadata": ["user_id"],
+    "cache_control": ["type", "ttl"]
+  },
+  "messageFields": ["role", "content"],
+  "toolTypes": ["custom"],
+  "toolFields": ["type", "name", "description", "input_schema"],
+  "blocks": {
+    "text": ["type", "text", "cache_control", "citations"],
+    "thinking": ["type", "thinking", "signature"],
+    "redacted_thinking": ["type", "data"],
+    "tool_use": ["type", "id", "name", "input", "caller"],
+    "tool_result": ["type", "tool_use_id", "content", "is_error", "cache_control"],
+    "image": ["type", "source", "cache_control"],
+    "document": ["type", "source", "title", "context", "citations", "cache_control"]
+  },
+  "sources": {
+    "base64": ["type", "media_type", "data"],
+    "text": ["type", "media_type", "data"],
+    "content": ["type", "content"]
+  },
+  "maxTokens": 128000,
+  "maxBodyBytes": 4194304
+}
