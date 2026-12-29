@@ -63,6 +63,14 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: a values file that each script reads, which would be shell code from outside the repository run as root. Looking only for `enable: 1`.
 - Drafted by: task worker. Decided by: task worker, as a reversible default the coordinator or operator may overturn.
 
+## 2026-12-29: a worker is finished once, and the runner gets its right to it last (agent-harness-core #236)
+
+- Choice: `vm-finish.sh` refuses a worker that has the snapshot `clean`. It sets the runner's right after the snapshot, and `api-token.sh` sets that right only on a worker that has the snapshot.
+- Why: a finish that fails deletes the worker's firewall file. The runner must have no right to start a worker in that state.
+- Rejected: taking the right away at the start of a second finish, because that adds a step that can fail. Putting the old firewall file back when the compiler warns, because the cards have been set again by then and nobody has checked the two together.
+- Accepted: a change to a finished worker's cards or firewall file means a new build.
+- Drafted by: task worker. Decided by: task worker within the coordinator's brief, as a reversible default the coordinator or operator may overturn.
+
 ## 2026-12-29: the runner's config is held to more than the plan lists (agent-harness-core #236)
 
 - Choice: beside the plan's rules, `config.ts` refuses a Proxmox address with a login, path or query, a host that begins with a hyphen, a path with a double quote, a token id that holds `=`, and hidden characters anywhere. A wrong config gives the code `config-invalid` and does not say which key.
