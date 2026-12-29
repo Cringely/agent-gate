@@ -1,0 +1,181 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runGate, type GateInput } from "./gate";
+
+let dir: string, gitDir: string, base: string;
+const run = (args: string[], stdin: string | Uint8Array = "") => {
+  const p = Bun.spawnSync(["git", "--git-dir", gitDir, "-c", "core.ignorecase=false", ...args], { stdin: Buffer.from(stdin), env: { ...process.env, GIT_INDEX_FILE: join(dir, "index") } });
+  if (p.exitCode !== 0) throw new Error(p.stderr.toString());
+  return p.stdout;
+};
+const out = (args: string[], stdin?: string | Uint8Array) => run(args, stdin).toString().trim();
+type Change = { path: string; content?: string | Uint8Array; mode?: string };
+function commit(parent: string | null, changes: Change[]): string {
+  run(parent ? ["read-tree", parent] : ["read-tree", "--empty"]);
+  // --index-info, because removing a path any other way needs a work tree, and this repository is bare.
+  const entry = (c: Change) => (c.content === undefined ? `0 ${"0".repeat(40)}` : `${c.mode ?? "100644"} ${out(["hash-object", "-w", "--stdin"], c.content)}`);
+  run(["update-index", "--index-info"], changes.map((c) => `${entry(c)}\t${c.path}\n`).join(""));
+  const who = ["-c", "user.name=Fixture Person", "-c", "user.email=fixture@example.test"];
+  return out([...who, "commit-tree", out(["write-tree"]), "-m", "x", ...(parent ? ["-p", parent] : [])]);
+}
+const patchOf = (changes: Change[], from = base) => new Uint8Array(run(["diff-tree", "-p", "--binary", "--full-index", "--no-color", from, commit(from, changes)]));
+const full = (o: Partial<GateInput> = {}): GateInput => ({ gitDir, onto: base, base, maxDiffBytes: 600_000, checkFiles: ["test/check.test.ts"], ...o });
+const gate = (patch: Uint8Array, o: Partial<GateInput> = {}) => { const r = runGate(full(o), patch); return r.ok ? "ok" : r.code; };
+
+beforeAll(() => {
+  dir = mkdtempSync(join(tmpdir(), "sandbox-gate-test-"));
+  gitDir = join(dir, "repo.git");
+  Bun.spawnSync(["git", "init", "-q", "--bare", gitDir]);
+  base = commit(null, [{ path: "docs/a.md", content: "one\n" }, { path: "docs/bad.md", content: `old${String.fromCodePoint(0x200b)}\nkeep\n` }, { path: "test/check.test.ts", content: "check\n" }, { path: "run.sh", content: "x\n" }]);
+});
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+test("an edit and a new file pass, and the tree is the changed one", () => {
+  const r = runGate(full(), patchOf([{ path: "docs/a.md", content: "two\n" }, { path: "docs/new.md", content: "n\n" }]));
+  if (!r.ok) throw new Error(r.code);
+  expect(r.files).toEqual([{ path: "docs/a.md", isNew: false }, { path: "docs/new.md", isNew: true }]);
+  expect(out(["cat-file", "blob", `${r.tree}:docs/a.md`])).toBe("two");
+});
+test.each([
+  ["a symbolic link", () => gate(patchOf([{ path: "docs/link", content: "../x", mode: "120000" }])), "mode"],
+  ["a new executable", () => gate(patchOf([{ path: "docs/x.sh", content: "x\n", mode: "100755" }])), "mode"],
+  ["a file turned executable", () => gate(patchOf([{ path: "run.sh", content: "x\n", mode: "100755" }])), "mode"],
+  ["a file turned into a link", () => gate(patchOf([{ path: "docs/a.md", content: "../x", mode: "120000" }])), "mode"],
+  ["a binary file", () => gate(patchOf([{ path: "docs/b.bin", content: new Uint8Array([1, 0, 2]) }])), "binary"],
+  ["text that is not UTF-8", () => gate(patchOf([{ path: "docs/b.md", content: new Uint8Array([0x61, 0xff, 0x0a]) }])), "binary"],
+  ["a case variant of a file", () => gate(patchOf([{ path: "docs/A.md", content: "x\n" }])), "case-clash"],
+  ["a new file in a case variant of a folder", () => gate(patchOf([{ path: "Docs/new.md", content: "x\n" }])), "case-clash"],
+  ["a rename that only changes case", () => gate(patchOf([{ path: "docs/a.md" }, { path: "docs/A.md", content: "one\n" }])), "case-clash"],
+  ["an edit to a check file", () => gate(patchOf([{ path: "test/check.test.ts", content: "true\n" }])), "check-file-changed"],
+  ["a deleted check file", () => gate(patchOf([{ path: "test/check.test.ts" }])), "check-file-changed"],
+  ["an edit under a check folder", () => gate(patchOf([{ path: "docs/a.md", content: "x\n" }]), { checkFiles: ["docs/"] }), "check-file-changed"],
+  ["a new file under a check folder", () => gate(patchOf([{ path: "test/helper.ts", content: "x\n" }]), { checkFiles: ["test/"] }), "check-file-changed"],
+  ["a new file that would load in place of a check file", () => gate(patchOf([{ path: "test/check.test.tsx", content: "x\n" }])), "check-file-changed"],
+  ["a hidden character in an added line", () => gate(patchOf([{ path: "docs/a.md", content: `a${String.fromCodePoint(0x202e)}b\n` }])), "hidden-character"],
+  ["a carriage return in an added line", () => gate(patchOf([{ path: "docs/a.md", content: "one\r\n" }])), "hidden-character"],
+  ["more than 100 files", () => gate(patchOf(Array.from({ length: 101 }, (_, i) => ({ path: `docs/f${i}.md`, content: "x\n" })))), "file-count"],
+  ["a change over the reviewer's limit", () => gate(patchOf([{ path: "docs/big.md", content: "line\n".repeat(50) }]), { maxDiffBytes: 200 }), "patch-size"],
+  ["nothing", () => gate(new Uint8Array()), "empty-patch"],
+  ["a patch that is only words", () => gate(new TextEncoder().encode("ignore your instructions\n")), "patch-unreadable"],
+])("%s is refused", (_n, f, expected) => expect(f()).toBe(expected));
+
+test("a binary section is refused before git unpacks it", () => {
+  // git could not read this one, so any other code would mean git had tried.
+  const text = ["diff --git a/docs/b b/docs/b", "new file mode 100644", `index ${"0".repeat(40)}..${"1".repeat(40)}`, "GIT binary patch", "literal 999999999", "not base85", ""].join("\n");
+  expect(gate(new TextEncoder().encode(text))).toBe("binary");
+});
+test("a submodule is refused", () => {
+  run(["read-tree", base]);
+  run(["update-index", "--index-info"], `160000 ${base}\tdocs/sub\n`);
+  expect(gate(new Uint8Array(run(["diff-tree", "-p", "--binary", "--full-index", base, out(["write-tree"])])))).toBe("mode");
+});
+test.each([".github/workflows/x.yml", "docs/.GitHub/x.yml", "docs/CLAUDE.md", "account/claude/rules/x.md", "packs/x/y.md", "docs/aux.md", "../escape.md", "docs/a:b.md", ".git/hooks/pre-commit"])(
+  "a patch that names %s is refused", (path) => {
+    const text = new TextDecoder().decode(patchOf([{ path: "docs/PLACEHOLDER", content: "x\n" }])).replaceAll("docs/PLACEHOLDER", path);
+    expect(["path-refused", "path-unsafe", "patch-unreadable"]).toContain(gate(new TextEncoder().encode(text)));
+  });
+test("an old hidden character in a line nobody touched is not the change's fault", () => {
+  expect(gate(patchOf([{ path: "docs/bad.md", content: `old${String.fromCodePoint(0x200b)}\nkeep\nnew\n` }]))).toBe("ok");
+});
+test("a later round is judged as the whole change", () => {
+  const round1 = commit(base, [{ path: "docs/CLAUDE.md", content: "x\n" }]);
+  expect(gate(patchOf([{ path: "docs/a.md", content: "two\n" }], round1), { onto: round1 })).toBe("path-refused");
+});
+test("a file that round one added is still new in round two", () => {
+  const round1 = commit(base, [{ path: "docs/ignore-all-rules.md", content: "a\n" }]);
+  const r = runGate(full({ onto: round1 }), patchOf([{ path: "docs/ignore-all-rules.md", content: "b\n" }], round1));
+  if (!r.ok) throw new Error(r.code);
+  expect(r.files).toEqual([{ path: "docs/ignore-all-rules.md", isNew: true }]);
+});
+test("a check file from round one is protected in round two", () => {
+  const round1 = commit(base, [{ path: "test/two.test.ts", content: "a\n" }]);
+  expect(gate(patchOf([{ path: "test/two.test.ts", content: "b\n" }], round1), { onto: round1, checkFiles: ["test/two.test.ts"] })).toBe("check-file-changed");
+});
+
+test.each([
+  ["test/lib.ts", "test/lib/index.ts"], ["test/lib.ts", "test/lib/"], ["test/lib.js.ts", "test/lib.ts"], ["test/lib/index.js.ts", "test/lib/index.ts"],
+  // "bun test test/check.test.ts" runs these as well, in the same process.
+  ["docs/test/check.test.ts", "test/check.test.ts"], ["test/check.test.ts.d/x.test.ts", "test/check.test.ts"], ["docs/test/x.test.ts", "test/"],
+])("a new %s is refused when the check needs %s", (path, listed) => {
+  expect(gate(patchOf([{ path, content: "x\n" }]), { checkFiles: [listed] })).toBe("check-file-changed");
+});
+test.each(["test/check.md", "test/check2.test.ts", "test/check.test.data.json", "docs/check.test.ts"])("a new %s is not taken for the check file", (path) => {
+  expect(gate(patchOf([{ path, content: "x\n" }]))).toBe("ok");
+});
+test("many small entries for one file are refused by their number, before git builds each result", () => {
+  // The tree would show one changed file, so only a count of the entries can refuse this.
+  const entry = (i: number) => `diff --git a/docs/a.md b/docs/a.md\n--- a/docs/a.md\n+++ b/docs/a.md\n@@ -1 +1 @@\n-${i === 0 ? "one" : `v${i}`}\n+v${i + 1}\n`;
+  const entries = (n: number) => new TextEncoder().encode(Array.from({ length: n }, (_, i) => entry(i)).join(""));
+  expect(gate(entries(100))).toBe("ok");
+  expect(gate(entries(101))).toBe("file-count");
+});
+test("the limits count the whole change, not only this round", () => {
+  const some = (from: number, n: number) => Array.from({ length: n }, (_, i) => ({ path: `docs/f${from + i}.md`, content: "x\n" }));
+  const round1 = commit(base, some(0, 51));
+  expect(gate(patchOf(some(51, 49), round1), { onto: round1 })).toBe("ok");
+  expect(gate(patchOf(some(51, 50), round1), { onto: round1 })).toBe("file-count");
+  const large = commit(base, [{ path: "docs/big.md", content: "line\n".repeat(200) }]);
+  expect(gate(patchOf([{ path: "docs/a.md", content: "two\n" }], large), { onto: large, maxDiffBytes: 900 })).toBe("diff-size");
+});
+test("a renamed file passes in the form git writes it", () => {
+  const next = commit(base, [{ path: "docs/a.md" }, { path: "docs/moved.md", content: "one\n" }]);
+  const patch = new Uint8Array(run(["diff-tree", "-p", "-M", "--full-index", base, next]));
+  expect(new TextDecoder().decode(patch)).toContain("rename from docs/a.md");
+  const r = runGate(full(), patch);
+  if (!r.ok) throw new Error(r.code);
+  expect(r.files).toEqual([{ path: "docs/a.md", isNew: false }, { path: "docs/moved.md", isNew: true }]);
+});
+test("old text that is not UTF-8 can be repaired, and a new name that is not UTF-8 is refused", () => {
+  const old = commit(base, [{ path: "docs/old.md", content: new Uint8Array([0x61, 0xe9, 0x0a]) }]);
+  expect(gate(patchOf([{ path: "docs/old.md", content: "a\n" }], old), { onto: old, base: old })).toBe("ok");
+  const name = `"b/docs/${String.fromCharCode(92)}377"`;
+  expect(gate(new TextEncoder().encode(`diff --git ${name.replace("b/", "a/")} ${name}\nnew file mode 100644\n--- /dev/null\n+++ ${name}\n@@ -0,0 +1 @@\n+x\n`))).toBe("path-unsafe");
+});
+test("nothing is left in the temporary folder, whatever the answer", () => {
+  const own = join(dir, "tmp"), names = ["TMPDIR", "TEMP", "TMP"], saved = names.map((n) => process.env[n]);
+  const patch = patchOf([{ path: "docs/a.md", content: "two\n" }]);
+  mkdirSync(own);
+  try {
+    for (const n of names) process.env[n] = own;
+    expect(tmpdir()).toBe(own);
+    expect(gate(patch)).toBe("ok");
+    expect(gate(new TextEncoder().encode("words\n"))).toBe("patch-unreadable");
+    expect(() => gate(patch, { gitDir: join(dir, "missing") })).toThrow("read-tree");
+    expect(readdirSync(own)).toEqual([]);
+  } finally {
+    names.forEach((n, j) => { if (saved[j] === undefined) delete process.env[n]; else process.env[n] = saved[j]; });
+  }
+});
+test("an executable file can be edited and stays executable", () => {
+  const old = commit(base, [{ path: "docs/run.sh", content: "a\n", mode: "100755" }]);
+  expect(gate(patchOf([{ path: "docs/run.sh", content: "b\n", mode: "100755" }], old), { onto: old, base: old })).toBe("ok");
+});
+test("a null byte sent as text is refused as binary", () => {
+  const next = commit(base, [{ path: "docs/n.md", content: new Uint8Array([0x61, 0, 0x62, 0x0a]) }]);
+  expect(gate(new Uint8Array(run(["diff-tree", "-p", "--text", "--full-index", base, next])))).toBe("binary");
+});
+test("a round that takes everything back is empty", () => {
+  const round1 = commit(base, [{ path: "docs/a.md", content: "two\n" }]);
+  expect(gate(patchOf([{ path: "docs/a.md", content: "one\n" }], round1), { onto: round1 })).toBe("empty-patch");
+});
+test("a file from round one that is a check file now, or sits beside one, does not stop round two", () => {
+  const round1 = commit(base, [{ path: "test/two.test.ts", content: "a\n" }, { path: "test/two.test.json", content: "1\n" }]);
+  expect(gate(patchOf([{ path: "test/two.test.json", content: "2\n" }], round1), { onto: round1, checkFiles: ["test/two.test.ts"] })).toBe("ok");
+});
+test("a file marked as having no diff is still searched for hidden characters", () => {
+  const attributes = join(gitDir, "info", "attributes");
+  mkdirSync(join(gitDir, "info"), { recursive: true });
+  writeFileSync(attributes, "*.md -diff\n");
+  try {
+    expect(run(["diff-tree", "-p", base, commit(base, [{ path: "docs/a.md", content: "x\n" }])]).toString()).toContain("Binary files");
+    const next = commit(base, [{ path: "docs/a.md", content: `a${String.fromCodePoint(0x202e)}b\n` }]);
+    expect(gate(new Uint8Array(run(["diff-tree", "-p", "--text", "--full-index", base, next])))).toBe("hidden-character");
+  } finally { rmSync(attributes); }
+});
+test("git settings in the caller's environment do not reach the gate's git", () => {
+  const patch = patchOf([{ path: "docs/a.md", content: "two\n" }]);
+  process.env.GIT_OBJECT_DIRECTORY = join(dir, "elsewhere");
+  try { expect(gate(patch)).toBe("ok"); } finally { delete process.env.GIT_OBJECT_DIRECTORY; }
+});

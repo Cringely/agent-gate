@@ -1,3 +1,7 @@
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Code } from "../codes";
 import refused from "./refused.json";
 
 const DEVICE = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
@@ -52,4 +56,89 @@ export function caseClash(names: Iterable<string>): boolean {
     }
   }
   return false;
+}
+
+export const GATE_CODES = ["patch-size", "patch-unreadable", "empty-patch", "file-count", "diff-size", "mode", "binary", "path-unsafe",
+  "path-refused", "case-clash", "check-file-changed", "hidden-character"] as const satisfies readonly Code[];
+export type GateCode = (typeof GATE_CODES)[number];
+export interface GateInput { gitDir: string; onto: string; base: string; maxDiffBytes: number; checkFiles: string[] }
+export interface GateFile { path: string; isNew: boolean }     // isNew: not in base, also when an earlier round added it
+export type GateResult = { ok: true; tree: string; files: GateFile[]; diffBytes: number } | { ok: false; code: GateCode };
+
+// "x.js.ts" shares its stem with "x.ts", because an import of "./x.js" takes either.
+const stem = (path: string) => path.replace(/(\.[cm]?[jt]sx?)*\.[^.\/]+$/, "");
+// Whether Bun could load a new file in place of a listed one: "h.tsx" for "h.ts", and "h.ts" for "h/index.ts" or for the folder "h/".
+const standsIn = (path: string, listed: string) => [stem(path), `${stem(path)}/index`].includes(stem(listed)) || `${stem(path)}/` === listed;
+
+export function runGate(input: GateInput, patch: Uint8Array): GateResult {
+  const no = (code: GateCode) => ({ ok: false, code }) as const;
+  if (patch.length === 0) return no("empty-patch");
+  if (patch.length > input.maxDiffBytes) return no("patch-size");
+  // Only text may come back. Refused before git reads it, because a small binary patch can unpack to a huge file.
+  // Every line inside a text change starts with a space, a plus, a minus or a backslash, so this is never one.
+  if (Buffer.from(patch).includes("\nGIT binary patch")) return no("binary");
+  const dir = mkdtempSync(join(tmpdir(), "sandbox-gate-"));
+  const env = { PATH: process.env.PATH ?? "", SYSTEMROOT: process.env.SYSTEMROOT ?? "", GIT_INDEX_FILE: join(dir, "index"), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_NO_REPLACE_OBJECTS: "1", LC_ALL: "C" };
+  // Windows sets core.ignorecase in a new clone, which could fold the very names caseClash() looks for.
+  const spawn = (args: string[], stdin?: Uint8Array) => Bun.spawnSync(["git", "--git-dir", input.gitDir, "-c", "core.ignorecase=false", ...args], { cwd: dir, env, stdin: stdin ?? "ignore" });
+  const git = (args: string[]): Uint8Array => {
+    const p = spawn(args);
+    if (p.exitCode !== 0) throw new Error(`git ${args[0]} exited ${p.exitCode}`);
+    return new Uint8Array(p.stdout);
+  };
+  const utf8 = new TextDecoder("utf-8", { fatal: true });
+  // Names and removed lines may be old text that is not UTF-8. A name like that then fails pathProblem.
+  const loose = new TextDecoder();
+  const list = (bytes: Uint8Array) => loose.decode(bytes).split("\0").filter((s) => s !== "");
+  try {
+    git(["read-tree", input.onto]);
+    // Counted before git builds anything, because each short entry can copy or edit a large file again.
+    const entries = spawn(["apply", "--numstat", "-z", "-"], patch);
+    if (entries.exitCode !== 0) return no("patch-unreadable");
+    if (list(entries.stdout).length > refused.maxFiles) return no("file-count");
+    const applied = spawn(["apply", "--cached", "--whitespace=nowarn", "-"], patch).exitCode === 0;
+    // Nothing returned may land on disk. git works in this folder, so the index must be all it left here.
+    if (readdirSync(dir).some((name) => name !== "index")) throw new Error("git wrote a file");
+    if (!applied) return no("patch-unreadable");
+    const tree = utf8.decode(git(["write-tree"])).trim();
+
+    // ":<old mode> <new mode> <old id> <new id> <status>", then the path.
+    const raw = list(git(["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", input.base, tree]));
+    if (raw.length === 0) return no("empty-patch");
+    if (raw.length / 2 > refused.maxFiles) return no("file-count");
+    const files: GateFile[] = [];
+    for (let i = 0; i < raw.length; i += 2) {
+      const [oldMode, newMode, , newId] = raw[i]!.slice(1).split(" ") as [string, string, string, string];
+      const path = raw[i + 1]!;
+      const problem = pathProblem(path);
+      if (problem !== null) return no(problem);
+      const keepsExecutable = newMode === "100755" && oldMode === "100755";
+      if (newMode !== "100644" && newMode !== "000000" && !keepsExecutable) return no("mode");
+      if (newMode !== "000000") {
+        const blob = git(["cat-file", "blob", newId]);
+        try { utf8.decode(blob); } catch { return no("binary"); }
+        if (blob.includes(0)) return no("binary");
+      }
+      files.push({ path, isNew: oldMode === "000000" });
+    }
+    const names = (id: string) => list(git(["ls-tree", "-r", "-z", "--name-only", id]));
+    if (caseClash([...names(input.base), ...names(tree)])) return no("case-clash");
+
+    // This round only. A name that holds the listed one counts, because "bun test a/b.test.ts" also runs x/a/b.test.ts,
+    // and a test file can end the whole run with success.
+    const round = list(git(["diff-tree", "-r", "-z", "--name-status", "--no-renames", input.onto, tree]));
+    for (let i = 0; i < round.length; i += 2) {
+      const status = round[i]!, path = round[i + 1]!;
+      const covers = (c: string) => path.includes(c) || (status === "A" && standsIn(path, c));
+      if (input.checkFiles.some(covers)) return no("check-file-changed");
+    }
+
+    const diff = (context: string) => git(["diff-tree", "-r", "-p", context, "--text", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", input.base, tree]);
+    const diffBytes = diff("-U3").length;
+    if (diffBytes > input.maxDiffBytes) return no("diff-size");
+    for (const line of addedLines(loose.decode(diff("-U0")))) if (hasHiddenCharacter(line)) return no("hidden-character");
+    return { ok: true, tree, files, diffBytes };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
