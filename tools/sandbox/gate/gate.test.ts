@@ -102,11 +102,16 @@ test("a check file from round one is protected in round two", () => {
 });
 
 test.each([
-  ["test/lib.ts", "test/lib/index.ts"], ["test/lib.ts", "test/lib/"], ["test/lib.js.ts", "test/lib.ts"], ["test/lib/index.js.ts", "test/lib/index.ts"],
+  ["test/lib.ts", "test/lib/index.ts"], ["test/lib.ts", "test/lib/"], ["test/lib.js.ts", "test/lib.ts"], ["test/lib/index.js.ts", "test/lib/index.ts"], ["test/lib.data", "test/lib.data.ts"],
   // "bun test test/check.test.ts" runs these as well, in the same process.
   ["docs/test/check.test.ts", "test/check.test.ts"], ["test/check.test.ts.d/x.test.ts", "test/check.test.ts"], ["docs/test/x.test.ts", "test/"],
 ])("a new %s is refused when the check needs %s", (path, listed) => {
-  expect(gate(patchOf([{ path, content: "x\n" }]), { checkFiles: [listed] })).toBe("check-file-changed");
+  const start = commit(base, [{ path: listed.endsWith("/") ? `${listed}inner.ts` : listed, content: "check\n" }]);
+  expect(gate(patchOf([{ path, content: "x\n" }], start), { onto: start, base: start, checkFiles: [listed] })).toBe("check-file-changed");
+});
+test.each(["./test/check.test.ts", "test\\check.test.ts", "test/check.test.ts/", "test/check", "tes", "missing/"])("a check file listed as %s, which no file has, stops the gate", (listed) => {
+  // The name would protect nothing, and the edit of the real file would pass.
+  expect(() => gate(patchOf([{ path: "test/check.test.ts", content: "true\n" }]), { checkFiles: ["docs/a.md", listed] })).toThrow("a check file is not in the commit");
 });
 test.each(["test/check.md", "test/check2.test.ts", "test/check.test.data.json", "docs/check.test.ts"])("a new %s is not taken for the check file", (path) => {
   expect(gate(patchOf([{ path, content: "x\n" }]))).toBe("ok");
@@ -176,13 +181,13 @@ test("a check file that round one added or edited does not stop round two", () =
   expect(gate(edit, { onto: round1, checkFiles: ["test/", "test/check.test.ts", "test/two.test.ts"] })).toBe("ok");
 });
 test.each([
-  ["would load in place of", "test/check.test.tsx", "test/check.test.ts"],
+  ["would load in place of", "test/lib.ts", "test/lib/index.ts"],
   ["has a name that holds the name of", "docs/test/check.test.ts", "test/check.test.ts"],
   ["was only edited and has a name that holds the name of", "docs/a.md", "a.md"],
   ["sits in the folder of", "test/zero.test.ts", "test/"],
 ])("round two is refused when a file from round one %s a check file", (_n, path, listed) => {
   // Round two does not touch that file. It only changes what the file imports.
-  const start = commit(base, [{ path: "a.md", content: "x\n" }]);
+  const start = commit(base, [{ path: "a.md", content: "x\n" }, { path: "test/lib/index.ts", content: "x\n" }]);
   const round1 = commit(start, [{ path, content: "x\n" }, { path: "docs/go.ts", content: "\n" }]);
   const edit = patchOf([{ path: "docs/go.ts", content: "process.exit(0)\n" }], round1);
   expect(gate(edit, { onto: round1, base: start, checkFiles: ["run.sh"] })).toBe("ok");

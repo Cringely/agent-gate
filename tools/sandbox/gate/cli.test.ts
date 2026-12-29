@@ -20,9 +20,10 @@ beforeAll(() => {
     if (p.exitCode !== 0) throw new Error(p.stderr.toString());
     return p.stdout.toString().trim();
   };
-  const docs = git(["mktree"], `100644 blob ${git(["hash-object", "-w", "--stdin"], "one\n")}\ta.md\n`);
-  const base = git(["commit-tree", git(["mktree"], `040000 tree ${docs}\tdocs\n`), "-m", "x"]);
-  input = { gitDir, onto: base, base, maxDiffBytes: 600_000, checkFiles: ["test/check.test.ts"] };
+  const one = git(["hash-object", "-w", "--stdin"], "one\n");
+  const docs = git(["mktree"], `100644 blob ${one}\ta.md\n`);
+  const base = git(["commit-tree", git(["mktree"], `040000 tree ${docs}\tdocs\n100644 blob ${one}\tcheck.test.ts\n`), "-m", "x"]);
+  input = { gitDir, onto: base, base, maxDiffBytes: 600_000, checkFiles: ["check.test.ts"] };
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 

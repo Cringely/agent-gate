@@ -68,7 +68,8 @@ export type GateResult = { ok: true; tree: string; files: GateFile[]; diffBytes:
 // "x.js.ts" shares its stem with "x.ts", because an import of "./x.js" takes either.
 const stem = (path: string) => path.replace(/(\.[cm]?[jt]sx?)*\.[^.\/]+$/, "");
 // Whether Bun could load a new file in place of a listed one: "h.tsx" for "h.ts", and "h.ts" for "h/index.ts" or for the folder "h/".
-const standsIn = (path: string, listed: string) => [stem(path), `${stem(path)}/index`].includes(stem(listed)) || `${stem(path)}/` === listed;
+// The path itself is on the list because an import of "./h.data" takes a file of just that name before "h.data.ts".
+const standsIn = (path: string, listed: string) => [path, stem(path), `${stem(path)}/index`].includes(stem(listed)) || `${stem(path)}/` === listed;
 
 export function runGate(input: GateInput, patch: Uint8Array): GateResult {
   const no = (code: GateCode) => ({ ok: false, code }) as const;
@@ -90,8 +91,12 @@ export function runGate(input: GateInput, patch: Uint8Array): GateResult {
   // Names and removed lines may be old text that is not UTF-8. A name like that then fails pathProblem.
   const loose = new TextDecoder();
   const list = (bytes: Uint8Array) => loose.decode(bytes).split("\0").filter((s) => s !== "");
+  const names = (id: string) => list(git(["ls-tree", "-r", "-z", "--name-only", id]));
   try {
     git(["read-tree", input.onto]);
+    // An entry that names nothing, such as "./a.test.ts", would protect nothing, and no rule below would say so.
+    const given = names(input.onto);
+    if (!input.checkFiles.every((c) => given.some((p) => (c.endsWith("/") ? p.startsWith(c) : p === c)))) throw new Error("a check file is not in the commit");
     // Counted before git builds anything, because each short entry can copy or edit a large file again.
     const entries = spawn(["apply", "--numstat", "-z", "-"], patch);
     if (entries.exitCode !== 0) return no("patch-unreadable");
@@ -121,7 +126,6 @@ export function runGate(input: GateInput, patch: Uint8Array): GateResult {
       }
       files.push({ path, isNew: oldMode === "000000" });
     }
-    const names = (id: string) => list(git(["ls-tree", "-r", "-z", "--name-only", id]));
     if (caseClash([...names(input.base), ...names(tree)])) return no("case-clash");
 
     // A name that holds the listed one counts, because "bun test a/b.test.ts" also runs x/a/b.test.ts,
