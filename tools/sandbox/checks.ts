@@ -84,7 +84,9 @@ async function hookTools(): Promise<{ git: string; sh: string; path: string }> {
 export async function runChecks(i: CheckInput): Promise<{ commit: string }> {
   const [name] = listedNames(i.identityHome), list = loadTerms(i.termsFile);
   if (!list.ok) throw setup();
-  const terms = list.terms, tools = await hookTools();
+  // The hooks search for a term letter by letter, so a blank around it or a hidden character would hide the bare word
+  // from them. They get a list of their own without those. It lies in the clone, because the push runs pre-push again.
+  const terms = list.terms.map((term) => stripHidden(term).trim()), termsFile = join(i.gitDir, "sandbox-terms.json"), tools = await hookTools();
   const dir = mkdtempSync(join(tmpdir(), "sandbox-checks-"));
 
   const envFor = (gitDir: string, index: string) => childEnv(process.env, {
@@ -111,8 +113,8 @@ export async function runChecks(i: CheckInput): Promise<{ commit: string }> {
   }
   // Without the key, the hooks skip the terms in silence.
   async function setTerms(env: Env): Promise<void> {
-    await git(env, ["config", "--local", TERMS_KEY, i.termsFile]);
-    if ((await git(env, ["config", "--local", "--type=path", "--get", TERMS_KEY])) !== i.termsFile) throw setup();
+    await git(env, ["config", "--local", TERMS_KEY, termsFile]);
+    if ((await git(env, ["config", "--local", "--type=path", "--get", TERMS_KEY])) !== termsFile) throw setup();
   }
   // commit-msg skips lines that start with "#" or two spaces, and git keeps them here, so it reads the message again without.
   async function commitMsg(env: Env, file: string, message: string): Promise<Said> {
@@ -136,11 +138,14 @@ export async function runChecks(i: CheckInput): Promise<{ commit: string }> {
       return hook(env, "pre-commit");
     };
     // The hook looks for names, emails and the names of the login and the machine first, so a term that holds one of them
-    // proves nothing about the terms. Nor does one listed with blanks around it, which loadTerms takes off and the hook
-    // does not. So the terms are planted one after the other, until the hook refuses one as a term.
+    // proves nothing about the terms, and the next one is planted. Any other answer counts. After "ok" above all, no
+    // later term may make up for the one that got through.
     const plantTerm = async (): Promise<Said> => {
-      for (const term of terms) if ((await staged("term.index", term)) === "term") return "term";
-      return "ok";
+      for (const term of terms) {
+        const said = await staged("term.index", term);
+        if (said !== "identity") return said;
+      }
+      return "identity";
     };
     const asMessage = async (text: string) => prePush(main, "canary", await git(main, ["commit-tree", "-p", base, empty], `${text}\n`), base);
     const planted: [Code, Promise<Said>][] = [
@@ -157,6 +162,11 @@ export async function runChecks(i: CheckInput): Promise<{ commit: string }> {
   }
 
   try {
+    try {
+      writeFileSync(termsFile, JSON.stringify({ terms }), { mode: 0o600 });
+    } catch {
+      throw setup();
+    }
     const asMessage = await canaries();
 
     const env = envFor(i.gitDir, "index");

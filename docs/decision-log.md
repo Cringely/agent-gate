@@ -142,3 +142,11 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: a copy in `checks.ts` of everything the hook looks for before the terms, for the same reason as above.
 - Accepted: with hooks that no longer find terms, a long list takes one hook run for each term before the run is refused.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: the hooks get their own copy of the term list (agent-harness-core #236)
+
+- Choice: `runChecks` writes the terms without blanks around them and without hidden characters into `sandbox-terms.json` in the runner's clone, and the hooks read that file. They search letter by letter, so a term listed with a blank behind it let the bare word through in a file.
+- Rejected: a refusal of such a list, because a stray blank would then stop every publish. The copy in the temporary folder, because the push runs `pre-push` again after that folder is gone.
+- Accepted: a second copy of a private list lies in the state folder, outside every checkout like the first.
+- Choice: only a term that `pre-commit` refuses as a name is passed over for the next one. This narrows the entry above, where a term that got through was passed over as well, although that is the fault the planted term is there to show.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.

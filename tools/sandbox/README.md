@@ -97,10 +97,10 @@ The git identity, the pinned clone, the term list, the diff limit, the required 
 `checks.ts` makes the commit from the gate's tree and holds it against the `pre-commit`, `commit-msg` and `pre-push` hooks of the operator's clone of agent-harness-core. Nothing calls it yet, and it has run only on made-up repositories.
 
 - Each run first plants a token, a name, a term and a session line in a throwaway repository. A hook that lets one through gives `canary-missed`, and so does one that refuses for another reason.
-- The operator's identity file has to list at least one name, and the term list at least one term that holds no listed name or email and neither the login name nor the machine name. The terms are planted one after the other until `pre-commit` refuses one as a term. When it refuses none, nothing is published.
-- Write the terms without blanks around them. The hooks look for those blanks too, so in a file they would miss the bare word.
+- The operator's identity file has to list at least one name, and the term list at least one term that holds no listed name or email and neither the login name nor the machine name. A term that `pre-commit` refuses as a name is passed over, and the next one is planted. When the first other term gets through, or there is none, nothing is published.
+- The hooks read a copy of the term list, `sandbox-terms.json` in the runner's clone, which each run writes again. In it the terms have no blanks around them and no hidden characters, because the hooks would look for those too and miss the bare word. The copy is as private as the list.
 - `vale` may not lie in the same folder as git or the shell, because `pre-commit` would then start it on the worker's text. That gives `check-setup`.
-- A listed name or email in the body gives `identity`. `pre-push` reads the body as the message of a commit in the throwaway repository, where the same search was proved. The publish tool looks for names as well, but only after the push.
+- A listed name or email in the body gives `identity`, and so does the login name or the machine name. `pre-push` reads the body as the message of a commit in the throwaway repository, where the same search was proved. The publish tool looks for names as well, but only after the push.
 - `fixtures/hooks/` holds copies of the hooks for the tests. When a hook's wording changes, the words in `checks.ts` that tell the refusals apart have to follow, or every run ends with `canary-missed`.
 
 ## The host scripts

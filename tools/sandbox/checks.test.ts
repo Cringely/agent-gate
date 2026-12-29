@@ -207,6 +207,20 @@ describe("a check that does not work", () => {
     expect(await codeOf(inputOf({ hooks: join(folder(), "missing") }))).toBe("canary-missed");
   }, LIMIT_MS);
 
+  // The library is there, so only the missing words tell these refusals from the one the canary waits for.
+  test.each([
+    ["pre-commit", (old: string) => old.replace(`if printf '%s\\n' "$secret_hits" | secret_unallowed_hit; then`, "$&\n  exit 1")],
+    ["pre-push", (old: string) => old.replace(LF, `${LF}exit 1${LF}`)],
+  ] as const)("a %s that refuses the planted fault and does not say why", async (name, change) => {
+    expect(await codeOf(inputOf({ hooks: hooksWith(name, change) }))).toBe("canary-missed");
+  }, LIMIT_MS);
+
+  test("a pre-commit that finds the last listed term only", async () => {
+    const hooks = hooksWith("pre-commit", (old) => old.replace(`${LF}personal_terms_state=$?${LF}`, `$&PERSONAL_TERMS=$(printf '%s' "$PERSONAL_TERMS" | tail -n 1)${LF}`));
+    expect(readFileSync(join(hooks, "pre-commit"), "utf8")).toContain("tail -n 1");
+    expect(await codeOf(inputOf({ hooks }))).toBe("canary-missed");
+  }, LIMIT_MS);
+
   // These hooks work on the throwaway repository and go wrong on the real one.
   const wrongOnClone = (name: string, code: number) => hooksWith(name, (old) => old.replace(LF, `${LF}case "$GIT_DIR" in *clone.git) exit ${code};; esac${LF}`));
   test.each([["pre-commit", 1, "secret"], ["pre-commit", 3, "check-setup"], ["commit-msg", 3, "check-setup"], ["pre-push", 1, "check-setup"]] as const)(
@@ -236,10 +250,10 @@ describe("a check that does not work", () => {
     expect(await codeOf({ ...input, parent: "1".repeat(40) })).toBe("check-setup");
   }, LIMIT_MS);
 
-  // pre-commit says "name" for the first four, and it looks for the last one with its blanks.
+  // pre-commit gives the reason "identity" for each of these.
   const unfit: [string, string][] = [
     ["a listed name", `${NAME} archive`], ["a listed email", `mail of ${EMAIL}`], ["the login name", "quagmire-login shed"],
-    ["the machine name", "quagmire-box shed"], ["blanks around it", `  ${SECOND_TERM}  `],
+    ["the machine name", "quagmire-box shed"],
   ];
   const machine = { USERNAME: "quagmire-login", COMPUTERNAME: "quagmire-box" };
   test.each(unfit)("a first term with %s does not stop the canaries", async (_, first) => {
@@ -250,12 +264,35 @@ describe("a check that does not work", () => {
     expect(await withEnv(machine, () => codeOf(inputOf({ termsFile: termsWith({ terms: unfit.map(([, term]) => term) }) })))).toBe("canary-missed");
   }, LIMIT_MS);
 
+  // The hooks search for a term letter by letter as their list has it.
+  test.each([
+    ["blanks around it", [`  ${SECOND_TERM}  `, TERM]], ["a tab behind it", [`${SECOND_TERM}${TAB}`, TERM]],
+    ["a blank behind it, after a good one", [TERM, `${SECOND_TERM} `]], ["a hidden character behind it", [TERM, `${SECOND_TERM}${ZWSP} `]],
+  ])("a term listed with %s is found without", async (_, terms) => {
+    expect(await codeOf(inputOf({ termsFile: termsWith({ terms }), files: { "docs/a.md": `the ${SECOND_TERM}, twice${LF}` } }))).toBe("term");
+  }, LIMIT_MS);
+
+  test("a list whose only term has blanks around it does not stop a clean change", async () => {
+    const input = inputOf({ termsFile: termsWith({ terms: [`  ${SECOND_TERM}  `] }) });
+    expect(await codeOf(input)).toBe("ok");
+    // The push starts pre-push once more, with the list that this key names.
+    const list = git(input.gitDir, ["config", "--local", "--get", "harness.personalTermsFile"]);
+    expect(JSON.parse(readFileSync(list, "utf8"))).toEqual({ terms: [SECOND_TERM] });
+  }, LIMIT_MS);
+
+  test("a clone that cannot take the list of terms", async () => {
+    const input = inputOf();
+    mkdirSync(join(input.gitDir, "sandbox-terms.json"));
+    expect(await codeOf(input)).toBe("check-setup");
+  }, LIMIT_MS);
+
   // Only there is git asked where it keeps its shell.
   test.skipIf(process.platform !== "win32")("a git that does not say where its shell is", async () => {
     const bin = folder(), input = inputOf();
     writeFileSync(join(bin, "git.cmd"), `@"%SystemRoot%\\System32\\ping.exe" -n 60 127.0.0.1 >nul${CR}${LF}`);
     const start = performance.now();
-    expect(await withEnv({ PATH: bin }, () => codeOf(input))).toBe("check-setup");
+    // System32 holds taskkill, which ends the ping as well.
+    expect(await withEnv({ PATH: `${bin}${delimiter}${join(process.env.SystemRoot!, "System32")}` }, () => codeOf(input))).toBe("check-setup");
     expect(performance.now() - start).toBeLessThan(40_000);
   }, LIMIT_MS);
 });
