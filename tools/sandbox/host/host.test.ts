@@ -328,7 +328,7 @@ test.each([
   ["with a machine attached", { [`net/${BRIDGE}/brif/fwpr902p0`]: "" }],
 ])("net-down leaves a bridge without its file alone, %s, and the rules too", (_what, more) => {
   const { "interfaces.d/sandbox": _, ...files } = UP;
-  const run = play("net-down.sh", "", NET, { ...files, ...more });
+  const run = play("net-down.sh", "", NET, { ...files, "nftables.d/sandbox-host.nft": FILES["sandbox-host.nft"]!, ...more });
   expect(run).toMatchObject({ code: 1, out: "", calls: [] });
   expect(run.has(`net/${BRIDGE}/address`) && run.has("nftables.d/sandbox-host.nft")).toBe(true);
 });
@@ -339,8 +339,34 @@ test("net-down goes by the bridge that was made, also from a folder that names a
   expect(run).toMatchObject({ code: 1, out: "", calls: [] });
   expect(run.has("nftables.d/sandbox-host.nft")).toBe(true);
 });
+test.each([
+  ["with nothing attached", {}],
+  ["with a machine attached", { [`net/${BRIDGE}/brif/fwpr902p0`]: "" }],
+])("net-down takes the name from the rules when the bridge's file is gone and the folder names another one, %s", (_what, more) => {
+  const { "interfaces.d/sandbox": _, ...files } = UP;
+  const run = play("net-down.sh", "", NET, { ...files, "nftables.d/sandbox-host.nft": FILES["sandbox-host.nft"]!, ...more }, { ...VALUES, SBX_BRIDGE: "vmbr8" });
+  expect(run).toMatchObject({ code: 1, out: "", calls: [] });
+  expect(run.err).toContain(Object.keys(more).length > 0 ? "still attached" : "without its file");
+  expect(run.has(`net/${BRIDGE}/address`) && run.has("nftables.d/sandbox-host.nft")).toBe(true);
+});
+const NO_TABLE = `nft() { echo "nft $*" >> "$at/calls"; return 1; }`;
+test.each([
+  ["a rules file that names no bridge", NO_TABLE, { "nftables.d/sandbox-host.nft": "x" }],
+  ["a rules file that names two", NO_TABLE, { "nftables.d/sandbox-host.nft": FILES["sandbox-host.nft"]! + FILES["sandbox-host.nft"]!.replaceAll(BRIDGE!, "vmbr8") }],
+  ["loaded rules and no file", "", {}],
+])("net-down leaves %s alone, because it cannot tell which bridge they are for", (_what, setup, files) => {
+  const run = play("net-down.sh", "", NET + setup, { ...NET_FILES, ...files });
+  expect(run).toMatchObject({ code: 1, out: "", err: expect.stringContaining("which bridge") });
+  expect(run.calls).not.toContain("nft delete table inet sandbox_host");
+  expect(run.has("nftables.d/sandbox-host.nft")).toBe("nftables.d/sandbox-host.nft" in files);
+});
+test("net-down goes by the folder's name when no file and no rules are left", () => {
+  const run = play("net-down.sh", "", NET + NO_TABLE, { ...NET_FILES, [`net/${BRIDGE}/address`]: "" });
+  expect(run).toMatchObject({ code: 1, out: "", err: expect.stringContaining("without its file") });
+  expect(play("net-down.sh", "", NET + NO_TABLE, NET_FILES)).toMatchObject({ code: 0, err: "" });
+});
 test("net-down clears what a stopped net-up left when there is no bridge", () => {
-  const run = play("net-down.sh", "", NET, { "nftables.d/sandbox-host.nft": "x" });
+  const run = play("net-down.sh", "", NET, { "nftables.d/sandbox-host.nft": FILES["sandbox-host.nft"]! });
   expect(run.code).toBe(0);
   expect(run.has("nftables.d/sandbox-host.nft")).toBe(false);
 });

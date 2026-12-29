@@ -11,9 +11,15 @@ stop() { echo "STOP $*" >&2; exit 1; }
 main() {
   local bridge
   [ "$(hostname)" = "@NODE@" ] || stop "this is not the host that host.env names"
-  # The bridge that was made. This folder may have been rendered again with another name.
+  # The bridge that was made. This folder may have been rendered again with another name, so the rules file comes next.
   bridge=$(sed -n 's/^iface \([^ ]*\) .*/\1/p' "$stanza" 2> /dev/null) || true
-  bridge=${bridge:-$SBX_BRIDGE}
+  [ -n "$bridge" ] || bridge=$(sed -n 's/^ *iifname "\([^"]*\)" oifname .*/\1/p' "$rules" 2> /dev/null) || true
+  if ! [[ $bridge =~ ^[A-Za-z0-9._-]+$ ]]; then
+    if [ -e "$rules" ] || nft list table inet sandbox_host > /dev/null 2>&1; then
+      stop "the rules are there, but no file says which bridge they are for, so they stay"
+    fi
+    bridge=$SBX_BRIDGE
+  fi
   if [ -e "$net/$bridge" ]; then
     if compgen -G "$net/$bridge/brif/*" > /dev/null; then stop "a machine is still attached to the bridge"; fi
     # Without its file, a bridge of that name is not ours.
