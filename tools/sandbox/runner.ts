@@ -201,6 +201,9 @@ export async function collect(d: Deps): Promise<CoordinatorLine> {
 
   save(d, { ...run, state: "collecting" });
   const closed = await d.remote.closeLease();
+  // An answer alone does not prove it. The numbers of an open lease are not final. The run stays "collecting", which can
+  // be repeated.
+  if (closed.state !== "closed") throw new SandboxError("gateway-down", "the lease stayed open after a close");
   // Another run or none: the broker was restarted, and what it counts now is not this run's.
   const lease = closed.run === run.id ? closed : { ...closed, succeeded: 0, refused: 0 };
   const held: RunRecord = { ...run, state: "collecting", lease: numbersOf(run, closed) };

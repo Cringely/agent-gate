@@ -199,6 +199,14 @@ describe("start", () => {
     expect(d.store.read().failedInARow).toBe(1);
     expect(readFileSync(inRunFolder("runner.log"), "utf8")).toMatch(/gateway-down|no answer/);
   });
+  test("giving up over a lease that stays open still stops the worker, and the next start sees the lease", async () => {
+    remote.broken.set("startJob", new SandboxError("worker-down"));
+    remote.closeLease = async () => remote.lease;
+    expect((await errorOf(start(d, task, null))).code).toBe("worker-down");
+    expect(host.vmStatus).toBe("stopped");
+    expect(d.store.read()).toMatchObject({ failedInARow: 1, run: { state: "failed", code: "worker-down" } });
+    await refuses(start(d, task, null), "lease-open");
+  });
   // The store takes whole cents only, and a save that is refused here would count no failure.
   test.each([[12_345.6, 1], [15_000, 2], [0.4, 0], [1e300, Number.MAX_SAFE_INTEGER]])("giving up over a lease that spent %d millionths of a dollar is saved as %d cents", async (spentMicroUsd, spentCents) => {
     remote.startJob = async () => { remote.lease = { ...remote.lease, spentMicroUsd, succeeded: 1, refused: 2 }; throw new SandboxError("worker-down"); };
@@ -360,6 +368,22 @@ describe("collect", () => {
     set({ run: null });
     await refuses(collect(d), "no-run");
   });
+  test.each([["starting", "not-started"], ["collected", "already-collected"], ["publishing", "already-collected"], ["published", "already-collected"], ["failed", "already-collected"]] as const)("a run that is %s refuses with %s and changes nothing", async (state, code) => {
+    set({ run: { ...run(), state } });
+    const before = d.store.read(), lease = remote.lease, kept = readdirSync(d.config.paths.stateDir, { recursive: true });
+    await refuses(collect(d), code);
+    expect(d.store.read()).toEqual(before); expect(remote.lease).toBe(lease); expect(order).toEqual(["leaseStatus"]);
+    expect(readdirSync(d.config.paths.stateDir, { recursive: true })).toEqual(kept);
+  });
+  test("a lease that stays open after the close ends collect before the worker is read, and it can be repeated", async () => {
+    const { closeLease } = remote;
+    remote.closeLease = async () => remote.lease;
+    const error = await errorOf(collect(d));
+    expect(error).toBeInstanceOf(SandboxError); expect(error.code).toBe("gateway-down");
+    expect(order).toEqual(["leaseStatus", "jobDone"]); expect(run()).toMatchObject({ state: "collecting", lease: null });
+    remote.closeLease = closeLease;
+    expect(await collect(d)).toMatchObject({ state: "collected", code: "ok", lease: "closed", succeeded: 5 });
+  });
   test("after a restart of the broker no model call counts", async () => {
     remote.lease = { ...NEVER };
     expect(await collect(d)).toMatchObject({ state: "failed", code: "no-model-call" }); failed();
@@ -451,6 +475,12 @@ describe("abandon", () => {
     await start(d, task, null); order.length = 0;
     remote.broken.set("closeLease", new SandboxError("gateway-down"));
     expect(await abandon(d)).toMatchObject({ state: "failed", code: "abandoned", lease: "unreachable", resetOk: true });
+    expect(posts()).toEqual(["stop", "rollback"]);
+  });
+  test("with a lease that stays open it does the rest and says so", async () => {
+    await start(d, task, null); order.length = 0;
+    remote.closeLease = async () => remote.lease;
+    expect(await abandon(d)).toMatchObject({ state: "failed", code: "abandoned", lease: "open", resetOk: true });
     expect(posts()).toEqual(["stop", "rollback"]);
   });
   test("a stop that fails does not keep it from the rollback, which switches the machine off itself", async () => {
