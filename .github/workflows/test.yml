@@ -16,7 +16,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   bun-test:
@@ -42,11 +42,11 @@ jobs:
 
   secret-scan:
     name: secret scan (Gitleaks)
-    # #251. The pre-commit token scan (#232) is the cheap first refusal and stays. This job covers
-    # what it cannot: secrets with no provider prefix, commit messages and touched paths, and any
-    # commit made with --no-verify or from a clone without the hook. It scans the pull request's
-    # own commit range, so master's existing history is never rescanned (a full-history baseline
-    # was clean when this job was added).
+    # #251. This repository tracks no pre-commit token scan. The one this job was written to back up
+    # (#232) belongs to agent-harness-core. This job covers provider tokens, secrets with no provider
+    # prefix, commit messages and touched paths. It scans the pull request's own commit range, so
+    # master's existing history is never rescanned (the clean full-history baseline taken when the
+    # job was written was of agent-harness-core, not of this repository).
     #
     # Pull requests only. On a push to master the range would be the merge, already scanned as
     # the pull request, so there is nothing for a push run to add.
