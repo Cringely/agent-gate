@@ -79,3 +79,12 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: the coordinator's line replaces a state or lease view that nobody planned with `failed` and `unreachable`, as it already does for an unknown code.
 - Rejected: checking only the state. Reading a damaged file as an empty store.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: how the Proxmox client reads the machine back (agent-harness-core #236)
+
+- Choice: after a rollback the client takes the snapshot the machine stands on from the snapshot list, whose entry `current` is the machine itself. By its code the config call returns the same value, but the 8.x API reference does not list it there.
+- Choice: `stop` also waits for its task and reads the machine back. A stop that failed gives the code `proxmox`, because the list of codes has none of its own for it.
+- Choice: a task gets 5 minutes by default. A rollback of the real disk has not been timed yet.
+- Why: the API answers at once with a task id, whatever becomes of the task. A machine that was not reset would carry one run's files into the next.
+- Rejected: comparing the whole config, because a rollback writes a new machine id each time. Trusting the task's `OK` alone.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.

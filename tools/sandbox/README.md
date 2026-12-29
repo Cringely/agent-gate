@@ -13,6 +13,7 @@ What is here now:
 - `host/` prepares the Proxmox host's network and machines and watches them. See "The host scripts".
 - `guard.ts`, `proc.ts` and `config.ts` are the first parts of the runner. See "The runner's config".
 - `states.ts`, `store.ts`, `verdict.ts` and `line.ts` hold what the runner decides, remembers and prints. See "The runner's store".
+- `proxmox.ts` rolls the worker's machine back, starts it and stops it. See "The Proxmox client".
 - `codes.ts`, `errors.ts` and `json.ts` are shared by the later parts.
 - `fakes.ts` holds local stand-ins for outside services, for tests.
 
@@ -50,6 +51,13 @@ The git identity, the pinned clone, the term list, the diff limit, the required 
 
 - `store.lock` beside it is there while a command runs. A crash leaves it, and every later command then refuses with `locked`. Delete it only after checking that no runner is alive.
 - A store file with a mistake refuses with `internal` and is left alone. Deleting it forgets the run, the failure count and the pull requests, so a later round on one of those is no longer possible.
+
+## The Proxmox client
+
+`proxmox.ts` talks to the Proxmox API with the token that `host/api-token.sh` makes, and needs no right beyond it. No command uses it yet, and it has only met the stand-in in `fakes.ts`.
+
+- `worker-locked` means that something on the host holds the machine. A rollback that failed leaves such a lock, and every later start then refuses. The token cannot clear it. Look at the task on the host first, then run `qm unlock <number>` there.
+- `caFile` holds the authority behind the host's certificate. The address in `url` has to be one that the certificate names.
 
 ## The host scripts
 
