@@ -1,0 +1,33 @@
+# Only while a machine is built. For the gateway, render.ts puts its own home address in place of BUILD_IP.
+[OPTIONS]
+enable: 1
+policy_in: DROP
+policy_out: DROP
+dhcp: 0
+ndp: 0
+radv: 0
+macfilter: 1
+ipfilter: 1
+layer2_protocols: ARP
+
+[IPSET ipfilter-net0]
+@BUILD_IP@
+
+[RULES]
+OUT DROP -i net0 -dest 0.0.0.0/8
+OUT DROP -i net0 -dest 10.0.0.0/8
+OUT DROP -i net0 -dest 100.64.0.0/10
+OUT DROP -i net0 -dest 127.0.0.0/8
+OUT DROP -i net0 -dest 169.254.0.0/16
+OUT DROP -i net0 -dest 172.16.0.0/12
+OUT DROP -i net0 -dest 192.168.0.0/16
+OUT DROP -i net0 -dest 224.0.0.0/3
+OUT DROP -i net0 -dest fe80::/10
+OUT DROP -i net0 -dest fc00::/7
+OUT DROP -i net0 -dest ff00::/8
+OUT DROP -i net0 -dest 2000::/3
+OUT ACCEPT -i net0 -source @BUILD_IP@ -p tcp -dport 80
+OUT ACCEPT -i net0 -source @BUILD_IP@ -p tcp -dport 443
+OUT ACCEPT -i net0 -source @BUILD_IP@ -p udp -dport 53
+OUT ACCEPT -i net0 -source @BUILD_IP@ -p tcp -dport 53
+IN ACCEPT -i net0 -source @WORKSTATION@ -p tcp -dport 22

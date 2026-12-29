@@ -1,0 +1,50 @@
+// Fills the host's own values into the templates and scripts of this folder.
+//   bun render.ts <host.env> <new folder>
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseEnv } from "node:util";
+
+export function render(template: string, values: Record<string, string>): string {
+  return template.replace(/@([A-Z][A-Z0-9_]*)@/g, (_, name: string) => {
+    if (!Object.hasOwn(values, name)) throw new Error(`${name} has no value`);
+    // The value stays out of the message, because it can be an address.
+    if (!/^[A-Za-z0-9._:/-]{1,64}$/.test(values[name]!)) throw new Error(`${name} has a value that is not allowed`);
+    return values[name]!;
+  });
+}
+
+export function readValues(text: string): Record<string, string> {
+  const names = [...text.matchAll(/^\s*([A-Za-z0-9_]+)\s*=/gm)].map((m) => m[1]!);
+  const twice = names.find((name, i) => names.indexOf(name) !== i);
+  if (twice !== undefined) throw new Error(`${twice} is there twice`);
+  return parseEnv(text) as Record<string, string>;
+}
+
+// Everything the host gets, by file name. The two machines are built at different addresses.
+export function renderAll(values: Record<string, string>): Record<string, string> {
+  const read = (name: string) => readFileSync(join(import.meta.dir, name), "utf8");
+  const files: Record<string, string> = { "pins.env": read("../image/pins.env") };
+  for (const name of readdirSync(import.meta.dir)) {
+    if (name.endsWith(".sh") || name.endsWith(".tmpl")) files[name.replace(/\.tmpl$/, "")] = render(read(name), values);
+  }
+  delete files["build.fw"];
+  files["build-worker.fw"] = render(read("build.fw.tmpl"), values);
+  files["build-gateway.fw"] = render(read("build.fw.tmpl"), { ...values, BUILD_IP: values.GATEWAY_HOME_IP! });
+  return files;
+}
+
+if (import.meta.main) {
+  const [env, out, ...more] = process.argv.slice(2);
+  if (env === undefined || out === undefined || more.length > 0) {
+    console.error("usage: bun render.ts <host.env> <new folder>");
+    process.exit(2);
+  }
+  try {
+    const files = renderAll(readValues(readFileSync(env, "utf8")));
+    mkdirSync(out);   // fails when it exists, so no old file can stay among the new ones
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(out, name), text);
+  } catch (error) {
+    console.error(`STOP ${(error as Error).message}`);
+    process.exit(1);
+  }
+}

@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# vm-finish.sh <gateway | worker>
+# Takes a machine that its setup script has shut down off the build network: no cloud-init, the final cards, the final
+# firewall file. The worker then gets the snapshot "clean", which every run starts from.
+set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/vm-build.sh"   # for its functions
+
+main() {
+  local cards said
+  machine "$@"
+  this_host
+  [ "$(qm config "$id" 2>> "$log" | sed -n 's/^name: //p')" = "sandbox-$1" ] || stop "vm-build.sh did not make this machine"
+  [ "$(qm status "$id" 2>> "$log")" = "status: stopped" ] || stop "the machine is not off"
+
+  # net0 stays on the home side of the gateway, because the gateway's network file goes by the slot of the card.
+  case "$1" in
+    gateway) cards=(--net0 @NIC_MODEL@,bridge=@HOME_BRIDGE@,firewall=1,tag=@VLAN_TAG@ --net1 @NIC_MODEL@,bridge=@SBX_BRIDGE@,firewall=1) ;;
+    worker) cards=(--net0 @NIC_MODEL@,bridge=@SBX_BRIDGE@,firewall=1) ;;
+  esac
+  quiet qm set "$id" --delete ide2,ciuser,ciupgrade,sshkeys,ipconfig0,nameserver "${cards[@]}" || stop "the machine could not be changed, see host.log"
+
+  cp "$here/$1.fw" "$firewall/$id.fw"
+  # A rule with a mistake is only skipped, so any warning counts. Without the file host-watch.sh starts nothing.
+  if ! said=$(pve-firewall compile 2>&1 > /dev/null) || [ -n "$said" ]; then
+    echo "$said" >> "$log"
+    rm -f "${firewall:?}/${id:?}.fw"
+    stop "the firewall's compiler warns, see host.log. The machine has no firewall file now, so do not start it"
+  fi
+  wait_firewall || stop "the firewall did not take up the machine's file"
+
+  if [ "$1" = worker ]; then
+    quiet bash "$here/api-token.sh" --rule || stop "the runner's rule could not be set, see host.log"
+    # Last, because the snapshot also holds the hardware.
+    quiet qm snapshot "$id" clean || stop "the snapshot could not be made, see host.log"
+  fi
+  echo "OK the $1 is finished"
+}
+
+# Sourced by the tests, run by a person as a script.
+[ "${BASH_SOURCE[0]}" != "$0" ] || main "$@"

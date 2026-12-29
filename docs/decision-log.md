@@ -29,3 +29,10 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Why: a mistake in the new settings would otherwise leave a machine nobody can enter. The script holds no private key, so it cannot log in by itself.
 - Rejected: only `sshd -t`, which accepts a file that locks everybody out. A throwaway key made by the script, which would prove that key and not the administrator's.
 - Drafted by: task worker. Decided by: task worker, as a reversible default the coordinator or operator may overturn.
+
+## 2026-12-29: the host scripts are rendered, and the watch compares whole firewall files (agent-harness-core #236)
+
+- Choice: `render.ts` fills the host's values into the scripts as well as the templates. The scripts refuse to run on a host with another name. `host-watch.sh` wants the machines' firewall files to equal the rendered ones byte for byte.
+- Why: `preflight.sh` is sent on stdin and has no file beside it to read, and one place then checks every value. The firewall file used during a build also says `enable: 1`, but lets a machine reach the whole public web, so looking for that line alone would let a half-finished gateway start.
+- Rejected: a values file that each script reads, which would be shell code from outside the repository run as root. Looking only for `enable: 1`.
+- Drafted by: task worker. Decided by: task worker, as a reversible default the coordinator or operator may overturn.
