@@ -9,6 +9,7 @@
 set -euo pipefail
 umask 077
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+. "$here/host-watch.sh"   # for table_loaded, and for LC_ALL=C
 firewall=/etc/pve/firewall
 log=$here/host.log
 
@@ -58,7 +59,8 @@ main() {
   [ "$disk" -le 60 ] || stop "WORKER_DISK_GB is over 60"
   [ -s "$here/admin.pub" ] || stop "admin.pub is missing"
   if systemctl is-active --quiet sandbox-watch.timer; then stop "the watch would switch this machine off. Run host-watch.sh timer-off first"; fi
-  nft list table inet sandbox_host > /dev/null 2>&1 || stop "the host's own rule is not loaded. Run net-up.sh first"
+  if systemctl is-active --quiet sandbox-net-undo.timer; then stop "the undo of net-up.sh is still armed and would take the host's own rule away"; fi
+  table_loaded || stop "the host's own rule is not loaded, or is not the one of this folder. Run net-down.sh and then net-up.sh"
   quiet pvesh get /cluster/nextid --vmid "$id" || stop "a machine with this number is there already"
   get_image
 

@@ -38,7 +38,7 @@ Everything in `host/` is for the Proxmox host. The files hold names such as `@WO
 
 `preflight.sh` goes to the host on stdin and writes nothing there. The others need the whole rendered folder at `/root/sandbox`, with the administrator's public key beside them as `admin.pub`. Start them with `bash`. Each one's first lines say what it does. The order is `net-up.sh`, then for each machine `vm-build.sh`, its setup script from `image/` and `vm-finish.sh`, then `api-token.sh`, `host-watch.sh start-gateway` and `host-watch.sh timer-on`.
 
-They print `OK` or `STOP` and no name or address of the host, except that `preflight.sh` gives the numbers of guests to restart and `api-token.sh` ends with the token's rights. What Proxmox itself printed is in `host.log` in that folder. `host-watch.sh` compares the machines' firewall files with the rendered ones, so a change has to be made in both places.
+They print `OK` or `STOP` and no name or address of the host, except that `preflight.sh` gives the numbers of guests to restart and `api-token.sh` ends with the token's rights. What Proxmox itself printed is in `host.log` in that folder. `host-watch.sh` compares the machines' firewall files and the host's own rule with the rendered ones, so a change has to be made in both places. After a render with another machine number or bridge, run `net-down.sh` and `net-up.sh` again.
 
 ## Run a capture
 

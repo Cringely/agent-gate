@@ -32,7 +32,7 @@ One entry per consequential choice, written when the choice is made. Entries nam
 
 ## 2026-12-29: the host scripts are rendered, and the watch compares whole firewall files (agent-harness-core #236)
 
-- Choice: `render.ts` fills the host's values into the scripts as well as the templates. The scripts refuse to run on a host with another name. `host-watch.sh` wants the machines' firewall files to equal the rendered ones byte for byte.
+- Choice: `render.ts` fills the host's values into the scripts as well as the templates. The scripts refuse to run on a host with another name, except `preflight.sh` and the plain `host-watch.sh`. `host-watch.sh` wants the machines' firewall files to equal the rendered ones byte for byte.
 - Why: `preflight.sh` is sent on stdin and has no file beside it to read, and one place then checks every value. The firewall file used during a build also says `enable: 1`, but lets a machine reach the whole public web, so looking for that line alone would let a half-finished gateway start.
 - Rejected: a values file that each script reads, which would be shell code from outside the repository run as root. Looking only for `enable: 1`.
 - Drafted by: task worker. Decided by: task worker, as a reversible default the coordinator or operator may overturn.

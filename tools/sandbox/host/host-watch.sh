@@ -11,14 +11,25 @@
 set -uo pipefail
 export LC_ALL=C
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-firewall=/etc/pve/firewall storage=/etc/pve/storage.cfg units=/etc/systemd/system
+firewall=/etc/pve/firewall storage=/etc/pve/storage.cfg units=/etc/systemd/system rules=/etc/nftables.d/sandbox-host.nft
 GATEWAY_ID=@GATEWAY_ID@ WORKER_ID=@WORKER_ID@ STORAGE=@STORAGE@
 POOL_LIMIT=${POOL_LIMIT:-80}
 
 stop() { echo "STOP $*" >&2; exit 1; }
 
-# All three rules of the table, not only its name.
-table_loaded() { [ "$(nft list table inet sandbox_host 2> /dev/null | grep -c ' drop$')" = 3 ]; }
+# By name, because the rules of an older render drop nothing of the machines in use. The file counts as well: the host
+# loads the rules from it at its next start.
+table_loaded() {
+  local loaded card
+  cmp -s "$here/sandbox-host.nft" "$rules" || return 1
+  loaded=$(nft list table inet sandbox_host 2> /dev/null | sed 's/ packets [0-9]* bytes [0-9]* / /') || return 1
+  # One at a time, because nft may list them in another order.
+  for card in @SBX_BRIDGE@ fwbr@WORKER_ID@i0 fwbr@GATEWAY_ID@i0 fwbr@GATEWAY_ID@i1; do
+    grep -q "iifname {.* \"$card\".*} counter drop$" <<< "$loaded" || return 1
+  done
+  grep -q 'iifname "@SBX_BRIDGE@" oifname != "@SBX_BRIDGE@" counter drop$' <<< "$loaded" &&
+    grep -q 'oifname "@SBX_BRIDGE@" iifname != "@SBX_BRIDGE@" counter drop$' <<< "$loaded"
+}
 
 # For half a minute, because a change to any machine on the host shows as "pending changes" for some seconds.
 firewall_runs() {
@@ -59,7 +70,7 @@ mail_root() { printf 'Subject: sandbox: %s\n\n%s\n' "$1" "$2" | sendmail -i root
 
 look() {
   local missing="" bad=0
-  table_loaded || missing+=" The host's own rule is not loaded."
+  table_loaded || missing+=" The host's own rule is not loaded, or is not the one of this folder."
   firewall_runs || missing+=" The firewall is off or warns."
   has_filter gateway "$GATEWAY_ID" || missing+=" The gateway's firewall file is not the finished one."
   has_filter worker "$WORKER_ID" || missing+=" The worker's firewall file is not the finished one."
@@ -80,7 +91,7 @@ look() {
 }
 
 start_gateway() {
-  table_loaded || stop "the host's own rule is not loaded, so the gateway stays off"
+  table_loaded || stop "the host's own rule is not loaded, or is not the one of this folder, so the gateway stays off"
   firewall_runs || stop "the firewall is off or warns, so the gateway stays off"
   has_filter gateway "$GATEWAY_ID" || stop "the gateway's firewall file is not the finished one, so the gateway stays off"
   qm start "$GATEWAY_ID" > /dev/null 2>&1 || stop "the gateway did not start"
@@ -121,5 +132,5 @@ main() {
   esac
 }
 
-# Sourced by the tests, run by the timer or a person as a script.
+# Sourced by vm-build.sh and the tests, run by the timer or a person as a script.
 [ "${BASH_SOURCE[0]}" != "$0" ] || main "$@"

@@ -174,7 +174,7 @@ dpkg() { [ "$1 $3" = "--compare-versions ge" ] && [ "$(printf '%s\\n' "$2" "$4" 
 pveversion() { echo "pve-manager/${o.pve ?? "9.1.4"}/abcdef (running kernel: 6.17.2-1-pve)"; }
 dpkg-query() { echo "${o.qemu ?? "11.1.3-7"}"; }
 qm() { case "$1" in
-  list) printf '%s\\n' '      VMID NAME                 STATUS     MEM(MiB)   BOOTDISK(GiB) PID' '       100 one                  ${o.state ?? "running"}    4096              32.00 41' '       102 two                  stopped    4096              32.00 0' ${o.more ?? ""} ;;
+  list) ${o.list ?? ":"}; printf '%s\\n' '      VMID NAME                 STATUS     MEM(MiB)   BOOTDISK(GiB) PID' '       100 one                  ${o.state ?? "running"}    4096              32.00 41' '       102 two                  stopped    4096              32.00 0' ${o.more ?? ""} ;;
   status) cat > /dev/null; printf '%s\\n' 'qmpstatus: running' 'running-qemu: ${o.running ?? "11.1.3"}' ;;
 esac; }
 readlink() { case "$1" in "$proc/41/exe") echo "${o.exe ?? "/usr/bin/qemu-system-x86_64"}" ;; "$proc/42/exe") echo 'x (deleted)' ;; esac; }
@@ -212,6 +212,7 @@ test.each([
   ["a guest whose QEMU cannot be read", { running: "" }, {}, "100"],
   ["a guest on a replaced build of the same QEMU version", { exe: "/usr/bin/qemu-system-x86_64 (deleted)" }, {}, "100"],
   ["a guest whose program cannot be read", { exe: "" }, {}, "100"],
+  ["a list of guests that cannot be read", { list: "return 1" }, {}, "guests"],
   ["the second of two guests", { more: "'       103 three                running    4096              32.00 42'" }, {}, ": 103"],
   ["a newer kernel that waits for a reboot", {}, { "boot/vmlinuz-6.17.10-1-pve": "" }, "kernel"],
   ["a processor without AVX2", {}, { "proc/cpuinfo": "flags\t\t: fpu avx\n" }, "AVX2"],
@@ -263,7 +264,7 @@ test("net-up arms its undo first, checks both files and brings up only the new b
   expect(run).toMatchObject({ code: 0, err: "" });
   quiet(run.out);
   expect(run.calls).toEqual([
-    `systemd-run --collect --on-active=300 --unit=sandbox-net-undo /bin/bash HERE/net-down.sh`,
+    `systemd-run --collect --on-active=300 --timer-property=AccuracySec=1s --unit=sandbox-net-undo /bin/bash HERE/net-down.sh`,
     `nft -c -f HERE/nftables.d/sandbox-host.nft`,
     `ifup -s ${BRIDGE}`,
     `ifup ${BRIDGE}`,
@@ -322,30 +323,61 @@ test.each([
   expect(run).toMatchObject({ code: 1, out: "", calls: [] });
   expect(run.has("nftables.d/sandbox-host.nft") && run.has("interfaces.d/sandbox")).toBe(true);
 });
-test("net-down never takes down a bridge that net-up did not make", () => {
+test.each([
+  ["with nothing attached", {}],
+  ["with a machine attached", { [`net/${BRIDGE}/brif/fwpr902p0`]: "" }],
+])("net-down leaves a bridge without its file alone, %s, and the rules too", (_what, more) => {
   const { "interfaces.d/sandbox": _, ...files } = UP;
-  const run = play("net-down.sh", "", NET, files);
+  const run = play("net-down.sh", "", NET, { ...files, ...more });
+  expect(run).toMatchObject({ code: 1, out: "", calls: [] });
+  expect(run.has(`net/${BRIDGE}/address`) && run.has("nftables.d/sandbox-host.nft")).toBe(true);
+});
+test("net-down goes by the bridge that was made, also from a folder that names another one", () => {
+  const other = { ...VALUES, SBX_BRIDGE: "vmbr8" };
+  expect(play("net-down.sh", "", NET, UP, other)).toMatchObject({ code: 0, calls: [`ifdown ${BRIDGE}`, "nft list table inet sandbox_host", "nft delete table inet sandbox_host"] });
+  const run = play("net-down.sh", "", NET, { ...UP, [`net/${BRIDGE}/brif/fwpr902p0`]: "" }, other);
+  expect(run).toMatchObject({ code: 1, out: "", calls: [] });
+  expect(run.has("nftables.d/sandbox-host.nft")).toBe(true);
+});
+test("net-down clears what a stopped net-up left when there is no bridge", () => {
+  const run = play("net-down.sh", "", NET, { "nftables.d/sandbox-host.nft": "x" });
   expect(run.code).toBe(0);
-  expect(run.has(`net/${BRIDGE}/address`)).toBe(true);
-  expect(run.calls).not.toContain(`ifdown ${BRIDGE}`);
+  expect(run.has("nftables.d/sandbox-host.nft")).toBe(false);
 });
 
 // vm-build.sh and vm-finish.sh. The image is a small file whose hash the test puts in pins.env.
 const IMAGE = "an image";
+// The host's rule as nft lists it: with counts, and with the four names in an order of its own.
+const listed = (rules: string) => rules.split("\n").slice(2).join("\n").replaceAll("counter drop", "counter packets 7 bytes 588 drop")
+  .replace(/\{ (".*") \}/, (_, names: string) => `{ ${names.split(", ").reverse().join(", ")} }`);
+const NFT = FILES["sandbox-host.nft"]!;
+const HOST_RULE = { table: listed(NFT), "nftables.d/sandbox-host.nft": NFT };
+const LOADED = `rules="$at/nftables.d/sandbox-host.nft"\nnft() { cat "$at/table"; }`;
+// One name or line changed at a time. The rules of an older render are whole, and name machines that are gone.
+const older = (name: string, value: string) => renderAll({ ...VALUES, [name]: value })["sandbox-host.nft"]!;
+const WRONG_RULE: [string, Record<string, string>][] = [
+  ...Object.entries({ WORKER_ID: "903", GATEWAY_ID: "904", SBX_BRIDGE: "vmbr8" }).map(([name, value]): [string, Record<string, string>] =>
+    [`the host's rule is of a render with another ${name}`, { table: listed(older(name, value)), "nftables.d/sandbox-host.nft": older(name, value) }]),
+  ...[...NFT.matchAll(/"[^"]+"(?=[, ]+["}])/g)].map(([name]): [string, Record<string, string>] =>
+    [`the loaded rule does not drop ${name}`, { ...HOST_RULE, table: listed(NFT.replace(name, '"other0"')) }]),
+  ...rows(NFT).filter((l) => l.endsWith(" drop")).map((line, i): [string, Record<string, string>] => [`the loaded table has lost rule ${i + 1}`, { ...HOST_RULE, table: listed(NFT.replace(line, "")) }]),
+  ["the file the host loads the rule from is an older one", { ...HOST_RULE, "nftables.d/sandbox-host.nft": older("WORKER_ID", "903") }],
+];
+test("there is a wrong rule for each of the four names and the three lines", () => expect(WRONG_RULE).toHaveLength(11));
 const PINS = `UBUNTU_RELEASE=release-1\nUBUNTU_SHA256=${new Bun.CryptoHasher("sha256").update(IMAGE).digest("hex")}\n`;
 const KEYS = "-----BEGIN SSH HOST KEY KEYS-----\nssh-ed25519 AAAA root@x\n-----END SSH HOST KEY KEYS-----\n";
 const VM = `
 firewall="$at/firewall"; mkdir -p "$firewall"
 qm() { echo "qm $*" >> "$at/calls"; echo "VM 902 at 192.0.2.10"; }
 pvesh() { :; }
-nft() { :; }
+${LOADED}
 systemctl() { return 3; }
 timeout() { shift; "$@"; }
 pve-firewall() { echo "pve-firewall $*, files: $(ls "$firewall")" >> "$at/calls"; echo 'Status: enabled/running'; }
 wget() { echo wget >> "$at/calls"; while [ "$1" != -O ]; do shift; done; printf '${IMAGE}' > "$2"; }
 socat() { echo "socat $*" >> "$at/calls"; cat "$at/serial"; }
 `;
-const VM_FILES = { "pins.env": PINS, "admin.pub": "ssh-ed25519 AAAA x\n", serial: `boot\n${KEYS}login:\n` };
+const VM_FILES = { ...HOST_RULE, "pins.env": PINS, "admin.pub": "ssh-ed25519 AAAA x\n", serial: `boot\n${KEYS}login:\n` };
 const MACHINES = [["gateway", VALUES.GATEWAY_ID!], ["worker", VALUES.WORKER_ID!]] as const;
 const option = (call: string, name: string) => call.split(" ").at(call.split(" ").indexOf(`--${name}`) + 1);
 test.each(MACHINES)("the build of the %s filters the machine before it starts", (role, id) => {
@@ -371,10 +403,12 @@ test("an image that is already here is checked too, and not fetched again", () =
 test.each([
   ["another image arrives", "wget() { while [ \"$1\" != -O ]; do shift; done; printf changed > \"$2\"; }", {}, VALUES],
   ["the number is taken", "pvesh() { return 1; }", {}, VALUES],
-  ["the watch still runs", "systemctl() { return 0; }", {}, VALUES],
+  ["the watch still runs", `systemctl() { [ "$*" = "is-active --quiet sandbox-watch.timer" ]; }`, {}, VALUES],
+  ["the undo of the bridge is still armed", `systemctl() { [ "$*" = "is-active --quiet sandbox-net-undo.timer" ]; }`, {}, VALUES],
   ["the host's own rule is missing", "nft() { return 1; }", {}, VALUES],
   ["the administrator's key is missing", "", { "admin.pub": "" }, VALUES],
   ["the worker's disk is over 60 GB", "", {}, { ...VALUES, WORKER_DISK_GB: "61" }],
+  ...WRONG_RULE.map(([what, files]): [string, string, Record<string, string>, typeof VALUES] => [what, "", files, VALUES]),
 ])("no machine is made when %s", (_what, setup, files, values) => {
   const run = play("vm-build.sh", "worker", VM + setup, { ...VM_FILES, ...files }, values);
   expect(run).toMatchObject({ code: 1, out: "" });
@@ -389,6 +423,11 @@ test.each([
   const run = play("vm-build.sh", "worker", `${VM}pve-firewall() { ${status}; }`, VM_FILES);
   expect(run).toMatchObject({ code: 1, out: "" });
   expect(run.calls.some((c) => c.startsWith("qm start"))).toBe(false);
+});
+test.each([["create", 0], ["disk", 0], ["start", 1]])("the build stops when qm %s fails", (verb, started) => {
+  const run = play("vm-build.sh", "worker", `${VM}qm() { echo "qm $*" >> "$at/calls"; [ "$1" != ${verb} ]; }`, VM_FILES);
+  expect(run).toMatchObject({ code: 1, out: "" });
+  expect(run.calls.filter((c) => c.startsWith("qm start"))).toHaveLength(started);
 });
 test("a first boot that shows no host keys is reported", () => {
   expect(play("vm-build.sh", "worker", VM, { ...VM_FILES, serial: "boot\n" })).toMatchObject({ code: 1, out: "", err: expect.stringContaining("host keys") });
@@ -439,6 +478,7 @@ test.each([
 test.each([
   ["the cards cannot be set", `eval "$(declare -f qm | sed '1s/qm/real_qm/')"; qm() { [ "$1" != set ] && real_qm "$@"; }`],
   ["the runner's rule cannot be set", "bash() { return 1; }"],
+  ["the firewall does not take up its file", "pve-firewall() { [ \"$1\" != status ] || echo 'Status: enabled/running (pending changes)'; }"],
 ])("the worker gets no snapshot when %s", (_what, setup) => {
   const run = finish("worker", setup);
   expect(run).toMatchObject({ code: 1, out: "" });
@@ -510,17 +550,16 @@ test("api-token refuses other arguments", () => {
 
 // host-watch.sh
 const W = VALUES.WORKER_ID, G = VALUES.GATEWAY_ID;
-const TABLE = FILES["sandbox-host.nft"]!.split("\n").slice(2).join("\n");
 const WATCH = `
 firewall="$at/firewall" storage="$at/storage.cfg" units="$at/units"; mkdir -p "$units"
-nft() { cat "$at/table"; }
+${LOADED}
 pve-firewall() { echo 'Status: enabled/running'; }
 lvs() { [ "\${!#}" = pve/data ] && echo '  50.00 3.00'; }
 qm() { echo "qm $*" >> "$at/calls"; [ "$1" != status ] || echo 'status: stopped'; }
 sendmail() { echo "sendmail $*" >> "$at/calls"; cat >> "$at/mail"; }
 systemctl() { echo "systemctl $*" >> "$at/calls"; }
 `;
-const WATCH_FILES = { table: TABLE, "storage.cfg": HOST_FILES["storage.cfg"], [`firewall/${W}.fw`]: FILES["worker.fw"]!, [`firewall/${G}.fw`]: FILES["gateway.fw"]! };
+const WATCH_FILES = { ...HOST_RULE, "storage.cfg": HOST_FILES["storage.cfg"], [`firewall/${W}.fw`]: FILES["worker.fw"]!, [`firewall/${G}.fw`]: FILES["gateway.fw"]! };
 const without = (name: string) => Object.fromEntries(Object.entries(WATCH_FILES).filter(([n]) => n !== name));
 const STOPPED = [`qm stop ${G} --skiplock 1`, `qm stop ${W} --skiplock 1`];
 test("the watch is quiet while all is well", () => {
@@ -530,7 +569,7 @@ test("the watch is quiet while all is well", () => {
 });
 const UNSAFE: [string, string, Record<string, string>][] = [
   ["nft fails", "nft() { return 1; }", WATCH_FILES],
-  ["the table has lost a rule", "", { ...WATCH_FILES, table: TABLE.replace(/.*iifname \{.*\n/, "") }],
+  ...WRONG_RULE.map(([what, files]): [string, string, Record<string, string>] => [what, "", { ...WATCH_FILES, ...files }]),
   ["the firewall is off", "pve-firewall() { echo 'Status: disabled/running'; }", WATCH_FILES],
   ["the firewall warns", "pve-firewall() { echo x >&2; echo 'Status: enabled/running'; }", WATCH_FILES],
   ["the gateway's file is missing", "", without(`firewall/${G}.fw`)],
@@ -576,7 +615,7 @@ test("the timer runs the watch every 15 minutes, and only once both machines are
   expect(run).toMatchObject({ code: 0, err: "", calls: ["systemctl daemon-reload", "systemctl enable --quiet --now sandbox-watch.timer"] });
   expect(rows(run.text("units/sandbox-watch.timer"))).toContain("OnCalendar=*:0/15");
   expect(rows(run.text("units/sandbox-watch.service"))).toContain(`ExecStart=/bin/bash HERE/host-watch.sh`);
-  expect(play("host-watch.sh", "timer-on", WATCH, without(`firewall/${W}.fw`))).toMatchObject({ code: 1, out: "", calls: [] });
+  for (const id of [G, W]) expect(play("host-watch.sh", "timer-on", WATCH, without(`firewall/${id}.fw`))).toMatchObject({ code: 1, out: "", calls: [] });
   expect(play("host-watch.sh", "timer-off", WATCH, WATCH_FILES)).toMatchObject({ code: 0, err: "", calls: ["systemctl disable --quiet --now sandbox-watch.timer"] });
 });
 test("host-watch refuses other arguments", () => {

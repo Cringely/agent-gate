@@ -39,7 +39,7 @@ main() {
   [ "$(hostname)" = "@NODE@" ] || stop "this is not the host that host.env names"
   if [ -e "$net/$SBX_BRIDGE" ] || [ -e "$stanza" ] || [ -e "$rules" ]; then stop "the bridge or one of its files is there already"; fi
   # Through bash, because a copy from Windows has lost the right to run.
-  systemd-run --collect --on-active=300 --unit=sandbox-net-undo /bin/bash "$here/net-down.sh" > /dev/null 2>&1 || stop "the undo could not be armed"
+  systemd-run --collect --on-active=300 --timer-property=AccuracySec=1s --unit=sandbox-net-undo /bin/bash "$here/net-down.sh" > /dev/null 2>&1 || stop "the undo could not be armed"
   mkdir -p "$(dirname "$stanza")" "$(dirname "$rules")"
   cp "$here/sandbox-host.nft" "$rules"
   stanza_file > "$stanza"
