@@ -9,7 +9,7 @@ export interface GatewayFacts { kind: CredentialKind; ageDays: () => number }
 export interface GatewayConfig { listen: string; port: number; kind: CredentialKind; builtAt: number }
 
 const RESPONSE_HEADERS = ["content-type", "retry-after", "x-should-retry", "request-id"];
-// Bodies being read at once. Eight of the largest size are 256 MB, and the gateway has 1 GB.
+// Bodies being read at once. Eight of the largest size are 32 MiB, and the broker may use 700 MB.
 const MAX_READING = 8;
 // The longest one body may take to arrive. A worker that is cut off in the middle of an upload sends no end, so without
 // a limit its eight places would stay taken for every later run. Ending the reads with the lease was rejected: a worker
@@ -108,6 +108,10 @@ export function brokerFetch(o: BrokerOptions): (req: Request) => Promise<Respons
       body = new Uint8Array(read);
     } finally { clearTimeout(timer); reading--; }
 
+    // Collects what the check of the body before this one left behind, which can be some 250 MB for a hostile body of
+    // 4 MiB. Bun does not do it in time on its own: without this line eight of them came within 4 MiB of the broker's
+    // memory limit. After the check would be too early, because the stack still points at what was parsed.
+    Bun.gc(true);
     const checked = checkRequest({ method: req.method, path: url.pathname, query: url.search, headers: req.headers, body }, o.rules);
     if (!checked.ok) { o.lease.refused(); return deny(o.rules.refusalStatus, checked.code, body.length); }
     const price = o.rules.models[checked.model]!;

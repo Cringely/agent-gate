@@ -51,5 +51,5 @@
     "content": ["type", "content"]
   },
   "maxTokens": 128000,
-  "maxBodyBytes": 33554432
+  "maxBodyBytes": 4194304
 }

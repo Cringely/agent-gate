@@ -1,3 +1,4 @@
+import { heapStats } from "bun:jsc";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { FakeProvider, messageStream } from "../fakes";
 import { Lease } from "./lease";
@@ -273,6 +274,24 @@ test("a control request that is not JSON or has wrong values is refused and open
     expect(res.status).toBe(409); expect(await res.json()).toEqual({ error: "bad-request" });
   }
   expect(lease.status().state).toBe("closed");
+});
+test("a body of 4 MiB is the largest that gets through", async () => {
+  lease.open({ ...ARGS, budgetUsd: 100 });
+  const sized = async (bytes: number) => { const req = post(); return new Request(req.url, { method: "POST", headers: req.headers, body: (await req.text()).padEnd(bytes) }); };
+  expect((await broker()(await sized(4 * 1024 * 1024))).status).toBe(200);
+  expect((await broker()(await sized(4 * 1024 * 1024 + 1))).status).toBe(RULES.refusalStatus);
+  expect(log.at(-1)).toMatchObject({ code: "body-size" });
+});
+test("what hostile bodies need while they are checked does not add up", async () => {
+  untouched = true; lease.open({ ...ARGS, maxFailures: 100 }); const fetch = broker();
+  const text = `{"x":[${Array(1_000_000).fill("{}").join(",")}]}`;
+  const seen: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    await fetch(new Request("http://broker/v1/messages?beta=true", { method: "POST", body: text }));
+    seen.push(heapStats().objectCount);
+  }
+  expect(log.map((e) => e.code)).toEqual(Array(4).fill("field"));
+  expect(Math.max(...seen)).toBeLessThan(1_500_000);
 });
 
 const CONFIG = { listen: "192.0.2.1", port: 8787, kind: "api-key", builtAt: "2026-12-29T00:00:00Z" };
