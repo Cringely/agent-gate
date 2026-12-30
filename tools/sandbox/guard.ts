@@ -1,6 +1,7 @@
 // What has to hold before the runner does anything: which variables a child may see, where it runs from, which
-// commit it is, and where the operator's files may lie. Everything here but childEnv's extra and
-// requireCurrentCheckout is copied from agent-harness-core at 69bccf89127916a7d2ab094b197104388307d6c0. Above each
+// commit it is, and where the operator's files may lie. This repository's own are childEnv's
+// extra, plain, searched and requireCurrentCheckout. The rest is copied from agent-harness-core, TOKEN_RE at
+// bb50244ced89f4c20fc330210d4b18eb76c03171 and everything else at 69bccf89127916a7d2ab094b197104388307d6c0. Above each
 // part stands the file it came from. A refusal there with a text of its own is a code here, and a comment says where
 // a check is stricter than its source.
 import { closeSync, existsSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync } from "node:fs";
@@ -161,7 +162,7 @@ const TOKEN_RE = new RegExp([
 ].map((part) => part.source).join("|"), "m");
 export const holdsToken = (text: string): boolean => TOKEN_RE.test(stripHidden(text));
 
-// Not copied. The text with one plain blank for any white space, wide letters made plain and hidden characters gone. A line
+// Of this repository. The text with one plain blank for any white space, wide letters made plain and hidden characters gone. A line
 // break of any kind counts as white space, also one that stripHidden would take out, and the next line character does too.
 export const plain = (text: string) => stripHidden(text.normalize("NFKC").replace(/[\s\x85]/g, " ")).replace(/ +/g, " ").trim();
 // The forms in which a text is searched for terms and tokens, and in which a listed term is looked for. The last one is for a
