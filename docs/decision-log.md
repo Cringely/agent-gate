@@ -159,3 +159,10 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: a hook in Proxmox that stops such a start, for now. It is the better answer, but it needs a storage for snippets on the host and has to be tried there.
 - Accepted: a change to the firewall of any machine on the host that takes longer than half a minute to settle now stops the sandbox more often.
 - Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: harness.tar has to match a hash in worker.env (agent-harness-core #236)
+
+- Choice: the operator takes the hash of `harness.tar` where the file is made and puts it into `worker.env`. The build stops when the file on the machine has another one.
+- Why: the file is copied by hand onto a machine with internet access, and what is in it runs beside the agent. Nothing noticed an old, cut or changed copy.
+- Rejected: a hash in `pins.env`, because agent-harness-core changes far more often than this repository, and its commits are the operator's own.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.

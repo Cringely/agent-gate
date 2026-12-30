@@ -60,7 +60,8 @@ function copy(change: (pins: string) => string = (p) => p, inputs: Record<string
   for (const [name, text] of Object.entries(inputs)) writeFileSync(join(dir, name), text);
   return join(dir, script).replaceAll("\\", "/");
 }
-const NET = "GATEWAY_SBX_IP=192.0.2.1\nBROKER_PORT=8080\nWORKER_IP=192.0.2.2\nSBX_PREFIX=24\n";
+const HARNESS = new Bun.CryptoHasher("sha256").update("x").digest("hex");
+const NET = `GATEWAY_SBX_IP=192.0.2.1\nBROKER_PORT=8080\nWORKER_IP=192.0.2.2\nSBX_PREFIX=24\nHARNESS_SHA256=${HARNESS}\n`;
 
 test("pins.env holds a hash for each download", () => {
   expect(HASHES).toEqual(["UBUNTU_SHA256", "BUN_SHA256", "CLAUDE_SHA256", "PWSH_SHA256", "PESTER_SHA256"]);
@@ -87,6 +88,8 @@ test.each([
   ["a missing name", NET.replace(/WORKER_IP=.*\n/, ""), "WORKER_IP in worker.env is not valid"],
   ["a whole network where a prefix length belongs", NET.replace("PREFIX=24", "PREFIX=192.0.2.0/24"), "SBX_PREFIX in worker.env is not valid"],
   ["an address that cannot be", NET.replace("192.0.2.2", "192.0.2.256"), "WORKER_IP in worker.env is not valid"],
+  ["a hash that is cut short", NET.replace(HARNESS, HARNESS.slice(1)), "HARNESS_SHA256 in worker.env is not valid"],
+  ["no hash for harness.tar", NET.replace(/HARNESS_SHA256=.*\n/, ""), "HARNESS_SHA256 in worker.env is not valid"],
   ["a port that cannot be", NET.replace("8080", "65536"), "BROKER_PORT in worker.env is not valid"],
 ])("the build refuses worker.env with %s", (_what, env, said) => {
   expect(bash(copy(undefined, { "worker.env": env }), "api-key")).toEqual({ code: 1, out: "", err: `STOP ${said}\n` });
@@ -101,12 +104,13 @@ const field = (b: Buffer) => Buffer.concat([Buffer.from([0, 0, 0, b.length]), b]
 const key = (fill: number) => `ssh-ed25519 ${Buffer.concat([field(Buffer.from("ssh-ed25519")), field(Buffer.alloc(32, fill))]).toString("base64")}`;
 const KEY = `${key(0)}\n`;
 // Runs main as the given user. It cannot get past the look at the processor, so nothing is built even as root.
-function mainAs(uid: number, key: string) {
-  const script = copy(undefined, { "worker.env": NET, "runner.pub": key, "harness.tar": "x" });
+function mainAs(uid: number, key: string, harness = "x") {
+  const script = copy(undefined, { "worker.env": NET, "runner.pub": key, "harness.tar": harness });
   writeFileSync(join(script, "../../broker/probe.ts"), "x");
   return bash("-c", `. '${script}'; id() { echo ${uid}; }; check_cpu() { stop "at the processor"; }; main api-key`).err;
 }
 test("the build goes on as root with one public key", () => expect(mainAs(0, KEY)).toBe("STOP at the processor\n"));
+test("the build refuses another harness.tar than the one worker.env names", () => expect(mainAs(0, KEY, "y")).toBe("STOP harness.tar is not the file that worker.env names\n"));
 test("the build refuses to run without root", () => expect(mainAs(1000, KEY)).toBe("STOP this needs root\n"));
 test.each([["two keys", KEY + KEY], ["two keys and no last line end", KEY + KEY.trimEnd()], ["something else", "no key\n"]])("the build refuses a runner.pub with %s", (_what, key) => {
   expect(mainAs(0, key)).toEndWith("STOP runner.pub is not one public key\n");

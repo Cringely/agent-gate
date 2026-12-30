@@ -5,7 +5,8 @@
 # gateway-setup.sh gets. It changes nothing here: the dummy is in ANTHROPIC_AUTH_TOKEN for both kinds.
 #
 # Needs tools/sandbox as it is in the repository, with three more files beside this script:
-#   worker.env    GATEWAY_SBX_IP, BROKER_PORT, WORKER_IP and SBX_PREFIX (a length, such as 24), one NAME=value a line.
+#   worker.env    GATEWAY_SBX_IP, BROKER_PORT, WORKER_IP, SBX_PREFIX (a length, such as 24) and HARNESS_SHA256 (of
+#                 harness.tar, taken where that file was made), one NAME=value a line.
 #   runner.pub    the runner's public SSH key
 #   harness.tar   git archive of agent-harness-core's master
 set -euo pipefail
@@ -38,6 +39,7 @@ read_env() {
     case "$name" in
       *_PORT) form='[1-9][0-9]{0,4}' most=65535 ;;
       *_PREFIX) form='[1-9][0-9]?' most=32 ;;
+      *_SHA256) form='[0-9a-f]{64}' ;;
       *_HOST) form='[A-Za-z0-9.-]{1,64}' ;;
       *) form="$octet(\.$octet){3}" ;;
     esac
@@ -224,8 +226,10 @@ main() {
     exit 2
   fi
   read_pins
-  read_env worker.env GATEWAY_SBX_IP BROKER_PORT WORKER_IP SBX_PREFIX
+  read_env worker.env GATEWAY_SBX_IP BROKER_PORT WORKER_IP SBX_PREFIX HARNESS_SHA256
   need_files runner.pub harness.tar ../broker/probe.ts sbx claude.args claude.env preamble.txt
+  # It ends up beside the agent and shapes what it does, and it came here by hand.
+  echo "$HARNESS_SHA256  $here/harness.tar" | sha256sum --check - > /dev/null 2>&1 || stop "harness.tar is not the file that worker.env names"
   need_one_key runner.pub
   [ "$(id -u)" = 0 ] || stop "this needs root"
   check_cpu /proc/cpuinfo
