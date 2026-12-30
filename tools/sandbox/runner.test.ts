@@ -294,6 +294,12 @@ describe("start", () => {
     expect(order).not.toContain("openLease"); expect(order).not.toContain("put base.tar");
     expect(host.vmStatus).toBe("stopped");
     expect(run()).toMatchObject({ state: "failed", code: "probe-answered" });
+    expect(readFileSync(inRunFolder("runner.log"), "utf8")).toEndWith(`Z start stopped at the ${which}'s probe: probe-answered${LF}`);
+  });
+  test("a worker that somebody locks after the first look is named in the log with its step", async () => {
+    d.proxmox = { needUnlocked: async () => {}, rollback: async () => { throw new SandboxRefusal("worker-locked"); }, start: async () => {}, stop: async () => {} };
+    await refuses(start(d, task, null), "worker-locked");
+    expect(readFileSync(inRunFolder("runner.log"), "utf8")).toEndWith(`Z start stopped at the worker's reset: worker-locked${LF}`);
   });
   // The reset takes minutes, and the device can go off in them.
   test.each<[string, () => Promise<"refused" | "blocked">]>([
@@ -306,6 +312,7 @@ describe("start", () => {
     for (const name of ["probeGateway", "put base.tar", "openLease"]) expect(order).not.toContain(name);
     expect(host.vmStatus).toBe("stopped");
     expect(d.store.read()).toMatchObject({ failedInARow: 1, run: { state: "failed", code: "probe-target" } });
+    expect(readFileSync(inRunFolder("runner.log"), "utf8")).toEndWith(`Z start stopped at the call of the home device: probe-target${LF}`);
   });
   test.each<[string, Partial<LeaseStatus>]>([["closed", { state: "closed" }], ["another run's", { run: "f".repeat(12) }]])("a lease that is %s after the open stops the start before the job", async (_name, change) => {
     const open = remote.openLease;

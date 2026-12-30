@@ -12,8 +12,8 @@ What is here now:
 - `image/gateway-setup.sh` builds the gateway. See "The gateway image".
 - `host/` prepares the Proxmox host's network and machines and watches them. See "The host scripts".
 - `cli.ts` and `runner.ts` are the runner's commands. See "Run a task".
-- `guard.ts`, `proc.ts` and `config.ts` hold what the runner checks first. See "The runner's config".
-- `states.ts`, `store.ts`, `verdict.ts` and `line.ts` hold what the runner decides, remembers and prints. See "The runner's store".
+- `config.ts` reads the runner's config. See "The runner's config". `guard.ts` and `proc.ts` hold what it checks first and how it starts another program, and their first lines say more.
+- `store.ts` holds what the runner remembers. See "The runner's store". `states.ts` says which command may run when, `verdict.ts` judges a run, and `line.ts` prints the one line. Their first lines say more.
 - `proxmox.ts` rolls the worker's machine back, starts it and stops it. See "The Proxmox client".
 - `remote.ts` sends the gateway and the worker their commands over SSH. See "SSH to the machines".
 - `checks.ts` runs the git hooks and a few checks of its own on a change before it is pushed. See "Checks before the push".
@@ -115,7 +115,7 @@ The git identity, the pinned clone, the term list, the diff limit, the required 
 
 `proxmox.ts` talks to the Proxmox API with the token that `host/api-token.sh` makes, and needs no right beyond it. It has only met the stand-in in `fakes.ts`.
 
-- `worker-locked` means that something on the host holds the machine. A rollback that failed leaves such a lock, and every later start then refuses before it puts a run on file. The token cannot clear it. Look at the task on the host first, then run `qm unlock <number>` there.
+- `worker-locked` means that something on the host holds the machine. A rollback that failed part way can leave such a lock, and every later start then refuses before it puts a run on file. The token cannot clear it. Look at the task on the host first, then run `qm unlock <number>` there.
 - `caFile` holds the authority behind the host's certificate. The address in `url` has to be one that the certificate names.
 
 ## SSH to the machines

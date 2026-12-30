@@ -271,18 +271,24 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
   mkdirSync(d.runDir(run.id), { recursive: true });
   writeFileSync(join(d.runDir(run.id), "task.json"), JSON.stringify(task));
   save(d, run);   // before the first effect
-  let opened: LeaseStatus;
+  let opened: LeaseStatus, step = "the worker's reset";
   try {
     await d.proxmox.rollback();
     await d.proxmox.start();
     await d.remote.waitForWorker(WORKER_START_LIMIT_MS);
+    step = "the look at the worker's files";
     if ((await d.remote.workerFiles()) !== filesHash("worker")) {
       log(d, run, "the worker was built from other files than this checkout holds, so build it again");
       throw new SandboxRefusal("tool-stale");
     }
+    // Two firewalls stand behind the two probes, so the log says which one.
+    step = "the worker's probe";
     if ((await d.remote.probeWorker()) !== "blocked") throw new SandboxRefusal("probe-answered");
+    step = "the call of the home device";
     await needHomeDevice(d);   // once more, because the reset took minutes
+    step = "the gateway's probe";
     if ((await d.remote.probeGateway()) !== "blocked") throw new SandboxRefusal("probe-answered");
+    step = "the handover";
     await d.remote.put("base.tar", source.tar);
     await d.remote.put("task.json", jobFile(d.config, task));
     if (pr !== null) await d.remote.put("feedback.txt", await d.feedback(pr, source.onto));
@@ -290,6 +296,8 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
     if (opened.state !== "open" || opened.run !== run.id) throw new SandboxError("gateway-down", "after the open the gateway names no open lease of this run");
     await d.remote.startJob();
   } catch (error) {
+    // cli.ts writes down an error, and a refusal only here.
+    if (error instanceof SandboxRefusal) log(d, run, `start stopped at ${step}: ${error.code}`);
     await giveUp(d, run, error);
     throw error;
   }
