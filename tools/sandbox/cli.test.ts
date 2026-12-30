@@ -37,6 +37,7 @@ beforeAll(() => {
   writeFileSync(script, `exec git upload-pack '${slashes(checkout)}'${LF}`);
   git(checkout, "config", "core.sshCommand", `sh '${slashes(script)}'`);
   git(checkout, "config", "ssh.variant", "simple");
+  git(checkout, "config", "http.proxy", "http://127.0.0.1:1");
   git(checkout, "remote", "add", "origin", "git@github.com:Cringely/agent-gate.git");
 });
 
@@ -487,6 +488,12 @@ describe("publish", () => {
     expect(asked.map(({ login }) => login)).toEqual([null]); expect(noted).toEqual(["the push ended with exit 128"]);
     git(join(state, "repo.git"), "config", "remote.origin.url", ADDRESS);
     expect(await tools.push(base, BRANCH, true, TOKEN)).toBe(true); expect(noted).toHaveLength(1);
+  }), LONG);
+  test("the account's name is no part of the helper's shell code", () => inside(async () => {
+    const ghUser = `x"; echo ran >> '${slashes(join(dir, "ran"))}'; echo "$(echo ran >> '${slashes(join(dir, "ran"))}')`;
+    const tools = openPublishTools(config, { owner: { ...readBorrowed(config).owner, ghUser }, toolClone: clone } as Borrowed, () => {});
+    expect(await tools.push(base, BRANCH, true, TOKEN)).toBe(true);
+    expect(read("ran")).toBe(""); expect(asked.at(-1)!.login === `Basic ${Buffer.from(`${ghUser}:${TOKEN}`).toString("base64")}`).toBe(true);
   }), LONG);
   test("a push that cannot be started says so", () => inside(async (tools) => {
     rmSync(state, { recursive: true });
