@@ -161,9 +161,12 @@ const TOKEN_RE = new RegExp([
 ].map((part) => part.source).join("|"), "m");
 export const holdsToken = (text: string): boolean => TOKEN_RE.test(stripHidden(text));
 
-// Not copied. The text as the publish tool searches it for names: one plain blank for any white space, wide letters made plain and hidden
-// characters gone.
-export const plain = (text: string) => stripHidden(text.normalize("NFKC")).replace(/\s+/g, " ").trim();
+// Not copied. The text with one plain blank for any white space, wide letters made plain and hidden characters gone. A line
+// break of any kind counts as white space, also one that stripHidden would take out, and the next line character does too.
+export const plain = (text: string) => stripHidden(text.normalize("NFKC").replace(/[\s\x85]/g, " ")).replace(/ +/g, " ").trim();
+// The forms in which a text is searched for terms and tokens, and in which a listed term is looked for. The last one is for a
+// word split by a character that counts as white space and does not show.
+export const searched = (text: string) => [text, plain(text), plain(stripHidden(text))];
 
 export type TermsLoad = { ok: true; terms: string[] } | { ok: false; reason: string };
 

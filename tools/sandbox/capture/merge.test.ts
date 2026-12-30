@@ -49,6 +49,7 @@ test.each<[string, object]>([
   ["a header name", { ...PLAIN, headers: ["x-moonflower-id"] }],
   ["a model id", { ...PLAIN, models: ["claude-MoonFlower-1"] }],
   ["a beta value", { ...PLAIN, betas: ["moonflower-2025-01-01"] }],
+  ["a model id, with two blanks in the term", { ...PLAIN, models: ["quagmire  example"] }],
   ["a type string", { ...PLAIN, blocks: { moonflower_block: ["type"] } }],
   ["a name inside a block", { ...PLAIN, blocks: { text: ["moonflower"] } }],
 ])("a listed term in %s is refused", (_, planted) => {

@@ -151,6 +151,8 @@ describe("what is refused", () => {
     ["a listed email in the body, in wide letters", () => ({ body: `Ask ${wide(EMAIL)}.` }), "identity"],
     ["a term in the title, with two blanks", () => ({ title: `docs: the ${TERM.replace(" ", "  ")}` }), "term"],
     ["a term in the body, over two lines", () => ({ body: `For the ${TERM.replace(" ", LF)}.` }), "term"],
+    ["a term in the title, split by a line separator", () => ({ title: `docs: the ${TERM.replace(" ", String.fromCharCode(0x2028))}` }), "term"],
+    ["the name in the body, split by a line separator", () => ({ body: `Thanks to ${NAME.replace(" ", String.fromCharCode(0x2028))}.` }), "identity"],
     ["a token in a path", () => ({ files: { [`docs/${TOKEN}.md`]: `x${LF}` } }), "secret"],
     ["a listed email in the body", () => ({ body: `Ask ${EMAIL}.` }), "identity"],
     ["a term in a file", () => ({ files: { "docs/a.md": `the ${SECOND_TERM}${LF}` } }), "term"],
@@ -259,7 +261,7 @@ describe("a check that does not work", () => {
   // The hooks search for a term letter by letter as their list has it.
   test.each([
     ["blanks around it", [`  ${SECOND_TERM}  `, TERM]], ["a tab behind it", [`${SECOND_TERM}${TAB}`, TERM]],
-    ["a blank behind it, after a good one", [TERM, `${SECOND_TERM} `]], ["a hidden character behind it", [TERM, `${SECOND_TERM}${ZWSP} `]],
+    ["two blanks in it", [SECOND_TERM.replace(" ", "  "), TERM]], ["a blank behind it, after a good one", [TERM, `${SECOND_TERM} `]], ["a hidden character behind it", [TERM, `${SECOND_TERM}${ZWSP} `]],
   ])("a term listed with %s is found without", async (_, terms) => {
     expect(await codeOf(inputOf({ termsFile: termsWith({ terms }), files: { "docs/a.md": `the ${SECOND_TERM}, twice${LF}` } }))).toBe("term");
   }, LIMIT_MS);

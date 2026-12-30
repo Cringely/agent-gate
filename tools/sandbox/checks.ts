@@ -8,7 +8,7 @@ import type { Code } from "./codes";
 import type { Borrowed } from "./config";
 import { SandboxRefusal } from "./errors";
 import { stripHidden } from "./gate/gate";
-import { childEnv, containsTerm, holdsToken, loadTerms, plain } from "./guard";
+import { childEnv, containsTerm, holdsToken, loadTerms, plain, searched } from "./guard";
 import { isRecord } from "./json";
 import { runBounded } from "./proc";
 
@@ -74,8 +74,9 @@ export async function runChecks(i: CheckInput): Promise<{ commit: string }> {
   const [name] = listedNames(i.identityHome), list = loadTerms(i.termsFile);
   if (!list.ok) throw setup();
   // The hooks search for a term letter by letter, so a blank around it or a hidden character would hide the bare word
-  // from them. They get a list of their own without those. It lies in the clone, because the push runs pre-push again.
-  const terms = list.terms.map((term) => stripHidden(term).trim()), termsFile = join(i.gitDir, "sandbox-terms.json"), tools = await hookTools();
+  // from them, and so would two blanks in it. They get a list of their own without those. It lies in the clone, because the push
+  // runs pre-push again.
+  const terms = [...new Set(list.terms.flatMap((term) => [stripHidden(term).trim(), plain(term)]))], termsFile = join(i.gitDir, "sandbox-terms.json"), tools = await hookTools();
   const dir = mkdtempSync(join(tmpdir(), "sandbox-checks-"));
 
   const now = `@${Math.floor(Date.now() / 1000)} +0000`;
@@ -178,10 +179,10 @@ export async function runChecks(i: CheckInput): Promise<{ commit: string }> {
 
     // No hook sees the body on its way out, and the hooks saw the title only as it is written. After the push it is too late to
     // find a name in either.
-    refuse(await asMessage([i.body, stripHidden(i.body), plain(i.title), plain(i.body)].join("\n")), "check-setup");
+    refuse(await asMessage([i.title, i.body].flatMap(searched).join("\n")), "check-setup");
     // The terms and tokens are looked for here without hidden characters in between. pre-commit looks for no token in a path.
-    for (const text of [i.title, i.body, i.branch, ...i.paths].flatMap((text) => [text, plain(text)])) {
-      if (terms.some((term) => containsTerm(text, term))) throw new SandboxRefusal("term");
+    for (const text of [i.title, i.body, i.branch, ...i.paths].flatMap(searched)) {
+      if (list.terms.flatMap(searched).some((term) => containsTerm(text, term))) throw new SandboxRefusal("term");
       if (holdsToken(text)) throw new SandboxRefusal("secret");
     }
     if (CLOSING_KEYWORD_RE.test(i.title)) throw new SandboxRefusal("closing-keyword");
