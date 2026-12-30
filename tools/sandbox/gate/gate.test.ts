@@ -160,7 +160,7 @@ const withBunfig = (text: string, mode?: string) => commit(base, [{ path: "bunfi
 const gateOnto = (start: string) => gate(patchOf([{ path: "docs/a.md", content: "two\n" }], start), { onto: start, base: start });
 const LISTED = `"./test/preload-allowlist.ts"`;
 test.each([
-  ["nothing", `[test]\nroot = "test"\n`], ["one listed file", `[test]\npreload = ${LISTED}\n`], ["a list", `# why\r\n[test]\r\npreload = [${LISTED}]\r\n`], ["a listed file at the top", `preload = [${LISTED}]\n`],
+  ["nothing", `# not yet\n`], ["one listed file", `[test]\npreload = ${LISTED}\n`], ["a list", `# why\r\n[test]\r\npreload = [${LISTED}]\r\n`], ["a listed file at the top", `preload = [${LISTED}]\n`],
 ])("a bunfig.toml that preloads %s does not stop the gate", (_n, text) => expect(gateOnto(withBunfig(text))).toBe("ok"));
 test.each([
   ["another file", `[test]\npreload = ["./test/other.ts"]\n`],
@@ -177,7 +177,6 @@ test.each([
   ["a package", `[test]\npreload = ["test/preload-allowlist.ts"]\n`],
   ["an empty name", `[test]\npreload = ""\n`],
   ["a number", `[test]\npreload = 5\n`],
-  ["a table", `[test.preload]\nfile = ${LISTED}\n`],
 ])("a bunfig.toml that preloads %s stops the gate", (_n, text) => expect(() => gateOnto(withBunfig(text))).toThrow("a preloaded file is not in refused.json"));
 test.each([
   ["is not TOML", () => withBunfig("[test]\npreload = [\n")],
@@ -185,6 +184,30 @@ test.each([
   ["is a link", () => withBunfig("test/other.toml", "120000")],
   ["is not UTF-8", () => commit(base, [{ path: "bunfig.toml", content: new Uint8Array([0x23, 0xff, 0x0a]) }])],
 ])("a bunfig.toml that %s stops the gate", (_n, start) => expect(() => gateOnto(start())).toThrow());
+test.each([
+  ["package.json", `// why\n{ "name": "t", "private": true, "scripts": { "check": "bun test", }, }`], ["docs/deep/package.json", `{ "scripts": {} }`], ["tsconfig.json", "{}"], ["docs/tsconfig.base.json", `{ "extends": "./x.json" }`], [".env.example", "NODE_PATH=lib"],
+])("a %s with nothing that names a file for Bun does not stop the gate", (path, content) => expect(gateOnto(commit(base, [{ path, content }]))).toBe("ok"));
+// With each of these Bun 1.3.14 loaded or ran a file that a patch may add or edit, unless the name says otherwise.
+test.each([
+  ["tsconfig.json", `{ "extends": "./base.json" }`], ["docs/deep/tsconfig.json", `{ "extends": "../base.json" }`], ["jsconfig.json", `{ "extends": "./base.json" }`], ["docs/TSConfig.json", `{ "extends": "./base.json" }`],
+  ["tsconfig.json", `/* why */ { "ext${String.fromCharCode(92)}u0065nds": "./base.json", }`], ["tsconfig.json", `${String.fromCodePoint(0xfeff)}{ "extends": "./base.json" }`],
+  ["tsconfig.json", `{ "compilerOptions": { "paths": { "dep": ["./x.js"] } } }`], ["tsconfig.json", `{ "compilerOptions": { "baseUrl": "." } }`], ["tsconfig.json", `{ "compilerOptions": { "jsxImportSource": "./x" } }`],
+  // Bun goes by the first of two equal keys, and its parser hands over the last.
+  ["tsconfig.json", `{ "compilerOptions": { "baseUrl": "." }, "compilerOptions": {} }`],
+  ["package.json", `{ "imports": { "#x": "./x.js" } }`], ["package.json", `{ "name": "t", "exports": "./x.js" }`], ["docs/lib/package.json", `{ "main": "../x.js" }`],
+  ["package.json", `{ "a key nobody has looked at": 1 }`],
+  ["bunfig.toml", `[test]\nroot = "docs"\n`], ["bunfig.toml", `[loader]\n".js" = "text"\n`], ["bunfig.toml", `[define]\nX = "1"\n`], ["bunfig.toml", `[test]\npathIgnorePatterns = ["test/**"]\n`], ["bunfig.toml", `[test.preload]\nfile = "x"\n`],
+  ["tsconfig.json", "[]"], ["package.json", "null"],
+])("a %s with a key that nobody has cleared stops the gate, case %#", (path, content) => expect(() => gateOnto(commit(base, [{ path, content }]))).toThrow("a settings file has a key that is not in refused.json"));
+test.each(["{", "// x"])("a tsconfig.json that holds %s and cannot be read stops the gate", (content) => expect(() => gateOnto(commit(base, [{ path: "tsconfig.json", content }]))).toThrow());
+test.each([".env", ".env.local", ".env.development", "docs/.env.test.local", ".ENV"])("a committed %s stops the gate", (path) => {
+  expect(() => gateOnto(commit(base, [{ path, content: "NODE_PATH=lib\n" }]))).toThrow("an .env file is in the commit");
+});
+test("a preload in a bunfig.toml further down is read from its own folder", () => {
+  const down = (entry: string) => commit(base, [{ path: "docs/bunfig.toml", content: `[test]\npreload = "${entry}"\n` }, { path: "test/preload-allowlist.ts", content: "x\n" }]);
+  expect(gateOnto(down("./../test/preload-allowlist.ts"))).toBe("ok");
+  expect(() => gateOnto(down("./test/preload-allowlist.ts"))).toThrow("a preloaded file is not in refused.json");
+});
 test("many small entries for one file are refused by their number, before git builds each result", () => {
   // The tree would show one changed file, so only a count of the entries can refuse this.
   const entry = (i: number) => `diff --git a/docs/a.md b/docs/a.md\n--- a/docs/a.md\n+++ b/docs/a.md\n@@ -1 +1 @@\n-${i === 0 ? "one" : `v${i}`}\n+v${i + 1}\n`;

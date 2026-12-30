@@ -7,5 +7,6 @@
   "suffixes": [".code-workspace"],
   "trees": ["tools/sandbox", "tools/publish", "tools/pr-review", "account/claude",
     "core/claude", "packs", "test/preload-allowlist.ts"],
+  "settings": { "package.json": ["name", "private", "scripts."], "bunfig.toml": ["preload", "test.preload"], "tsconfig.json": [], "jsconfig.json": [] },
   "maxFiles": 100
 }

@@ -2,6 +2,7 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import type { Code } from "../codes";
+import { isRecord } from "../json";
 import refused from "./refused.json";
 
 const DEVICE = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
@@ -84,14 +85,33 @@ const standsIn = (path: string, listed: string) => {
 // Where bun test keeps the values that a test file expects from toMatchSnapshot().
 const snapshotOf = (listed: string) => posix.join(posix.dirname(listed), "__snapshots__", `${posix.basename(listed)}.snap`).toLowerCase();
 
-// Bun 1.3.14 runs what "preload" names before the tests when it stands in [test], and before any script when it stands at the
-// top. Every key of that name counts here, in whatever table.
-function* preloads(value: unknown): Generator<unknown> {
-  if (typeof value !== "object" || value === null) return;
-  for (const [key, inner] of Object.entries(value)) {
-    if (key !== "preload") yield* preloads(inner);
-    else if (Array.isArray(inner)) yield* inner;
-    else yield inner;
+// The files with which Bun 1.3.14 fills process.env. NODE_PATH in one sends a bare import to any folder.
+const ENV_FILE = /(^|\/)\.env(\.(development|production|test))?(\.local)?$/i;
+
+// Every value of a settings file with the path of its key, such as "test.preload". A list and an empty table are values.
+function* settings(value: unknown, path = ""): Generator<[string, unknown]> {
+  if (!isRecord(value) || (path !== "" && Object.keys(value).length === 0)) return yield [path, value];
+  for (const [key, inner] of Object.entries(value)) yield* settings(inner, path === "" ? key : `${path}.${key}`);
+}
+
+// Many keys send an import, or Bun's start, to a file that a patch may write: "extends", "paths" and "baseUrl" in tsconfig.json,
+// "imports", "exports" and "main" in package.json, "preload" and "root" in bunfig.toml. So only the keys in refused.json may
+// be there, and a preloaded file must be one that a patch may not change. In that list a dot at the end stands for a whole table.
+function checkSettings(given: string[], read: (path: string) => string): void {
+  if (given.some((p) => ENV_FILE.test(p))) throw new Error("an .env file is in the commit");
+  for (const [name, known] of Object.entries<string[]>(refused.settings)) for (const file of given.filter((p) => posix.basename(p).toLowerCase() === name)) {
+    // Bun's own parsers, because the two JSON files may hold comments. Of two equal keys Bun goes by the first and the
+    // parser returns the last, but either way the key is seen here.
+    const parsed: unknown = name.endsWith(".toml") ? Bun.TOML.parse(read(file)) : Bun.JSONC.parse(read(file));
+    for (const [key, value] of settings(parsed)) {
+      if (!known.some((k) => (k.endsWith(".") ? `${key}.`.startsWith(k) : key === k))) throw new Error("a settings file has a key that is not in refused.json");
+      if (name !== "bunfig.toml" || !/^(test\.)?preload$/.test(key)) continue;
+      for (const entry of Array.isArray(value) ? value : [value]) {
+        // Only the exact name of a file proves which one Bun loads.
+        const target = typeof entry === "string" && entry.startsWith("./") ? posix.join(posix.dirname(file), entry) : "";
+        if (!given.includes(target) || pathProblem(target) !== "path-refused") throw new Error("a preloaded file is not in refused.json");
+      }
+    }
   }
 }
 
@@ -121,12 +141,7 @@ export function runGate(input: GateInput, patch: Uint8Array): GateResult {
     // An entry that names nothing, such as "./a.test.ts", would protect nothing, and no rule below would say so.
     const given = names(input.onto);
     if (!input.checkFiles.every((c) => given.some((p) => (c.endsWith("/") ? p.startsWith(c) : p === c)))) throw new Error("a check file is not in the commit");
-    // A patch could turn any check green through a preloaded file that it may edit. Only the exact name of a file proves which one Bun loads.
-    const bunfig = given.includes("bunfig.toml") ? Bun.TOML.parse(utf8.decode(git(["cat-file", "blob", `${input.onto}:bunfig.toml`]))) : {};
-    for (const entry of preloads(bunfig)) {
-      const file = typeof entry === "string" && entry.startsWith("./") ? posix.normalize(entry) : "";
-      if (!given.includes(file) || pathProblem(file) !== "path-refused") throw new Error("a preloaded file is not in refused.json");
-    }
+    checkSettings(given, (path) => utf8.decode(git(["cat-file", "blob", `${input.onto}:${path}`])));
     // Counted before git builds anything, because each short entry can copy or edit a large file again.
     const entries = spawn(["apply", "--numstat", "-z", "-"], patch);
     if (entries.exitCode !== 0) return no("patch-unreadable");
