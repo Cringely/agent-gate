@@ -127,3 +127,8 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: letting the worker send that beta value, because the broker adds it.
 - Accepted: a subscription token has not been tried, so this may still change.
 - Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: a failed read keeps the credential, and a crash writes none to the disk (agent-harness-core #236)
+
+- Choice: the command that installs the credential writes it to a file beside the old one, refuses an empty one and then moves it into place. Before, a password manager that gave nothing left an empty file and a broker that could not start.
+- Rejected: a script of its own on the gateway, because the command is one line and a script would have to be kept there too.

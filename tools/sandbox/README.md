@@ -31,10 +31,10 @@ After the build, `root` can log in only with the administrator's key and `gate` 
 The provider's credential is not part of the build. `broker.service` fails and tries again every two seconds until it is there. Put it in from PowerShell 7.4 or later, once the finished gateway runs. The value only passes through a pipe:
 
 ```powershell
-op read --no-newline <reference> | ssh <gateway-admin> 'install -m 0400 -o broker -g broker /dev/stdin /etc/sandbox-broker/credential && systemctl restart broker'
+op read --no-newline <reference> | ssh <gateway-admin> 'cd /etc/sandbox-broker && install -m 0400 -o broker -g broker /dev/stdin new && test -s new && mv -f new credential && systemctl restart broker'
 ```
 
-Then wait a few seconds and check that `systemctl is-active broker` on the gateway says `active`. The line above succeeds even when the value is wrong or empty.
+A read that gave nothing makes the line fail, and the credential that was there stays in use. Afterward wait a few seconds and check that `systemctl is-active broker` on the gateway says `active`. The line succeeds even when the value is wrong.
 
 ## The host scripts
 

@@ -344,3 +344,25 @@ test("the broker runs as its own user without rights, and starts again after eve
   const rows = lines("broker.service");
   for (const row of ["User=broker", "Group=gate", "UMask=0007", "Restart=always", "StartLimitIntervalSec=0", "MemoryMax=700M", "NoNewPrivileges=yes", "ProtectSystem=strict", "CapabilityBoundingSet="]) expect(rows).toContain(row);
 });
+
+// The part of the README's command that runs on the gateway, in a folder of its own. install and systemctl are stand-ins,
+// because the user broker is not here.
+function installCredential(value: string) {
+  const dir = mkdtempSync(join(tmpdir(), "credential-"));
+  folders.push(dir);
+  writeFileSync(join(dir, "credential"), "old");
+  const said = readFileSync(join(import.meta.dir, "../README.md"), "utf8").match(/^op read --no-newline <reference> \| ssh <gateway-admin> '(.*)'\r?$/m)![1]!;
+  const stand = `cd '${dir.replaceAll("\\", "/")}'; touch calls; cd() { [ "$*" = /etc/sandbox-broker ]; }; systemctl() { echo "$*" >> calls; }
+    install() { local to=\${*: -1}; echo "$to: \${*:1:$#-1}" >> calls; cat > "\${to##*/}"; }
+    `;
+  const run = Bun.spawnSync([posixBash(), "-c", stand + said], { stdin: Buffer.from(value) });
+  const now = (name: string) => readFileSync(join(dir, name), "utf8");
+  return { done: run.exitCode === 0, credential: now("credential"), calls: now("calls") };
+}
+const WRITTEN = "new: -m 0400 -o broker -g broker /dev/stdin\n";
+test("a new credential is written beside the old one with its final owner and mode, and then takes its place", () => {
+  expect(installCredential("fresh")).toEqual({ done: true, credential: "fresh", calls: `${WRITTEN}restart broker\n` });
+});
+test("a read that gave nothing keeps the old credential and says that it failed", () => {
+  expect(installCredential("")).toEqual({ done: false, credential: "old", calls: WRITTEN });
+});
