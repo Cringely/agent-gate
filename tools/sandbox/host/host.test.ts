@@ -523,10 +523,11 @@ test.each([
 test.each([
   ["warns", `pve-firewall() { if [ "$1" = status ]; then echo 'Status: enabled/running'; else echo 'errors in rule' >&2; fi; }`],
   ["fails", `pve-firewall() { [ "$1" = status ]; }`],
-])("when the firewall's compiler %s, the machine gets no firewall file and no snapshot", (_what, setup) => {
+])("when the firewall's compiler %s, the machine gets a file that lets nothing through and no snapshot", (_what, setup) => {
   const run = finish("worker", setup);
   expect(run).toMatchObject({ code: 1, out: "" });
-  expect(run.has(`firewall/${VALUES.WORKER_ID}.fw`)).toBe(false);
+  // A person can still start this machine by hand. No address or port stands in the file, so no rule can hold a mistake.
+  expect(rows(run.text(`firewall/${VALUES.WORKER_ID}.fw`))).toEqual(["[OPTIONS]", "enable: 1", "policy_in: DROP", "policy_out: DROP", "[RULES]", "IN DROP", "OUT DROP"]);
   expect(run.calls.filter((c) => c.includes("snapshot"))).toEqual([]);
 });
 const FAILS = (verb: string) => `eval "$(declare -f qm | sed '1s/qm/real_qm/')"; qm() { real_qm "$@"; [ "$1" != ${verb} ]; }`;

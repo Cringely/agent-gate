@@ -26,11 +26,12 @@ main() {
   quiet qm set "$id" --delete ide2,ciuser,ciupgrade,sshkeys,ipconfig0,nameserver "${cards[@]}" || stop "the machine could not be changed, see host.log"
 
   cp "$here/$1.fw" "$firewall/$id.fw"
-  # A rule with a mistake is only skipped, so any warning counts. Without the file host-watch.sh starts nothing.
+  # A rule with a mistake is only skipped, so any warning counts. What replaces the file has no rule that could hold one,
+  # for a machine that somebody starts all the same. host-watch.sh starts none with it.
   if ! said=$(pve-firewall compile 2>&1 > /dev/null) || [ -n "$said" ]; then
     echo "$said" >> "$log"
-    rm -f "${firewall:?}/${id:?}.fw"
-    stop "the firewall's compiler warns, see host.log. The machine has no firewall file now, so do not start it"
+    printf '%s\n' '[OPTIONS]' 'enable: 1' 'policy_in: DROP' 'policy_out: DROP' '' '[RULES]' 'IN DROP' 'OUT DROP' > "$firewall/$id.fw"
+    stop "the firewall's compiler warns, see host.log. The machine's firewall file lets nothing through now, so do not start it"
   fi
   wait_firewall || stop "the firewall did not take up the machine's file"
 

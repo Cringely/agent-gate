@@ -144,3 +144,10 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: a switch to go on after a STOP. Taking such a right away by script, because it could belong to somebody else.
 - Accepted: the preflight counts the room and memory for both machines, also when one of them is there already, so it can refuse a rebuild on a host that is nearly full.
 - Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: a failed finish leaves a machine that reaches nothing (agent-harness-core #236)
+
+- Choice: when the firewall's compiler warns, `vm-finish.sh` replaces the machine's firewall file with one that drops everything. Before, it deleted the file. This changes a part of the entry above on finishing a worker once.
+- Why: without the file Proxmox filters nothing, and a person could still start the machine by hand.
+- Rejected: only the sentence that warns against starting it.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
