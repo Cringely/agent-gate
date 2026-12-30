@@ -300,7 +300,7 @@ describe("publish", () => {
       "bin/gh.js": gh, "work/keep": "", "home/.claude-account-identity.json": JSON.stringify({ names: [NAME], emails: [] }), "terms.json": JSON.stringify({ terms: ["moonflower annex"] }),
       [windows ? "bin/gh.cmd" : "bin/gh"]: windows ? `@"${process.execPath}" "${join(bin, "gh.js")}" %*` : `#!/bin/sh${LF}exec '${process.execPath}' '${join(bin, "gh.js")}' "$@"${LF}`,
       // git writes down every program it starts, with its arguments.
-      "home/.gitconfig": [`[http]`, `proxy = http://127.0.0.1:${await proxyTo(gitServer())}`, `sslCAInfo = ${slashes(join(dir, "ca.pem"))}`, "sslBackend = openssl",
+      "home/.gitconfig": [`[http]`, `proxy = http://127.0.0.1:${await proxyTo(gitServer())}`, `sslCAInfo = ${slashes(join(dir, "ca.pem"))}`, ...(windows ? ["sslBackend = openssl"] : []),
         // Helpers of the user's own, as a password manager and gh set them up. The push may neither ask them nor give them the token.
         // Try the tests without the reset, `credential.helper=` in cli.ts, on Linux only. Git for Windows names its login
         // manager in the system's settings, which this file does not replace, so git would ask the machine's real login store.
