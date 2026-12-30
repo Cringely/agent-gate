@@ -41,7 +41,7 @@ One entry per consequential choice, written when the choice is made. Entries nam
 
 ## 2026-12-29: a request body may have 4 MiB (agent-harness-core #236)
 
-- Choice: `maxBodyBytes` goes from 32 MiB to 4 MiB, and the broker collects memory before it checks each body.
+- Choice: `maxBodyBytes` is 4 MiB. The plan had 32 MiB, which was never the value on `master`. The broker also collects memory before it checks each body.
 - Why: a body of empty objects needs up to about 60 times its size once it is parsed. The gateway gives the broker 700 MB, and a broker that is killed loses the lease and what was spent.
 - Measured: `main.ts` on Linux under that limit without swap, with an open lease and eight hostile bodies of the full size at once, in several rounds and shapes. With 8 MiB it was killed, also with the collection. With 6 MiB it was killed without the collection. With it one run each of three shapes survived, at up to 666 MiB. With 4 MiB and the collection it survived and answered in all 33 runs, each with a new broker. The highest peak was 584 MiB, and 627 MiB with 16 more bodies of the full size held by running requests. With 4 MiB and no collection it survived too, but peaked at 696 MiB.
 - Accepted: some 70 MiB of room is not much, and the gateway itself has not been tried.
