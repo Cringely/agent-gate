@@ -132,3 +132,7 @@ One entry per consequential choice, written when the choice is made. Entries nam
 
 - Choice: the command that installs the credential writes it to a file beside the old one, refuses an empty one and then moves it into place. Before, a password manager that gave nothing left an empty file and a broker that could not start.
 - Rejected: a script of its own on the gateway, because the command is one line and a script would have to be kept there too.
+- Choice: `broker.service` sets `LimitCORE=0`, and the gateway hands crash dumps to no program: `kernel.core_pattern` is a plain name and `apport.service` is masked.
+- Why: the broker's memory holds the credential. The kernel ignores the limit when it hands a dump to a program, and apport sets that up at every boot.
+- Rejected: removing the apport packages. With one of the two that belong together gone, apt puts in `systemd-coredump`, which keeps dumps as well.
+- Drafted by: coordinator. Decided by: coordinator for the outcome, worker agent for the form, as reversible defaults the operator may overturn.

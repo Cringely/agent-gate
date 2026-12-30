@@ -95,8 +95,11 @@ install_broker() {
   systemctl enable broker
 }
 
+# A crash dump of the broker would put the credential on the disk. LimitCORE=0 in broker.service stops one only while
+# core_pattern names a file. Ubuntu's apport would make it a program again at the next boot.
 set_kernel() {
-  printf '%s\n' net.ipv4.ip_forward=0 net.ipv6.conf.all.disable_ipv6=1 > /etc/sysctl.d/99-sandbox.conf
+  systemctl mask --quiet apport.service
+  printf '%s\n' net.ipv4.ip_forward=0 net.ipv6.conf.all.disable_ipv6=1 kernel.core_pattern=core > /etc/sysctl.d/99-sandbox.conf
   sysctl --quiet --load=/etc/sysctl.d/99-sandbox.conf
 }
 

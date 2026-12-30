@@ -340,9 +340,16 @@ test("the gateway script puts everything in its place, and the provider's key is
   expect(text).not.toContain(["s", "k-"].join(""));
   expect(text).not.toMatch(/\/credential\b/);
 });
+// The broker's memory holds the credential. The kernel ignores LimitCORE when it hands dumps to a program (man 5 core),
+// and Ubuntu's apport sets one up at every boot, after the settings in /etc/sysctl.d.
+test("a crash of the broker leaves no dump: the kernel starts no program for it, and nothing sets one up at boot", () => {
+  const text = read("gateway-setup.sh");
+  expect(text).toMatch(/^ *printf .* kernel\.core_pattern=core > \/etc\/sysctl\.d\/99-sandbox\.conf$/m);
+  expect(text).toMatch(/^ *systemctl mask --quiet apport\.service$/m);
+});
 test("the broker runs as its own user without rights, and starts again after every stop", () => {
   const rows = lines("broker.service");
-  for (const row of ["User=broker", "Group=gate", "UMask=0007", "Restart=always", "StartLimitIntervalSec=0", "MemoryMax=700M", "NoNewPrivileges=yes", "ProtectSystem=strict", "CapabilityBoundingSet="]) expect(rows).toContain(row);
+  for (const row of ["User=broker", "Group=gate", "UMask=0007", "Restart=always", "StartLimitIntervalSec=0", "MemoryMax=700M", "LimitCORE=0", "NoNewPrivileges=yes", "ProtectSystem=strict", "CapabilityBoundingSet="]) expect(rows).toContain(row);
 });
 
 // The part of the README's command that runs on the gateway, in a folder of its own. install and systemctl are stand-ins,
