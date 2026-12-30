@@ -2,6 +2,7 @@
 // refuses with the same code. What is wrong with which key is not said, because a value can be a private name.
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { isDevice } from "./broker/probe";
 import { RULES } from "./broker/rules";
 import { SandboxRefusal } from "./errors";
 import { hasHiddenCharacter } from "./gate/gate";
@@ -60,7 +61,7 @@ const parseShape = object({
     secretCommand: list(text()),
   }),
   ssh: object({ program: sshPath, gateway: host, worker: host, keyFile: sshPath, knownHostsFile: sshPath }),
-  probe: object({ host, port: whole(1, 65_535) }),
+  probe: object({ host: text(isDevice), port: whole(1, 65_535) }),
   // The first four are the lease, and broker/lease.ts holds the same limits for them.
   limits: object({
     leaseMinutes: whole(1, 1440),

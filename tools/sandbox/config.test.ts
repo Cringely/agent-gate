@@ -43,6 +43,7 @@ describe("parseConfig", () => {
     ["a relative ssh program", (c) => { c.ssh.program = "ssh"; }], ["a host that reads as an ssh option", (c) => { c.ssh.gateway = "-v"; }], ["a worker that reads as an ssh option", (c) => { c.ssh.worker = "-v"; }],
     ["a host with a second line", (c) => { c.ssh.worker = `192.0.2.3${String.fromCharCode(10)}ProxyCommand x`; }],
     ["a path with a quote, which would end it in the ssh config", (c) => { c.ssh.keyFile = join(ROOT, 'a"b'); }], ["a path with a hidden character", (c) => { c.paths.publishHome += String.fromCharCode(0x200b); }],
+    ...["router.example", "localhost", "0.0.0.0", "127.0.0.1", "224.0.0.1", "255.255.255.255", "192.0.2.09", "192.0.2", "2001:db8::9", "::1", ""].map((host): [string, (c: any) => void] => [`"${host}" as the device to probe`, (c) => { c.probe.host = host; }]),
     ["port 0", (c) => { c.probe.port = 0; }], ["port 65536", (c) => { c.probe.port = 65536; }],
     ["a list in place of an object", (c) => { c.limits = []; }], ["null in place of an object", (c) => { c.probe = null; }], ["an unknown inner key", (c) => { c.ssh.port = 22; }],
   ])("%s refuses", (_name, change) => {

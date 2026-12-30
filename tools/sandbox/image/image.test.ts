@@ -4,6 +4,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { posixBash } from "../../../test/posix-sh";
+import { isDevice } from "../broker/probe";
 import { filesHash, filesOf } from "../files";
 
 // Most tests start a shell, which can take many seconds on a busy Windows machine.
@@ -286,9 +287,16 @@ test.each([
   ["a home prefix over 32", GATE.replace("HOME_PREFIX=24", "HOME_PREFIX=33"), "HOME_PREFIX in gateway.env is not valid"],
   ["port 0", GATE.replace("8787", "0"), "BROKER_PORT in gateway.env is not valid"],
   ["a probe host that would end the JSON string", GATE.replace("PROBE_HOST=192.0.2.9", "PROBE_HOST=x\",\"port\":1"), "PROBE_HOST in gateway.env is not valid"],
+  ...["router.example", "localhost", "0.0.0.0", "127.0.0.1", "224.0.0.1", "255.255.255.255", "192.0.2", "192.0.2.256", "192.0.2.09", "2001:db8::9"].map((host): [string, string, string] =>
+    [`${host} as the probe host`, GATE.replace("PROBE_HOST=192.0.2.9", `PROBE_HOST=${host}`), "PROBE_HOST in gateway.env is not valid"]),
   ["a missing name", GATE.replace(/RESOLVER=.*\n/, ""), "RESOLVER in gateway.env is not valid"],
 ])("the gateway build refuses gateway.env with %s", (_what, env, said) => {
   expect(buildGateway(env)).toEqual({ code: 1, out: "", err: `STOP ${said}\n` });
+});
+test("the build takes the same first numbers for a probe host as the runner does", () => {
+  const firsts = Array.from({ length: 256 }, (_, i) => i), taken = firsts.filter((i) => isDevice(`${i}.0.2.9`));
+  const run = gate(`for i in ${firsts.join(" ")}; do printf 'PROBE_HOST=%s.0.2.9' $i > "$here/one.env"; (read_env one.env PROBE_HOST) 2> /dev/null && echo $i || true; done`);
+  expect(run).toEqual({ code: 0, out: taken.map((i) => `${i}\n`).join(""), err: "" });
 });
 test("a good gateway.env is taken", () => expect(buildGateway(GATE).err).toBe("STOP admin.pub is missing\n"));
 

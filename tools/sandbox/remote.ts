@@ -3,7 +3,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LeaseStatus, OpenArgs } from "./broker/lease";
-import type { ProbeWord } from "./broker/probe";
+import { isDevice, type ProbeWord } from "./broker/probe";
 import type { CredentialKind, SandboxConfig } from "./config";
 import { SandboxError, SandboxRefusal } from "./errors";
 import { childEnv } from "./guard";
@@ -40,9 +40,8 @@ const LEASE = {
   spentMicroUsd: (value) => Number.isFinite(value) && (value as number) >= 0,   // a price can be a fraction of one
   minutesLeft: isWhole,
 } satisfies Record<keyof LeaseStatus, Test>;
-// What image/worker-setup.sh lets through as a host and a port.
 const PROBE = {
-  host: (value) => typeof value === "string" && /^[A-Za-z0-9.-]{1,64}$/.test(value),
+  host: isDevice,
   port: (value) => isWhole(value) && (value as number) >= 1 && (value as number) <= 65_535,
 } satisfies Record<keyof GatewayStatus["probe"], Test>;
 // An age below zero means that the gateway's clock is wrong. Taken as it is, it would pass every limit on the age.

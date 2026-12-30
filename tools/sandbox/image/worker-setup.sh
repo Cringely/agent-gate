@@ -40,7 +40,8 @@ read_env() {
       *_PORT) form='[1-9][0-9]{0,4}' most=65535 ;;
       *_PREFIX) form='[1-9][0-9]?' most=32 ;;
       *_SHA256) form='[0-9a-f]{64}' ;;
-      *_HOST) form='[A-Za-z0-9.-]{1,64}' ;;
+      # The address of one device, as isDevice in ../broker/probe.ts has it.
+      *_HOST) form="([1-9]|[1-9][0-9]|1[01][0-9]|12[0-6]|12[89]|1[3-9][0-9]|2[01][0-9]|22[0-3])(\.$octet){3}" ;;
       *) form="$octet(\.$octet){3}" ;;
     esac
     [[ ${!name} =~ ^($form)$ ]] && { [ "$most" = 0 ] || [ "${!name}" -le "$most" ]; } || stop "$name in $file is not valid"

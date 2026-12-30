@@ -2,7 +2,7 @@
 // SSH_ORIGINAL_COMMAND. It is compared with four fixed words and never reaches a shell.
 // Prints one line of JSON. Exits 0 when it was done, 2 when it was refused and 1 when something broke.
 import { readFileSync } from "node:fs";
-import { tcpProbe } from "./probe";
+import { isDevice, tcpProbe } from "./probe";
 import type { ProbeTarget } from "./server";
 
 const COMMANDS = ["open", "close", "status", "probe"] as const;
@@ -17,6 +17,7 @@ export function parseGatectl(command: string | undefined): (typeof COMMANDS)[num
 // the runner can tell whether the probe calls the device that it means.
 export function probeTarget(file = "/etc/sandbox-broker/probe.json"): ProbeTarget {
   const { host, port } = JSON.parse(readFileSync(file, "utf8"));
+  if (!isDevice(host)) throw new Error("the probe's host is not the address of one device");
   return { host, port };
 }
 
