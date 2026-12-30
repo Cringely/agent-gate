@@ -303,3 +303,10 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Accepted: `abandon` refuses as well while the key is gone, although it could still reset the worker without it. The way out is to put the key back or to correct the config.
 - Rejected: the same check for the certificate, the known hosts file and the key command. None of them is a secret, and the command may live in a checkout of its own.
 - Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: start asks the patch gate about the commit (agent-harness-core #236)
+
+- Choice: `start` runs the gate's look at the commit, without a patch, before the worker is touched. A stop refuses with `check-setup`, counts as no failed run and is named in `runner.log`.
+- Why: a link, an attribute or a settings key in the target's commit stops the gate whatever the patch is. That came out only after the run was paid for, and once for each run.
+- Rejected: a code of its own, because the list of codes is fixed. `task-invalid`, because the author of the task cannot mend it. The gate's separate process for this look, because there is no patch in it and the commit is one that was merged or that the gate has passed before.
+- Drafted by: worker agent. Decided by: coordinator for the look, worker agent for the code, as reversible defaults the operator may overturn.

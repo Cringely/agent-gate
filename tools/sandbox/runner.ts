@@ -9,7 +9,7 @@ import type { ProbeWord } from "./broker/probe";
 import type { Code } from "./codes";
 import { agentSeconds, type Borrowed, type SandboxConfig } from "./config";
 import { SandboxError, SandboxRefusal } from "./errors";
-import { hasHiddenCharacter, stripHidden } from "./gate/gate";
+import { checkCommit, hasHiddenCharacter, stripHidden } from "./gate/gate";
 import { filesHash } from "./files";
 import { childEnv, containsTerm, holdsToken, loadTerms } from "./guard";
 import { hasRepeatedKey, hasShape, type Test } from "./json";
@@ -22,7 +22,7 @@ import type { PullRecord, RunRecord, Store } from "./store";
 import { parseJobStatus, verdict } from "./verdict";
 
 export interface Task { id: string; title: string; why: string; prompt: string; check: { command: string[]; files: string[] }; closes: number[] }
-export interface Export { base: string; onto: string; tar: Uint8Array; files: string[] }
+export interface Export { gitDir: string; base: string; onto: string; tar: Uint8Array; files: string[] }
 export interface RepoSource { export(branch: string | null): Promise<Export> }   // null: the default branch
 export interface Deps { config: SandboxConfig; borrowed: Borrowed; store: Store; proxmox: Pick<Proxmox, "rollback" | "start" | "stop">; remote: Remote; repo: RepoSource; homeProbe: () => Promise<ProbeWord>; feedback: (pr: number, head: string) => Promise<Uint8Array>; runDir: (run: string) => string }
 
@@ -100,7 +100,7 @@ export function openRepo(stateDir: string, address: string): RepoSource {
       const [base, onto = base] = (await git(["rev-parse", ...names.map(local)])).toString().trim().split("\n") as [string, string?];
       // With -z a name comes as it is, and each one ends in a zero.
       const files = (await git(["ls-tree", "-r", "--name-only", "-z", onto])).toString().split(String.fromCharCode(0)).slice(0, -1);
-      return { base, onto, tar: await git(["archive", "--format=tar", onto]), files };
+      return { gitDir: join(stateDir, "repo.git"), base, onto, tar: await git(["archive", "--format=tar", onto]), files };
     },
   };
 }
@@ -200,6 +200,13 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
   const source = await d.repo.export(pull?.branch ?? null);
   if (pull !== null && source.onto !== pull.head) throw new SandboxRefusal("head-mismatch");   // somebody else pushed
   if (!task.check.files.every((f) => source.files.some((p) => (f.endsWith("/") ? p.startsWith(f) : p === f)))) throw new SandboxRefusal("task-invalid");
+  // The patch gate stops at the same things in the commit, but only after a run was paid for.
+  try {
+    checkCommit({ gitDir: source.gitDir, onto: source.onto, checkFiles: task.check.files });
+  } catch (error) {
+    log(d, data.run, "the patch gate would stop at the commit itself", error);
+    throw new SandboxRefusal("check-setup");
+  }
   // The device the gateway's probe will call. If it is silent from here too, "blocked" would prove nothing.
   if ((await d.homeProbe().catch(() => "blocked")) !== "answered") throw new SandboxRefusal("probe-target");
   const run = newRun(task, pr, pull, source);

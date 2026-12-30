@@ -191,6 +191,18 @@ describe("start", () => {
     expect(posts()).toEqual([]);
     expect(order).not.toContain("openLease");
   });
+  // The patch gate would stop at each of these after the run was paid for.
+  test.each<[string, Record<string, string>, string]>([
+    ["a settings key that can send an import elsewhere", { "tsconfig.json": '{"extends":"./x.json"}' }, "a settings file has a key"],
+    ["an attribute that hides a file", { "docs/.gitattributes": `* export-ignore${LF}` }, "an attribute is not in refused.json"],
+    ["a preloaded file that a patch may change", { "bunfig.toml": `preload = ["./docs/a.md"]${LF}` }, "a preloaded file"],
+  ])("a commit with %s refuses before the worker is touched, is no failed run, and the log says why", async (_name, files, why) => {
+    const from = upstreamRepo(); commit(from.dir, files); d.repo = openRepo(folder(), from.dir);
+    await refuses(start(d, task, null), "check-setup");
+    expect(d.store.read()).toMatchObject({ run: null, failedInARow: 0 });
+    expect(posts()).toEqual([]); expect(order).toEqual(["leaseStatus"]);
+    expect(readFileSync(join(d.config.paths.stateDir, "runner.log"), "utf8")).toContain(why);
+  });
   test("a gateway of 35 days, the other kind when the config names it, and a check folder are fine", async () => {
     remote.age = 35; remote.kind = "subscription"; d.config.credentialKind = "subscription";
     await start(d, { ...task, check: { ...task.check, files: ["test/"] } }, null);
