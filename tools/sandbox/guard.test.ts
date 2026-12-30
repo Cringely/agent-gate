@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SandboxRefusal } from "./errors";
-import { checkOutsideCheckout, childEnv, containsTerm, cwdHasAutoloadFile, loadTerms, remoteMatches, requireCurrentCheckout, requireQuietFetch, toolState } from "./guard";
+import { checkOutsideCheckout, childEnv, containsTerm, cwdHasAutoloadFile, holdsToken, loadTerms, remoteMatches, requireCurrentCheckout, requireQuietFetch, toolState } from "./guard";
 
 const ROOT = mkdtempSync(join(tmpdir(), "sandbox-guard-"));
 afterAll(() => rmSync(ROOT, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
@@ -101,6 +101,26 @@ describe("checkOutsideCheckout", () => {
       },
     });
     expect(reason(result)).toContain("cannot be checked");
+  });
+});
+
+// Each built from parts. The patterns are those of pre-commit.
+describe("tokens", () => {
+  const many = (n: number) => "0aZ9".repeat(n), upper = "A1B2".repeat(4), dashes = "-".repeat(5);
+  const tokens: [string, string][] = [
+    ["GitHub", ["gh", "s_", many(9)].join("")], ["GitHub, fine-grained", ["github", "_pat_", many(15)].join("")], ["AWS", ["AK", "IA", upper].join("")],
+    ["Slack", ["xo", "xb-", many(3)].join("")], ["Anthropic", ["sk-", "ant-", many(5)].join("")], ["OpenAI", ["sk-", "proj-", many(5)].join("")],
+    ["Google", ["AI", "za", many(9)].join("").slice(0, 39)], ["Stripe", ["sk_", "live_", many(6)].join("")], ["npm", ["np", "m_", many(9)].join("")],
+    ["1Password", ["ops", "_eyJ", many(5)].join("")], ["a private key", [dashes, "BEGIN OPENSSH ", "PRIVATE KEY", dashes, String.fromCharCode(13, 10), "x"].join("")],
+    ["a private key on one line", [dashes, "BEGIN ", "PRIVATE KEY", dashes, String.fromCharCode(92), "n", many(5)].join("")],
+    ["GitHub, split by a hidden character", ["gh", "p_", String.fromCharCode(0x200b), many(9)].join("")],
+  ];
+  test.each(tokens)("%s", (_, token) => {
+    expect(holdsToken(`x ${token}`)).toBe(true);
+    expect(holdsToken(`x ${token.slice(0, 9)}`)).toBe(false);
+  });
+  test("a sentence about a key header is no key", () => {
+    expect(holdsToken(`A file with ${dashes}BEGIN PRIVATE KEY${dashes} in it.`)).toBe(false);
   });
 });
 

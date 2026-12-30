@@ -488,6 +488,8 @@ const README = readFileSync(join(import.meta.dir, "../README.md"), "utf8");
 test("the credential goes only to a machine whose key is on file under the gateway's name", () => {
   const options = README.match(/^op read --no-newline <reference> \| ssh (.*) <gateway-admin> '/m)?.[1];
   expect(options).toBe("-o StrictHostKeyChecking=yes -o UserKnownHostsFile=<known hosts file> -o HostKeyAlias=sandbox-gateway");
+  // The runner looks the gateway up under the same name, so one line in the file serves both.
+  expect(readFileSync(join(import.meta.dir, "../remote.ts"), "utf8")).toContain('GATEWAY = "sandbox-gateway"');
 });
 
 // The part of the README's command that runs on the gateway, in a folder of its own. install and systemctl are stand-ins,

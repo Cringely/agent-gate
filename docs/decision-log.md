@@ -287,3 +287,11 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: the time counts from the first `collect` that saw the ended lease, and a file in the run's folder holds it. A job that hangs then waits one check limit more than needed when nobody asked before.
 - Rejected: the time of the close from the gateway or a field in the store, because both shapes are fixed. Waiting without a limit, because the worker alone says whether it is done.
 - Drafted by: coordinator. Decided by: coordinator for the outcome, worker agent for where the time is kept, as reversible defaults the operator may overturn.
+
+## 2026-12-29: a task is held against the term list before the run (agent-harness-core #236)
+
+- Choice: `start` refuses with `task-invalid` when the id, the title, the reason, the prompt, the command or a check file holds a listed term or a token of a known form. `runner.log` says that much and not the word.
+- Why: the worker and the model provider get the whole task, and its title, reason and command become public later. Nothing looked at any of it before.
+- Choice: a term list that cannot be read refuses with `config-invalid`, because a check that finds nothing would look like a clean task.
+- Rejected: a look for the listed names and emails as well. The operator's git hooks do that before a push, and this would be a second reader of their identity file. A code of its own, because the list of codes is fixed.
+- Drafted by: coordinator. Decided by: coordinator for the refusal, worker agent for the log line and the code of a missing list, as reversible defaults the operator may overturn.

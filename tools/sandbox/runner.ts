@@ -11,7 +11,7 @@ import { agentSeconds, type Borrowed, type SandboxConfig } from "./config";
 import { SandboxError, SandboxRefusal } from "./errors";
 import { hasHiddenCharacter, stripHidden } from "./gate/gate";
 import { filesHash } from "./files";
-import { childEnv } from "./guard";
+import { childEnv, containsTerm, holdsToken, loadTerms } from "./guard";
 import { hasRepeatedKey, hasShape, type Test } from "./json";
 import type { CoordinatorLine } from "./line";
 import { runBounded } from "./proc";
@@ -163,6 +163,18 @@ function newRun(task: Task, pr: number | null, pull: PullRecord | null, source: 
   };
 }
 
+// The worker and the model provider get the task, and its title, reason and command become public later.
+function refusePrivate(d: Deps, before: RunRecord | null, { id, title, why, prompt, check }: Task): void {
+  const list = loadTerms(d.borrowed.termsFile);
+  if (!list.ok) throw new SandboxRefusal("config-invalid");
+  // A blank or hidden character around a term must not hide the bare word.
+  const terms = list.terms.map((term) => stripHidden(term).trim());
+  // The pull request shows the command as one text.
+  if (![id, title, why, prompt, check.command.join(" "), ...check.files].some((text) => holdsToken(text) || terms.some((term) => containsTerm(text, term)))) return;
+  log(d, before, "the task holds a listed term or a token");
+  throw new SandboxRefusal("task-invalid");
+}
+
 // What image/sbx reads.
 function jobFile({ agent, limits }: SandboxConfig, { prompt, check }: Task): Uint8Array {
   return new TextEncoder().encode(JSON.stringify({ prompt, check, ...agent, checkSeconds: limits.checkSeconds, agentSeconds: agentSeconds(limits) }));
@@ -184,6 +196,7 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
   if (pull === undefined) throw new SandboxRefusal("unknown-pr");
   // publish writes the pull request's text from the task, so another task may not take it over.
   if (pull !== null && pull.task !== task.id) throw new SandboxRefusal("task-invalid");
+  refusePrivate(d, data.run, task);
   const source = await d.repo.export(pull?.branch ?? null);
   if (pull !== null && source.onto !== pull.head) throw new SandboxRefusal("head-mismatch");   // somebody else pushed
   if (!task.check.files.every((f) => source.files.some((p) => (f.endsWith("/") ? p.startsWith(f) : p === f)))) throw new SandboxRefusal("task-invalid");

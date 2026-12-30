@@ -45,6 +45,8 @@ const shared = upstreamRepo(), sharedRepo = openRepo(folder(), shared.dir);
 
 const task: Task = { id: "harness-123", title: "docs: describe the example pattern", why: "It was missing.", prompt: "Describe it.", check: { command: ["bun", "test", "./test/example.test.ts"], files: ["test/example.test.ts"] }, closes: [123] };
 const config = { ...example, agent: { ...example.agent, model: "claude-opus-5-6" } } as unknown as SandboxConfig;
+const TERMS = join(ROOT, "terms.json"), TERM = "moonflower annex";
+writeFileSync(TERMS, JSON.stringify({ terms: [TERM, `${String.fromCharCode(0x200b)} quagmire`] }));
 const JOB = { version: 1, stage: "done", agentExit: 0, toolCalls: 3, toolDenied: 0, checkBefore: 1, check: 0 };
 const OPEN: LeaseStatus = { state: "open", run: null, reason: null, cutOff: false, succeeded: 0, refused: 0, errors: 0, spentMicroUsd: 0, minutesLeft: 480 };
 const NEVER: LeaseStatus = { ...OPEN, state: "closed", reason: "never-opened", minutesLeft: 0 };
@@ -94,7 +96,7 @@ beforeEach(() => {
   const dir = folder(), store = Store.open(dir);
   stores.push(store);
   d = {
-    config: { ...config, paths: { stateDir: dir, publishHome: dir } }, borrowed: { maxDiffBytes: 600 } as Borrowed, store, proxmox: new Proxmox(host.options), remote, repo: sharedRepo,
+    config: { ...config, paths: { stateDir: dir, publishHome: dir } }, borrowed: { maxDiffBytes: 600, termsFile: TERMS } as Borrowed, store, proxmox: new Proxmox(host.options), remote, repo: sharedRepo,
     homeProbe: async () => { order.push("homeProbe"); return device; }, feedback: async () => bytes("feedback"), runDir: (run) => join(dir, "runs", run),
   };
 });
@@ -193,6 +195,36 @@ describe("start", () => {
     remote.age = 35; remote.kind = "subscription"; d.config.credentialKind = "subscription";
     await start(d, { ...task, check: { ...task.check, files: ["test/"] } }, null);
     expect(run().state).toBe("running");
+  });
+
+  // Put together here, so that no secret scan finds one in this file.
+  const TOKEN = ["gh", "p_", "0aZ9".repeat(9)].join("");
+  const fields: [string, (words: string) => Partial<Task>][] = [
+    ["title", (title) => ({ title })], ["reason", (why) => ({ why })], ["prompt", (prompt) => ({ prompt: `Do this:${LF}${prompt}${LF}and no more.` })],
+    ["command", (word) => ({ check: { ...task.check, command: ["bun", "test", word] } })], ["check files", (file) => ({ check: { ...task.check, files: [...task.check.files, file] } })],
+  ];
+  const split = (words: string) => words.replace("a", `a${String.fromCharCode(0x200b)}`);
+  test.each(fields.flatMap(([field, put]): [string, string, Partial<Task>][] => [
+    ["a listed term", field, put(`the ${TERM} here`)], ["a listed term in capitals", field, put(TERM.toUpperCase())], ["a token", field, put(TOKEN)],
+    ["a term split by a hidden character", field, put(split(TERM))], ["a token split by a hidden character", field, put(split(TOKEN))],
+  ]).concat([
+    ["a term in one word", "id", { id: "the-quagmire-1" }], ["a term over two words", "command", { check: { ...task.check, command: ["echo", ...TERM.split(" ")] } }],
+  ]))("%s in the %s refuses before anything is asked or saved, and the answer names neither", async (_name, _field, change) => {
+    // A check file that the commit does not have refuses with the same code, so here it has every one.
+    d.repo = { export: async () => { order.push("export"); return { ...(await sharedRepo.export(null)), files: [...task.check.files, ...(change.check?.files ?? [])] }; } };
+    const error = await errorOf(start(d, { ...task, ...change }, null));
+    expect(error).toBeInstanceOf(SandboxRefusal); expect(error.code).toBe("task-invalid"); expect(error.message).toBe("task-invalid");
+    expect(order).toEqual(["leaseStatus"]); expect(d.store.read()).toMatchObject({ run: null, failedInARow: 0 });
+    expect(readdirSync(d.config.paths.stateDir).sort()).toEqual(["runner.log", "store.lock"]);
+    const logged = readFileSync(join(d.config.paths.stateDir, "runner.log"), "utf8");
+    expect(logged).toContain("the task holds a listed term or a token"); expect(logged.includes(TOKEN)).toBe(false); expect(logged).not.toMatch(/moonflower|quagmire/i);
+  });
+  test.each<[string, () => string]>([
+    ["is not there", () => join(ROOT, "absent.json")], ["is empty", () => { const file = join(folder(), "terms.json"); writeFileSync(file, '{"terms":[]}'); return file; }],
+  ])("a term list that %s refuses the start, because nothing could be found with it", async (_name, file) => {
+    d.borrowed.termsFile = file();
+    await refuses(start(d, task, null), "config-invalid");
+    expect(posts()).toEqual([]); expect(run()).toBeNull();
   });
 
   test("a rollback that fails ends the start there", async () => {
