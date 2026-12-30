@@ -437,6 +437,11 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: `pre-push` also searches a plain copy of the title and the text, with single blanks, plain letters and no hidden characters. This closes what the entry above accepts, and it needs no second reader of the operator's list, because the hook does the search.
 - Choice: `publish` refuses with `check-setup` while a `.netrc` or `_netrc` lies in the home folder, or when git would send `origin` to another address than the target's. A test showed that git pushes with the login from such a file and never asks the runner's helper.
 - Accepted: a `.netrc` that names other hosts only refuses as well, because reading it right would take a parser of its own.
+- Choice: the same look also wants the clone's `pre-push` to be there and to be executable, and it is made again right before the token is read, because the checks can take minutes.
+- Choice: the settings that switch the user's off name the target's whole address, because git takes the one with the longest address that fits.
+- Choice: a repeat keeps the saved commit only when the branch stands at it. This replaces the choice above to go on at the push. The reason against new checks was a branch that is public already, and that does not hold before the push.
+- Choice: `publish` asks for the pull requests of the branch in every state. One that was closed after a cut-off publish was not seen, and a second one was opened.
+- Accepted: a repeat before the push takes the minutes of the checks once more.
 - Choice: the commit's time is in UTC, so that a public commit does not show the time zone of the operator's machine.
 - Rejected: a git without the user's settings, because a proxy or a certificate of the network stands there. A home folder of its own for the push, because `pre-push` finds the list of names in the real one.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.

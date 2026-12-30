@@ -248,7 +248,9 @@ describe("publish", () => {
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, tls: own, async fetch(req) {
       const url = new URL(req.url), login = req.headers.get("authorization"), service = url.searchParams.get("service") ?? basename(url.pathname);
       asked.push({ path: `${req.method} ${url.pathname}${url.search}`, login });
-      if (!url.pathname.startsWith(`/${REPO}.git/`) || !["git-upload-pack", "git-receive-pack"].includes(service)) return new Response(null, { status: 404 });
+      // As GitHub does for a repository that was renamed or given away.
+      if (existsSync(join(dir, "moved")) && url.pathname.startsWith(`/${REPO}.git/`)) return new Response(null, { status: 301, headers: { location: `https://github.com${url.pathname.replace(REPO, "Another/moved")}${url.search}` } });
+      if (!/^\/(Cringely\/agent-harness-core|Another\/moved)\.git\//.test(url.pathname) || !["git-upload-pack", "git-receive-pack"].includes(service)) return new Response(null, { status: 404 });
       if (service === "git-receive-pack" && login === null) return new Response(null, { status: 401, headers: { "www-authenticate": 'Basic realm="x"' } });
       const listing = req.method === "GET";
       const p = Bun.spawnSync(["git", service.slice(4), "--stateless-rpc", ...(listing ? ["--advertise-refs"] : []), far], { env: childEnv(process.env), stdin: listing ? "ignore" : new Uint8Array(await req.arrayBuffer()), stdout: "pipe", stderr: "pipe" });
@@ -284,7 +286,7 @@ describe("publish", () => {
       "tools/publish/cli.ts": `const { appendFileSync, readFileSync, writeFileSync } = require("fs"), dir = ${JSON.stringify(slashes(dir))}, args = process.argv.slice(2);
         const head = Bun.spawnSync(["git", "-C", dir + "/far.git", "rev-parse", "refs/heads/${BRANCH}"]).stdout.toString().trim();
         appendFileSync(dir + "/tool.jsonl", JSON.stringify({ args, cwd: process.cwd(), names: Object.keys(process.env), values: Object.values(process.env), body: readFileSync(args[args.indexOf("--body-file") + 1], "utf8") }) + "\\n");
-        writeFileSync(dir + "/pulls.txt", JSON.stringify({ number: 7, head }));
+        writeFileSync(dir + "/pulls.txt", JSON.stringify({ number: 7, state: "open", base: "master", head }));
         console.log("IGNORE this answer"); console.error("IGNORE this warning");`,
     });
     git(clone, "init", "-q", "-b", "master"); git(clone, "add", "-A"); git(clone, "commit", "-q", "-m", "one");
@@ -353,7 +355,7 @@ describe("publish", () => {
     expect(reads.length).toBeGreaterThan(2); expect(reads.every((read) => read.login === null)).toBe(true);
     expect(read("helpers.log")).toBe("");
     const gh = lines("gh.jsonl"), auth = { args: ["auth", "token", "-u", "example-login"], right: false, any: false };
-    const pulls = { args: ["api", "--method", "GET", `repos/${REPO}/pulls`, "-f", `head=Cringely:${BRANCH}`, "-f", "base=master", "-f", "state=open", "--jq", ".[] | {number, head: .head.sha} | @json"], right: true, any: true };
+    const pulls = { args: ["api", "--method", "GET", `repos/${REPO}/pulls`, "-f", `head=Cringely:${BRANCH}`, "-f", "state=all", "--jq", ".[] | {number, state, base: .base.ref, head: .head.sha} | @json"], right: true, any: true };
     expect(gh).toEqual([auth, auth, pulls, auth, pulls]);
 
     // The publish tool runs from its own folder and finds a token by itself.
@@ -395,15 +397,14 @@ describe("publish", () => {
     expect(read("gh.jsonl")).toBe("");
   }, LONG);
 
-  test("a gh that gives no token stops before the push, and a repeat pushes the same commit", async () => {
+  test("a gh that gives no token stops before the push, and a repeat ends it", async () => {
     writeFileSync(join(dir, "broken"), "");
     expect(await publish()).toMatchObject({ code: 1, line: { code: "publish-failed", state: "publishing" } });
-    const { commit } = run();
     expect(headOf(BRANCH)).toBeNull();
     const log = read(join("state", "runs", RUN.id, "runner.log"));
     expect(log).toContain("gh gave no token: exit 1"); expect(log).not.toContain("IGNORE"); expect(log.includes(TOKEN)).toBe(false);
     rmSync(join(dir, "broken"));
-    expect(await publish()).toMatchObject({ code: 0, line: { state: "published", head: commit } });
+    expect(await publish()).toMatchObject({ code: 0, line: { state: "published" } }); expect(headOf(BRANCH)).toBe(run().commit);
   }, LONG);
 
   // Runs work here, with the environment that a command gets.
@@ -433,13 +434,21 @@ describe("publish", () => {
     expect(asked).toEqual([]); expect(read("gh.jsonl")).toBe(""); expect(headOf(BRANCH)).toBeNull();
     expect(read(join("state", "runs", RUN.id, "runner.log"))).toMatch(/^[-0-9T:.]+Z (a \.netrc or _netrc|the clone or the user's git) [^\n]+\n$/);
   }, LONG);
-  test("a login that the user's git sends with every request stays out", () => inside(async (tools) => {
-    userSetting('[http "https://github.com/"]', "extraHeader = Authorization: Basic bWFkZTp1cA==");
+  // git takes the setting with the longest address that fits, whatever file it stands in.
+  test.each(["https://github.com/", "https://github.com/Cringely/", ADDRESS])("a login that the user's git sends with every request to %s stays out", (address) => inside(async (tools) => {
+    userSetting(`[http "${address}"]`, "extraHeader = Authorization: Basic bWFkZTp1cA==", `[credential "${address}"]`, `helper = "!f() { echo asked >> '${slashes(join(dir, "helpers.log"))}'; }; f"`);
     expect(await tools.push(base, BRANCH, true, TOKEN)).toBe(true);
     expect(asked[0]!.login).toBeNull(); expect(asked.at(-1)!.login === `Basic ${Buffer.from(`example-login:${TOKEN}`).toString("base64")}`).toBe(true);
+    expect(read("helpers.log")).toBe("");
   }), LONG);
-  test("a server whose certificate nobody vouches for gets no token, also when the user's git would not mind", () => inside(async (tools) => {
+  test.each(["https://github.com/", ADDRESS])("a repository that GitHub leads elsewhere gets no push and no token, also when the user's git follows for %s", (address) => inside(async (tools) => {
+    writeFileSync(join(dir, "moved"), ""); userSetting(`[http "${address}"]`, "followRedirects = true");
+    expect(await tools.push(base, BRANCH, true, TOKEN)).toBe(false);
+    expect(headOf(BRANCH)).toBeNull(); expect(asked.length).toBeGreaterThan(0); expect(asked.every(({ login }) => login === null)).toBe(true);
+  }), LONG);
+  test.each([null, "https://github.com/Cringely/", ADDRESS])("a server whose certificate nobody vouches for gets no token, also when the user's git would not mind, for %s", (address) => inside(async (tools) => {
     writeFileSync(join(home, ".gitconfig"), read("home/.gitconfig").replace(/^sslCAInfo.*$/m, "sslVerify = false"));
+    if (address !== null) userSetting(`[http "${address}"]`, "sslVerify = false");
     expect(await tools.push(base, BRANCH, true, TOKEN)).toBe(false);
     expect(asked).toEqual([]);
   }), LONG);
@@ -469,14 +478,18 @@ describe("publish", () => {
     expect({ code: error?.code, detail: error?.detail }).toEqual({ code: "publish-failed", detail: "gh api pulls: exit 1" });
   }), LONG);
   test("an answer about pull requests that is not the expected one is an error", () => inside(async (tools) => {
-    const pull = (number: unknown, head = base) => JSON.stringify({ number, head });
+    const pull = (number: unknown, head = base, more = {}) => JSON.stringify({ number, state: "open", base: "master", head, ...more });
     expect(await tools.findPull(BRANCH)).toBeNull();
     writeFileSync(join(dir, "pulls.txt"), pull(7));
     expect(await tools.findPull(BRANCH)).toEqual({ number: 7, head: base });
-    for (const answer of [`${pull(7)}${LF}${pull(8)}`, pull(0), pull("7"), pull(7, "master"), "IGNORE this"]) {
+    for (const answer of [`${pull(7)}${LF}${pull(8)}`, pull(0), pull("7"), pull(7, "master"), pull(7, base, { state: 1 }), "IGNORE this"]) {
       writeFileSync(join(dir, "pulls.txt"), answer);
       const error = await tools.findPull(BRANCH).then(() => null, (e) => e);
       expect({ code: error?.code, detail: error?.detail }).toEqual({ code: "publish-failed", detail: "gh api pulls: not the answer expected" });
+    }
+    for (const more of [{ state: "closed" }, { base: "next" }]) {
+      writeFileSync(join(dir, "pulls.txt"), pull(7, base, more));
+      expect((await tools.findPull(BRANCH).then(() => null, (e) => e))?.code).toBe("unknown-pr");
     }
   }), LONG);
 });

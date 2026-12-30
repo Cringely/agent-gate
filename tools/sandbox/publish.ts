@@ -1,6 +1,6 @@
 // Turns a collected run into a pull request: the patch gate, the checks, the push and the publish tool, in that order.
-// Each step that matters is on file before the next one, so a publish that was cut off can be repeated and makes neither
-// a second commit nor a second pull request. The token is asked for only after the gate and the checks have
+// Each step that matters is on file before the next one, so a publish that was cut off can be repeated and pushes no second
+// commit and opens no second pull request. The token is asked for only after the gate and the checks have
 // passed the change, once for the push and once for each question to gh.
 import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -19,10 +19,11 @@ export interface PublishTools {
   gate: typeof runGateChild;
   checks: typeof runChecks;
   toolState: () => { revision: string; dirty: boolean };                                             // the pinned clone
-  goesToGitHub: () => Promise<boolean>;                                                              // git with the machine's own settings
+  goesToGitHub: () => Promise<boolean>;                                                              // git with the machine's own settings, and through the clone's hook
   token: () => string;
   remoteHead: (branch: string) => Promise<string | null>;
   push: (commit: string, branch: string, isNew: boolean, token: string) => Promise<boolean>;
+  // null only when the branch never had one. One that is closed or goes elsewhere refuses.
   findPull: (branch: string) => Promise<{ number: number; head: string } | null>;
   publishTool: (args: string[]) => Promise<{ code: number | null; stdout: string }>;
 }
@@ -42,12 +43,12 @@ export function buildBody(task: Task, gate: Extract<GateResult, { ok: true }>, c
   return [
     task.why, "",
     "**Changed**", `- ${gate.files.length - added} files changed, ${added} new`, "",
-    "**Tested**", `- \`${task.check.command.join(" ")}\` passed in the sandbox after the change. Before the change it ${BEFORE[checkBefore ?? "unknown"]}. CI runs the suites again.`, "",
+    "**Tested**", `- \`${task.check.command.join(" ")}\` passed after the change, as the sandbox reports. Before the change it ${BEFORE[checkBefore ?? "unknown"]}. CI runs the suites again.`, "",
     "**Known gaps**", "- Written by an unattended agent. No person has read the change.", "",
     ...(task.closes.length === 0 ? [] : [...task.closes.map((issue) => `Closes #${issue}`), ""]),
     // The two forms that agent-harness-core's CONTRIBUTING.md allows here.
     gate.files.some((file) => file.path === "README.md") ? "Docs: README updated: see its part of the diff"
-      : "Docs: README still accurate: this change does not touch README, and the reviewer checks it against the diff",
+      : "Docs: README still accurate: assumed, because this change does not touch README. Nobody has checked it",
     "",
   ].join("\n");
 }
@@ -68,12 +69,18 @@ export async function publish(d: Deps, tools: PublishTools): Promise<Coordinator
 
   const task = startedTask(d, found!), bodyFile = join(d.runDir(found!.id), BODY_FILE);
   let run: RunRecord = found!;
-  if (run.commit === null) run = await prepare(d, tools, run, task, bodyFile);
-  const commit = run.commit!, { branch } = run;
+  const { branch } = run;
+  // An earlier publish may have opened the pull request without hearing of it, and somebody may have closed it since.
+  if (run.commit !== null) await tools.findPull(branch);
+  const at = await tools.remoteHead(branch);
+  // Until the commit is on GitHub nothing is public, so the hooks and the lists of today judge the change again.
+  if (run.commit === null || at !== run.commit) run = await prepare(d, tools, run, task, bodyFile);
+  const commit = run.commit!;
 
-  if ((await tools.remoteHead(branch)) !== commit) {
+  if (at !== commit) {
     // The checks can take minutes. The hooks that this push starts come from the clone and get the token with it.
     requireSameTool();
+    if (!(await tools.goesToGitHub())) throw new SandboxRefusal("check-setup");
     const token = tools.token();
     // The text of an error stays here, because it could hold what the call was given.
     if (!(await tools.push(commit, branch, run.pr === null, token).catch(() => false))) throw new SandboxRefusal("push-failed");
@@ -109,7 +116,7 @@ export async function publish(d: Deps, tools: PublishTools): Promise<Coordinator
 async function prepare(d: Deps, tools: PublishTools, found: RunRecord, task: Task, bodyFile: string): Promise<RunRecord> {
   const { borrowed } = d, gitDir = join(d.config.paths.stateDir, "repo.git");
   const patch = new Uint8Array(readFileSync(join(d.runDir(found.id), "patch.diff")));
-  let run: RunRecord = { ...found, state: "publishing" };
+  let run: RunRecord = { ...found, state: "publishing", tree: null, commit: null };
   save(d, run);
   const refuse = (code: Code): never => { saveFailed(d, run, code); throw new SandboxRefusal(code); };
 
