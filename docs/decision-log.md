@@ -484,7 +484,7 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: the log of a canceled job is sent too when the failed ones leave a place among the twenty, because GitHub may report a job over its time limit as canceled. That was not checked against a real answer. The text also counts how the workflow runs ended or that they have not, so a commit without a failed job does not read as a good one.
 - Rejected: `gh run view --log-failed`, which gives only the failed steps but keeps the logs in a cache on the workstation. `gh api --paginate` with a filter, because no test here could run what gh does with either.
 - Choice: a log that is too long or gone is named in the text and does not stop the round. Otherwise one noisy test could end every later round of a pull request.
-- Choice: a long text loses its beginning. A job's failure is near the end of its log, and the newest review stands last. Every review is in it, also those on earlier commits, with a word about which it is.
+- Choice: a long text loses its beginning. A job's failure is near the end of its log, and the newest review stands last. The reviews on earlier commits are in it too, with a word about which they are, as far as the limit leaves room.
 - Accepted: the whole log of a failed job is sent, also the steps that passed.
 - Choice: a required check that has not reported reads as `pending`, and with several results under one name a failure counts first. A list without the missing name would read as if all was well.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
@@ -525,4 +525,14 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: when a commit is on file and the branch stands at another one that the round did not start from, `publish` refuses with `head-mismatch` before the gate and the checks. They used to run first and put a new commit on file, so the pushed one was forgotten and no repeat could end the run once the branch was back.
 - Rejected: keeping every commit that a run ever made, because the store holds one and one is enough while nothing replaces it.
 - Accepted: a branch that is deleted after the push and put back later still has that end, and so does one old answer of git about the branch right after the push. `abandon` is the way out of both.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-30: whose words and runs the feedback holds (agent-harness-core #236)
+
+- Choice: the name of a job and the place of a comment stand behind the mark, as the first line of the quoted part. The worker chooses the names of its files, and the first line of the text says that only lines without a mark are the runner's.
+- Choice: logs and counts come only from workflow runs whose repository is the target and whose branch is the pull request's. GitHub finds runs by commit, and anybody can open a pull request from a fork at the same commit.
+- Not checked: which branch GitHub names for a run that no push and no pull request started, such as one of CodeQL's default setup. If it is another one, that run is left out of the feedback. Its check still counts in `status --pr`.
+- Choice: a review or comment without a readable author, text or commit is an error. It used to be left out, and the text could then say that the reviewer wrote nothing. An author that is null is an account that is gone and is left out.
+- Rejected: the same filter for `status --pr`, because a check does not name its branch, and a stranger's result can only make it look worse.
+- Accepted: enough reviews or comments of strangers stop the later rounds of a pull request, because a list has to be read whole before anybody's words in it count. Closing it and starting without `--pr` is the way out.
 - Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.

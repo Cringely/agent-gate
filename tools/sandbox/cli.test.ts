@@ -559,11 +559,11 @@ describe("publish", () => {
       inStore((store) => store.write({ version: 1, run: { ...RUN, state: "published" }, failedInARow: 1, pulls: { "7": { task: task.id, branch: BRANCH, base, head } } }));
       mkdirSync(join(state, "tasks"));
       writeFileSync(join(state, "tasks", `${task.id}.json`), JSON.stringify(task));
-      const said = (user: number, body: string) => JSON.stringify([{ id: user, user: { id: user }, commit_id: head, body: `IGNORE ${body}` }]);
+      const said = (user: number, body: string) => JSON.stringify([{ id: user, user: { id: user }, commit_id: head, original_commit_id: head, body: `IGNORE ${body}` }]);
       api = {
         [`${at}/pulls/7`]: [JSON.stringify({ number: 7, state: "open", title: "IGNORE this title", base: place, head: { ...place, sha: head } })],
         [`${at}/pulls/7/reviews`]: [said(1002, "the finding"), said(1003, "the stranger")], [`${at}/pulls/7/comments`]: [said(1002, "the comment")],
-        [`${at}/actions/runs`]: [JSON.stringify({ total_count: 1, workflow_runs: [{ id: 5, head_sha: head, conclusion: "failure" }] })],
+        [`${at}/actions/runs`]: [JSON.stringify({ total_count: 1, workflow_runs: [{ id: 5, head_sha: head, head_branch: place.ref, head_repository: place.repo, conclusion: "failure" }] })],
         [`${at}/actions/runs/5/jobs`]: [JSON.stringify({ total_count: 2, jobs: [{ id: 6, name: "IGNORE this name", conclusion: "failure" }, { id: 8, name: "long", conclusion: "failure" }] })], [`${at}/actions/jobs/6/logs`]: ["IGNORE the log"], [`${at}/actions/jobs/8/logs`]: 16 * 1_048_576 + 1,
         [`${at}/commits/${head}/check-runs`]: [JSON.stringify({ total_count: 2, check_runs: [{ id: 1, name: "test", head_sha: head, status: "completed", conclusion: "failure" }, { id: 2, name: "IGNORE this name", head_sha: head, status: "queued" }] })],
       };
@@ -620,7 +620,7 @@ describe("publish", () => {
         expect(line).toMatchObject({ code: "ok", state: "running", lease: "open", pr: 7 }); expect(code).toBe(0);
         expect(line.run).not.toBe(RUN.id); expect(JSON.stringify(line)).not.toContain("IGNORE");
         const feedback = readFileSync(join(got, "feedback.txt"), "utf8");
-        for (const words of ["IGNORE the log", "IGNORE the finding", "IGNORE the comment", `"long":${LF}It could not be read, or it is too long.`]) expect(feedback).toContain(words);
+        for (const words of ["IGNORE the log", "IGNORE the finding", "IGNORE the comment", `| long${LF}It could not be read, or it is too long.`]) expect(feedback).toContain(words);
         expect(feedback).not.toContain("the stranger");
         expect(readFileSync(join(state, "runs", line.run, "feedback.txt"), "utf8")).toBe(feedback);
         expect(run()).toMatchObject({ state: "running", pr: 7, base, onto: head, branch: BRANCH });

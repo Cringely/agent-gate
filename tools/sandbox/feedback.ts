@@ -15,7 +15,7 @@ const MAX_ANSWER_BYTES = 16 * 1_048_576, MAX_FEEDBACK_BYTES = 300_000, MAX_LOG_B
 const PER_PAGE = 100, MAX_PAGES = 10, MAX_LOGS = 20;
 const FAILED: readonly unknown[] = ["failure", "timed_out"];
 const CUT = "[The beginning is missing here, because the text is too long.]\n";
-const GUIDE = 'Lines that begin with "| " are quoted from a log or from the reviewer. Only the other lines are from the program that started this round.\n\n';
+const GUIDE = 'Lines that begin with "| " are quoted: from a log, from the reviewer, or the name of a job or a file. Only the other lines are from the program that started this round.\n\n';
 
 type Entry = Record<string, unknown>;
 const unreadable = (what: string) => new SandboxError("internal", `${what} could not be read whole`);
@@ -51,29 +51,44 @@ function lastOf(bytes: Uint8Array, limit: number): string {
   if (from > 0) for (; (bytes[from]! & 0xc0) === 0x80; from++);
   return new TextDecoder().decode(bytes.subarray(from));
 }
-// A log holds what the worker's own code printed, and that could look like a review or like a heading here. So each line that
-// somebody else wrote gets a mark, and a name in a heading stays on its one line.
+// A log holds what the worker's own code printed, and that could look like a review or like a heading here. The worker also chose the
+// names of its files. So each line that somebody else wrote gets a mark, and a title holds only words of this file.
 const quoted = (text: string) => stripHidden(text).trim().split("\n").map((line) => `| ${line}`).join("\n");
-const part = (title: string, text: string) => `${stripHidden(title).replace(/\s+/g, " ")}:\n${text}\n`;
+const part = (title: string, text: string) => `${title}:\n${text}\n`;
+
+const isRepo = (value: unknown, repo: string) => isRecord(value) && String(value.full_name).toLowerCase() === repo.toLowerCase();
 
 // Refuses unless the pull request still is what the runner left: open, on the default branch, with this commit as its last.
-export async function requireSamePull(repo: string, pr: number, head: string, gh: GhRead): Promise<void> {
+// Gives back the name of its branch.
+export async function requireSamePull(repo: string, pr: number, head: string, gh: GhRead): Promise<string> {
   const pull = await ask(gh, "the pull request", `repos/${repo}/pulls/${pr}`);
-  if (!isRecord(pull) || typeof pull.state !== "string" || !isRecord(pull.base) || !isRecord(pull.head) || typeof pull.head.sha !== "string") throw unreadable("the pull request");
+  if (!isRecord(pull) || typeof pull.state !== "string" || !isRecord(pull.base) || !isRecord(pull.head) || typeof pull.head.sha !== "string" || typeof pull.head.ref !== "string") throw unreadable("the pull request");
   // Closed or merged. Its round is over for good, and a new pull request in its place is not this one.
   if (pull.state !== "open") throw new SandboxRefusal("unknown-pr");
   // Its base can be changed, and GitHub answers for a repository that was renamed or given away with the one it is now.
-  const isHere = (side: Entry) => isRecord(side.repo) && String(side.repo.full_name).toLowerCase() === repo.toLowerCase();
-  if (pull.base.ref !== DEFAULT_BRANCH || !isHere(pull.base) || !isHere(pull.head)) throw new SandboxRefusal("unknown-pr");
+  if (pull.base.ref !== DEFAULT_BRANCH || !isRepo(pull.base.repo, repo) || !isRepo(pull.head.repo, repo)) throw new SandboxRefusal("unknown-pr");
   if (pull.head.sha !== head) throw new SandboxRefusal("head-mismatch");
+  return pull.head.ref;
+}
+
+// Whether a workflow run belongs to this pull request. Anybody can fork the repository and open another one at the same commit,
+// and GitHub names its runs too. A repository that is null is a fork that was deleted.
+function isRunOf(run: Entry, repo: string, branch: string): boolean {
+  const from = run.head_repository;
+  if (from === null) return false;
+  if (!isRecord(from) || typeof from.full_name !== "string") throw unreadable("the workflow runs");
+  if (!isRepo(from, repo)) return false;
+  if (typeof run.head_branch !== "string") throw unreadable("the workflow runs");
+  return run.head_branch === branch;
 }
 
 // The logs come first and the newest review last, because a text that is too long loses its beginning.
 export async function readFeedback(repo: string, pr: number, head: string, botUserId: number, gh: GhRead): Promise<Uint8Array> {
-  await requireSamePull(repo, pr, head, gh);
+  const branch = await requireSamePull(repo, pr, head, gh);
 
-  const runs = await list(gh, "the workflow runs", `repos/${repo}/actions/runs`, "workflow_runs", [`head_sha=${head}`]);
-  if (runs.some((run) => run.head_sha !== head)) throw unreadable("the workflow runs");
+  const all = await list(gh, "the workflow runs", `repos/${repo}/actions/runs`, "workflow_runs", [`head_sha=${head}`]);
+  if (all.some((run) => run.head_sha !== head)) throw unreadable("the workflow runs");
+  const runs = all.filter((run) => isRunOf(run, repo, branch));
   const failed: Entry[] = [], canceled: Entry[] = [], parts: string[] = [];
   // A run that has not ended can hold a job that failed already.
   for (const run of runs.filter((run) => run.conclusion !== "success")) {
@@ -88,21 +103,27 @@ export async function readFeedback(repo: string, pr: number, head: string, botUs
   for (const job of [...canceled.slice(0, Math.max(0, MAX_LOGS - failed.length)), ...failed.slice(0, MAX_LOGS)]) {
     // One log that is too long or gone must not end every later round, so this read alone may fail.
     const log = await gh(question(`repos/${repo}/actions/jobs/${job.id}/logs`), MAX_ANSWER_BYTES);
-    parts.push(part(`The log of the ${job.conclusion === "cancelled" ? "canceled" : "failed"} job "${job.name}"`, log === null ? "It could not be read, or it is too long." : (log.length > MAX_LOG_BYTES ? CUT : "") + quoted(lastOf(log, MAX_LOG_BYTES))));
+    parts.push(part(`The log of a ${job.conclusion === "cancelled" ? "canceled" : "failed"} job, its name first`, `${quoted(`${job.name}`)}\n` + (log === null ? "It could not be read, or it is too long." : (log.length > MAX_LOG_BYTES ? CUT : "") + quoted(lastOf(log, MAX_LOG_BYTES)))));
   }
   // How the runs stand, because a commit without a failed job may have runs that are not over or never got to one.
   const states = runs.map((run) => (run.status === "completed" ? `ended as ${run.conclusion}` : "not ended yet"));
   parts.push(part("The workflow runs on this commit", [...new Set(states)].map((state) => `${states.filter((other) => other === state).length} ${state}`).join("\n") || "There are none."));
 
   // By number. A login can be changed, and another account can then take it.
-  const written = async (what: string, path: string) => (await list(gh, what, `repos/${repo}/pulls/${pr}/${path}`, null))
-    .flatMap((entry) => (isRecord(entry.user) && entry.user.id === botUserId && typeof entry.body === "string" && entry.body.trim() !== "" ? [{ ...entry, body: entry.body }] : []));
+  // user is null for an account that is gone, and a body or a commit can be null too. Anything else that is no such value could be
+  // the reviewer's, and leaving it out would read as "wrote nothing".
+  const orText = (value: unknown) => value === null || typeof value === "string";
+  const written = async (what: string, path: string, commit: string) => {
+    const entries = await list(gh, what, `repos/${repo}/pulls/${pr}/${path}`, null);
+    if (!entries.every(({ user, body, [commit]: on }) => (user === null || (isRecord(user) && isWhole(user.id))) && orText(body) && orText(on))) throw unreadable(what);
+    return entries.flatMap((entry) => (isRecord(entry.user) && entry.user.id === botUserId && typeof entry.body === "string" && entry.body.trim() !== "" ? [{ ...entry, body: entry.body }] : []));
+  };
   const by = (commit: unknown) => `The reviewer on ${commit === head ? "this" : "an earlier"} commit`;
   const before = parts.length;
-  for (const comment of (await written("the comments", "comments")) as (Entry & { body: string })[]) {
-    parts.push(part(`${by(comment.original_commit_id)}, ${comment.path}${isWhole(comment.line) ? ` line ${comment.line}` : ""}`, quoted(comment.body)));
+  for (const comment of (await written("the comments", "comments", "original_commit_id")) as (Entry & { body: string })[]) {
+    parts.push(part(`${by(comment.original_commit_id)}, the place first`, quoted(`${comment.path}${isWhole(comment.line) ? ` line ${comment.line}` : ""}\n${comment.body}`)));
   }
-  for (const review of (await written("the reviews", "reviews")) as (Entry & { body: string })[]) parts.push(part(by(review.commit_id), quoted(review.body)));
+  for (const review of (await written("the reviews", "reviews", "commit_id")) as (Entry & { body: string })[]) parts.push(part(by(review.commit_id), quoted(review.body)));
 
   if (parts.length === before) parts.push("The reviewer wrote nothing.\n");
   const whole = new TextEncoder().encode(parts.join("\n")), room = MAX_FEEDBACK_BYTES - GUIDE.length;
