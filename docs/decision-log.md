@@ -75,3 +75,11 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Why: Bun 1.3.14 reports a missing route as a refused connection. When a refusal counted as an answer, a control that could not reach the device passed, and the silence of a device that was off then looked like a firewall.
 - Rejected: counting a refusal as `blocked`, because an open way to a device that refuses would then pass for a firewall. A parameter that says who asks, because the caller can compare a word just as well.
 - Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: an upload that never finishes loses its connection (agent-harness-core #236)
+
+- Choice: when a body has not arrived in time, the broker also sets a one-second idle limit on that one connection. Bun 1.3.14 then ends it a few seconds after the answer, also while bytes still trickle in.
+- Measured: on Linux over real sockets, 160 stalled uploads of nearly 4 MiB in 20 rounds of 8, with a read limit of half a second. Without the limit the memory in use did not grow, so the bodies are freed, but all 160 connections were still open 15 seconds after the last round. With it none was. Uploads in chunks gave the same result.
+- Rejected: an idle limit for the whole server, because it also ends a streamed answer that is silent for longer. The header `connection: close`, because Bun sends it and leaves the connection open.
+- Accepted: a connection without a request, or one that was answered before its body was read, still has no limit.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
