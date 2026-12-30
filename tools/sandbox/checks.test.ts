@@ -132,7 +132,7 @@ describe("what is refused", () => {
   // The same letters from the block of full-width forms. The blank stays.
   const wide = (text: string) => text.replace(/[!-~]/g, (letter) => String.fromCharCode(letter.charCodeAt(0) + 0xfee0));
   // A name whose branch form needs no space.
-  const oneWord = () => ({ identityHome: homeWith(JSON.stringify({ names: ["Quagmire"], emails: [] })), termsFile: termsWith({ terms: ["moonflower"] }) });
+  const oneWord = () => ({ identityHome: homeWith(JSON.stringify({ names: ["Quagmire"], emails: [EMAIL] })), termsFile: termsWith({ terms: ["moonflower"] }) });
   const cases: [string, () => Case, string][] = [
     ["a token in a file", () => ({ files: { "docs/a.md": `x ${TOKEN}${LF}` } }), "secret"],
     ["a token in the body", () => ({ body: `See ${TOKEN}.` }), "secret"],
@@ -153,6 +153,14 @@ describe("what is refused", () => {
     ["a term in the body, over two lines", () => ({ body: `For the ${TERM.replace(" ", LF)}.` }), "term"],
     ["a term in the title, split by a line separator", () => ({ title: `docs: the ${TERM.replace(" ", String.fromCharCode(0x2028))}` }), "term"],
     ["the name in the body, split by a line separator", () => ({ body: `Thanks to ${NAME.replace(" ", String.fromCharCode(0x2028))}.` }), "identity"],
+    ["the name in a file, over two lines", () => ({ files: { "docs/a.md": `by ${NAME.replace(" ", LF)}${LF}` } }), "identity"],
+    ["the name in a file, with two blanks", () => ({ files: { "docs/new.md": `by ${NAME.replace(" ", "  ")}${LF}` } }), "identity"],
+    ["a term in a file, over two lines", () => ({ files: { "docs/a.md": `for the ${TERM.replace(" ", LF)}${LF}`, "docs/old.md": null } }), "term"],
+    ["a term in a file, in wide letters", () => ({ files: { "docs/a.md": `for the ${wide(TERM)}${LF}` } }), "term"],
+    ["the name in the branch, with a hyphen", () => ({ branch: branch(NAME.toLowerCase()) }), "identity"],
+    ["a term in the branch, with a hyphen", () => ({ branch: branch(TERM) }), "term"],
+    ["the name in a path, with a hyphen", () => ({ files: { [`docs/${NAME.toLowerCase().replace(" ", "-")}.md`]: `x${LF}` } }), "identity"],
+    ["a term in a path, as two folders", () => ({ files: { [`${TERM.replace(" ", "/")}/a.md`]: `x${LF}` } }), "term"],
     ["a token in a path", () => ({ files: { [`docs/${TOKEN}.md`]: `x${LF}` } }), "secret"],
     ["a listed email in the body", () => ({ body: `Ask ${EMAIL}.` }), "identity"],
     ["a term in a file", () => ({ files: { "docs/a.md": `the ${SECOND_TERM}${LF}` } }), "term"],
@@ -195,6 +203,11 @@ describe("a check that does not work", () => {
     expect(await codeOf(inputOf({ hooks }))).toBe("canary-missed");
   }, LIMIT_MS);
 
+  test("a pre-commit that no longer finds emails", async () => {
+    const without = hooksWith("pre-commit", (old) => old.replace(`if identity_match "$identity_body"; then`, `if case "$identity_body" in *@*) false;; *) identity_match "$identity_body";; esac; then`));
+    expect(await codeOf(inputOf({ hooks: without }))).toBe("canary-missed");
+  }, LIMIT_MS);
+
   test("hooks that refuse for another reason than the planted one", async () => {
     // Without its library pre-commit ends with 1 every time.
     expect(await codeOf(inputOf({ hooks: hooksWith("identity-patterns.sh", null) }))).toBe("canary-missed");
@@ -225,6 +238,8 @@ describe("a check that does not work", () => {
   const setups: [string, () => Case][] = [
     ["an empty identity file", () => ({ identityHome: homeWith("") })],
     ["an identity file that names nobody", () => ({ identityHome: homeWith(JSON.stringify({ names: [], emails: [EMAIL] })) })],
+    ["an identity file without an email", () => ({ identityHome: homeWith(JSON.stringify({ names: [NAME], emails: [] })) })],
+    ["an identity file whose emails stand under another word", () => ({ identityHome: homeWith(JSON.stringify({ names: [NAME], email: [EMAIL] })) })],
     ["no identity file", () => ({ identityHome: homeWith(null) })],
     ["no term list", () => ({ termsFile: join(folder(), "terms.json") })],
     ["a term list without terms", () => ({ termsFile: termsWith({ terms: [] }) })],
@@ -305,7 +320,7 @@ describe("what a hook gets", () => {
   // pre-commit writes changed markdown to a temporary folder and opens it with Vale. For that it needs vale on its PATH
   // and a config under the home.
   test("a vale on PATH never starts", async () => {
-    const bin = folder(), marker = join(folder(), "marker"), home = homeWith(JSON.stringify({ names: [NAME], emails: [] }));
+    const bin = folder(), marker = join(folder(), "marker"), home = homeWith(JSON.stringify({ names: [NAME], emails: [EMAIL] }));
     writeFileSync(join(bin, "vale"), `#!/bin/sh${LF}echo ran > '${marker.replaceAll("\\", "/")}'${LF}`);
     chmodSync(join(bin, "vale"), 0o755);
     const kit = join(home, ".claude", "tools", "prose-lint", ".vale.ini");

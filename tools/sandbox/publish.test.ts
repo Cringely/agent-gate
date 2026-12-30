@@ -404,7 +404,7 @@ describe("what gets out", () => {
 // The push itself, with copies of the real hooks and a made-up operator.
 describe("the push", () => {
   const home = folder();
-  writeFileSync(join(home, ".claude-account-identity.json"), JSON.stringify({ names: [NAME], emails: [] }));
+  writeFileSync(join(home, ".claude-account-identity.json"), JSON.stringify({ names: [NAME], emails: ["zq@example.invalid"] }));
   let real: PublishTools, noted: string[];
   beforeEach(() => {
     noted = [];
@@ -465,7 +465,7 @@ describe("the push", () => {
 // Everything but GitHub and the publish tool for real.
 test("with the real checks, a clean change goes out and one with a listed term does not", async () => {
   const home = folder(), hooks = join(d.borrowed.toolClone, "core", "claude", "hooks");
-  writeFileSync(join(home, ".claude-account-identity.json"), JSON.stringify({ names: [NAME], emails: [] }));
+  writeFileSync(join(home, ".claude-account-identity.json"), JSON.stringify({ names: [NAME], emails: ["zq@example.invalid"] }));
   writeFileSync(d.borrowed.termsFile, JSON.stringify({ terms: [TERM] }));
   cpSync(join(import.meta.dir, "fixtures", "hooks"), hooks, { recursive: true });
   tools.checks = (input) => runChecks({ ...input, identityHome: home });
