@@ -12,8 +12,9 @@ import { connect, isIP } from "node:net";
 // answer, a control that has no route to the device passes for one that found it on.
 // Everything else throws, because a call that was never sent proves nothing. The name is looked up before the clock
 // starts for the same reason.
-// The system gives up on a silent connect by itself after a while, about 3.1 seconds on Linux and 21 on Windows. With a
-// limit longer than that, silence reads as "refused" and no firewall ever passes, so do not raise the default.
+// The system gives up on a silent connect by itself after a while. Windows does so after about 21 seconds, and Linux
+// after about 3.1 when the address is on the same link and no machine there has it. With a limit longer than that,
+// silence reads as "refused" and no firewall ever passes, so do not raise the default.
 export type ProbeWord = "answered" | "refused" | "blocked";
 export async function tcpProbe(host: string, port: number, timeoutMs = 3000): Promise<ProbeWord> {
   // Without a host the connection would go to this machine itself.

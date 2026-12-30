@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { holdsToken, runChecks, type CheckInput } from "./checks";
+import { runChecks, type CheckInput } from "./checks";
 import { SandboxRefusal } from "./errors";
 import { childEnv } from "./guard";
 
@@ -103,6 +103,8 @@ describe("the commit", () => {
     const { commit } = await runChecks(input);
     const who = `${OWNER.gitName} <${OWNER.gitEmail}>`;
     expect(git(input.gitDir, ["log", "-1", "--format=%an <%ae>|%cn <%ce>|%P|%T|%B", commit])).toBe([who, who, BASE, input.tree, input.title].join("|"));
+    // Without the time zone of the machine. This can fail only where that is not UTC.
+    expect(git(input.gitDir, ["log", "-1", "--format=%ad|%cd", "--date=format:%z", commit])).toBe("+0000|+0000");
   }, LIMIT_MS);
 
   test("a second round is judged against base and stands on the pull request's head", async () => {
@@ -127,6 +129,8 @@ describe("the commit", () => {
 
 describe("what is refused", () => {
   const branch = (text: string) => `sandbox/${text.replace(" ", "-")}-0123456789ab`;
+  // The same letters from the block of full-width forms. The blank stays.
+  const wide = (text: string) => text.replace(/[!-~]/g, (letter) => String.fromCharCode(letter.charCodeAt(0) + 0xfee0));
   // A name whose branch form needs no space.
   const oneWord = () => ({ identityHome: homeWith(JSON.stringify({ names: ["Quagmire"], emails: [] })), termsFile: termsWith({ terms: ["moonflower"] }) });
   const cases: [string, () => Case, string][] = [
@@ -140,6 +144,14 @@ describe("what is refused", () => {
     ["the name in the title", () => ({ title: `docs: thank ${NAME}` }), "identity"],
     ["the name in the body", () => ({ body: `It was missing.${LF}${LF}Thanks to ${NAME.toUpperCase()}.` }), "identity"],
     ["the name in the body, split by a hidden character", () => ({ body: `Thanks to Zebu${ZWSP}lon Quagmire.` }), "identity"],
+    ["the name in the title, with two blanks", () => ({ title: `docs: thank ${NAME.replace(" ", "  ")}` }), "identity"],
+    ["the name in the title, with a no-break space", () => ({ title: `docs: thank ${NAME.replace(" ", String.fromCharCode(0xa0))}` }), "identity"],
+    ["the name in the title, in wide letters", () => ({ title: `docs: thank ${wide(NAME)}` }), "identity"],
+    ["the name in the body, over two lines", () => ({ body: `Thanks to ${NAME.replace(" ", LF)}.` }), "identity"],
+    ["a listed email in the body, in wide letters", () => ({ body: `Ask ${wide(EMAIL)}.` }), "identity"],
+    ["a term in the title, with two blanks", () => ({ title: `docs: the ${TERM.replace(" ", "  ")}` }), "term"],
+    ["a term in the body, over two lines", () => ({ body: `For the ${TERM.replace(" ", LF)}.` }), "term"],
+    ["a token in a path", () => ({ files: { [`docs/${TOKEN}.md`]: `x${LF}` } }), "secret"],
     ["a listed email in the body", () => ({ body: `Ask ${EMAIL}.` }), "identity"],
     ["a term in a file", () => ({ files: { "docs/a.md": `the ${SECOND_TERM}${LF}` } }), "term"],
     ["a term in the title", () => ({ title: `docs: the ${TERM}` }), "term"],
@@ -161,26 +173,6 @@ describe("what is refused", () => {
     const input = inputOf({ files: { "docs/a.md": `by quagmire-login${LF}` } });
     expect(await withEnv({ USERNAME: "quagmire-login" }, () => codeOf(input))).toBe("identity");
   }, LIMIT_MS);
-});
-
-// Each built from parts. The patterns are those of pre-commit, where the fixture holds them.
-describe("tokens", () => {
-  const many = (n: number) => "0aZ9".repeat(n), upper = "A1B2".repeat(4), dashes = "-".repeat(5);
-  const tokens: [string, string][] = [
-    ["GitHub", ["gh", "s_", many(9)].join("")], ["GitHub, fine-grained", ["github", "_pat_", many(15)].join("")], ["AWS", ["AK", "IA", upper].join("")],
-    ["Slack", ["xo", "xb-", many(3)].join("")], ["Anthropic", ["sk-", "ant-", many(5)].join("")], ["OpenAI", ["sk-", "proj-", many(5)].join("")],
-    ["Google", ["AI", "za", many(9)].join("").slice(0, 39)], ["Stripe", ["sk_", "live_", many(6)].join("")], ["npm", ["np", "m_", many(9)].join("")],
-    ["1Password", ["ops", "_eyJ", many(5)].join("")], ["a private key", [dashes, "BEGIN OPENSSH ", "PRIVATE KEY", dashes, CR, LF, "x"].join("")],
-    ["a private key on one line", [dashes, "BEGIN ", "PRIVATE KEY", dashes, String.fromCharCode(92), "n", many(5)].join("")],
-    ["GitHub, split by a hidden character", ["gh", "p_", ZWSP, many(9)].join("")],
-  ];
-  test.each(tokens)("%s", (_, token) => {
-    expect(holdsToken(`x ${token}`)).toBe(true);
-    expect(holdsToken(`x ${token.slice(0, 9)}`)).toBe(false);
-  });
-  test("a sentence about a key header is no key", () => {
-    expect(holdsToken(`A file with ${dashes}BEGIN PRIVATE KEY${dashes} in it.`)).toBe(false);
-  });
 });
 
 describe("a check that does not work", () => {

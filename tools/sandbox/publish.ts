@@ -19,6 +19,7 @@ export interface PublishTools {
   gate: typeof runGateChild;
   checks: typeof runChecks;
   toolState: () => { revision: string; dirty: boolean };                                             // the pinned clone
+  goesToGitHub: () => Promise<boolean>;                                                              // git with the machine's own settings
   token: () => string;
   remoteHead: (branch: string) => Promise<string | null>;
   push: (commit: string, branch: string, isNew: boolean, token: string) => Promise<boolean>;
@@ -56,6 +57,7 @@ export async function publish(d: Deps, tools: PublishTools): Promise<Coordinator
   // The lease does not matter here, and the table gives one answer for all three views of it.
   const answer = decide(found?.state ?? "none", "unreachable", "publish");
   if (answer !== "go") throw new SandboxRefusal(answer);
+  if (!(await tools.goesToGitHub())) throw new SandboxRefusal("check-setup");
   const tool = tools.toolState();
   if (tool.dirty || tool.revision !== (await tools.remoteHead(DEFAULT_BRANCH))) throw new SandboxRefusal("tool-stale");
   const requireSameTool = (when: string) => {

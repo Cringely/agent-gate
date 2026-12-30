@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -7,6 +7,7 @@ import { agentSeconds, type Borrowed, type SandboxConfig } from "./config";
 import example from "./config.example.json";
 import { SandboxError, SandboxRefusal } from "./errors";
 import { FakeProxmox } from "./fakes";
+import { filesHash } from "./files";
 import { childEnv } from "./guard";
 import { formatLine } from "./line";
 import { Proxmox } from "./proxmox";
@@ -44,6 +45,8 @@ const shared = upstreamRepo(), sharedRepo = openRepo(folder(), shared.dir);
 
 const task: Task = { id: "harness-123", title: "docs: describe the example pattern", why: "It was missing.", prompt: "Describe it.", check: { command: ["bun", "test", "./test/example.test.ts"], files: ["test/example.test.ts"] }, closes: [123] };
 const config = { ...example, agent: { ...example.agent, model: "claude-opus-5-6" } } as unknown as SandboxConfig;
+const TERMS = join(ROOT, "terms.json"), TERM = "moonflower annex";
+writeFileSync(TERMS, JSON.stringify({ terms: [TERM, `${String.fromCharCode(0x200b)} quagmire`] }));
 const JOB = { version: 1, stage: "done", agentExit: 0, toolCalls: 3, toolDenied: 0, checkBefore: 1, check: 0 };
 const OPEN: LeaseStatus = { state: "open", run: null, reason: null, cutOff: false, succeeded: 0, refused: 0, errors: 0, spentMicroUsd: 0, minutesLeft: 480 };
 const NEVER: LeaseStatus = { ...OPEN, state: "closed", reason: "never-opened", minutesLeft: 0 };
@@ -53,6 +56,8 @@ class FakeRemote implements Remote {
   lease: LeaseStatus = { ...NEVER };
   age = 3;
   kind: GatewayStatus["kind"] = "api-key";
+  probe = { ...config.probe };
+  filesOf = { gateway: filesHash("gateway"), worker: filesHash("worker") };
   done = true;
   probes: Record<"gateway" | "worker", "answered" | "refused" | "blocked"> = { gateway: "blocked", worker: "blocked" };
   files: Partial<Record<WorkerFile, Uint8Array>> = { "status.json": bytes(JSON.stringify(JOB)), "patch.diff": bytes("a patch"), "report.txt": bytes("a report"), "check.log": bytes("a log") };
@@ -66,7 +71,8 @@ class FakeRemote implements Remote {
     if (error !== undefined) throw error;
     return work();
   }
-  leaseStatus = () => this.#call("leaseStatus", () => ({ ...this.lease, gatewayAgeDays: this.age, kind: this.kind }));
+  leaseStatus = () => this.#call("leaseStatus", () => ({ ...this.lease, gatewayAgeDays: this.age, kind: this.kind, files: this.filesOf.gateway, probe: this.probe }));
+  workerFiles = () => this.#call("workerFiles", () => this.filesOf.worker);
   openLease = (args: OpenArgs) => this.#call("openLease", () => { this.opened = args; return (this.lease = { ...OPEN, run: args.run }); });
   closeLease = () => this.#call("closeLease", () => {
     if (this.lease.state === "open") this.lease = { ...this.lease, state: "closed", reason: "runner", minutesLeft: 0 };
@@ -90,7 +96,7 @@ beforeEach(() => {
   const dir = folder(), store = Store.open(dir);
   stores.push(store);
   d = {
-    config: { ...config, paths: { stateDir: dir, publishHome: dir } }, borrowed: { maxDiffBytes: 600 } as Borrowed, store, proxmox: new Proxmox(host.options), remote, repo: sharedRepo,
+    config: { ...config, paths: { stateDir: dir, publishHome: dir } }, borrowed: { maxDiffBytes: 600, termsFile: TERMS } as Borrowed, store, proxmox: new Proxmox(host.options), remote, repo: sharedRepo,
     homeProbe: async () => { order.push("homeProbe"); return device; }, feedback: async () => bytes("feedback"), runDir: (run) => join(dir, "runs", run),
   };
 });
@@ -112,7 +118,7 @@ const set = (change: Partial<StoreData>) => d.store.write({ ...d.store.read(), .
 const inRunFolder = (name: string) => join(d.runDir(run().id), name);
 const posts = () => order.filter((name) => ["rollback", "start", "stop"].includes(name));
 
-const RESET = ["rollback", "start", "waitForWorker", "probeWorker", "probeGateway"];
+const RESET = ["rollback", "start", "waitForWorker", "workerFiles", "probeWorker", "probeGateway"];
 
 describe("start", () => {
   test("a whole start calls everything in order and leaves a run that is on", async () => {
@@ -163,12 +169,22 @@ describe("start", () => {
     expect(() => startedTask(d, run())).toThrow("task-invalid");
   });
 
+  test("the store is on file before the folder of the first run, so that a crash between the two stops no later command", async () => {
+    const seen: boolean[] = [], write = d.store.write.bind(d.store);
+    const spy = spyOn(d.store, "write").mockImplementation((data) => { seen.push(existsSync(join(d.config.paths.stateDir, "runs"))); write(data); });
+    try { await start(d, task, null); } finally { spy.mockRestore(); }
+    expect(seen.slice(0, 2)).toEqual([false, true]);
+  });
+
   let given: Task;
   test.each<[string, string, () => void]>([
     ["a lease that is open", "lease-open", () => { remote.lease = { ...OPEN, run: "0".repeat(12) }; }],
     ["a gateway that does not answer", "gateway-down", () => { remote.broken.set("leaseStatus", new SandboxError("gateway-down")); }],
     ["a gateway 36 days old", "gateway-stale", () => { remote.age = 36; }],
+    ["a gateway built from other files", "gateway-stale", () => { remote.filesOf.gateway = remote.filesOf.worker; }],
     ["a gateway with the other credential kind", "config-invalid", () => { remote.kind = "subscription"; }],
+    ["a gateway that probes another device", "config-invalid", () => { remote.probe.host = "192.0.2.77"; }],
+    ["a gateway that probes another port", "config-invalid", () => { remote.probe.port = 80; }],
     ["a check file that the commit does not have", "task-invalid", () => { given = { ...task, check: { ...task.check, files: ["test/example.test.ts", "test/other.test.ts"] } }; }],
     ["a check folder that the commit does not have", "task-invalid", () => { given = { ...task, check: { ...task.check, files: ["tes/"] } }; }],
     ["a check file that is only the start of a file's name", "task-invalid", () => { given = { ...task, check: { ...task.check, files: ["test/example"] } }; }],
@@ -182,10 +198,52 @@ describe("start", () => {
     expect(posts()).toEqual([]);
     expect(order).not.toContain("openLease");
   });
+  // The patch gate would stop at each of these after the run was paid for.
+  test.each<[string, Record<string, string>, string]>([
+    ["a settings key that can send an import elsewhere", { "tsconfig.json": '{"extends":"./x.json"}' }, "a settings file has a key"],
+    ["an attribute that hides a file", { "docs/.gitattributes": `* export-ignore${LF}` }, "an attribute is not in refused.json"],
+    ["a preloaded file that a patch may change", { "bunfig.toml": `preload = ["./docs/a.md"]${LF}` }, "a preloaded file"],
+  ])("a commit with %s refuses before the worker is touched, is no failed run, and the log says why", async (_name, files, why) => {
+    const from = upstreamRepo(); commit(from.dir, files); d.repo = openRepo(folder(), from.dir);
+    await refuses(start(d, task, null), "check-setup");
+    expect(d.store.read()).toMatchObject({ run: null, failedInARow: 0 });
+    expect(posts()).toEqual([]); expect(order).toEqual(["leaseStatus"]);
+    expect(readFileSync(join(d.config.paths.stateDir, "runner.log"), "utf8")).toContain(why);
+  });
   test("a gateway of 35 days, the other kind when the config names it, and a check folder are fine", async () => {
     remote.age = 35; remote.kind = "subscription"; d.config.credentialKind = "subscription";
     await start(d, { ...task, check: { ...task.check, files: ["test/"] } }, null);
     expect(run().state).toBe("running");
+  });
+
+  // Put together here, so that no secret scan finds one in this file.
+  const TOKEN = ["gh", "p_", "0aZ9".repeat(9)].join("");
+  const fields: [string, (words: string) => Partial<Task>][] = [
+    ["title", (title) => ({ title })], ["reason", (why) => ({ why })], ["prompt", (prompt) => ({ prompt: `Do this:${LF}${prompt}${LF}and no more.` })],
+    ["command", (word) => ({ check: { ...task.check, command: ["bun", "test", word] } })], ["check files", (file) => ({ check: { ...task.check, files: [...task.check.files, file] } })],
+  ];
+  const split = (words: string) => words.replace("a", `a${String.fromCharCode(0x200b)}`);
+  test.each(fields.flatMap(([field, put]): [string, string, Partial<Task>][] => [
+    ["a listed term", field, put(`the ${TERM} here`)], ["a listed term in capitals", field, put(TERM.toUpperCase())], ["a token", field, put(TOKEN)],
+    ["a term split by a hidden character", field, put(split(TERM))], ["a token split by a hidden character", field, put(split(TOKEN))],
+  ]).concat([
+    ["a term in one word", "id", { id: "the-quagmire-1" }], ["a term over two words", "command", { check: { ...task.check, command: ["echo", ...TERM.split(" ")] } }],
+  ]))("%s in the %s refuses before anything is asked or saved, and the answer names neither", async (_name, _field, change) => {
+    // A check file that the commit does not have refuses with the same code, so here it has every one.
+    d.repo = { export: async () => { order.push("export"); return { ...(await sharedRepo.export(null)), files: [...task.check.files, ...(change.check?.files ?? [])] }; } };
+    const error = await errorOf(start(d, { ...task, ...change }, null));
+    expect(error).toBeInstanceOf(SandboxRefusal); expect(error.code).toBe("task-invalid"); expect(error.message).toBe("task-invalid");
+    expect(order).toEqual(["leaseStatus"]); expect(d.store.read()).toMatchObject({ run: null, failedInARow: 0 });
+    expect(readdirSync(d.config.paths.stateDir).sort()).toEqual(["runner.log", "store.lock"]);
+    const logged = readFileSync(join(d.config.paths.stateDir, "runner.log"), "utf8");
+    expect(logged).toContain("the task holds a listed term or a token"); expect(logged.includes(TOKEN)).toBe(false); expect(logged).not.toMatch(/moonflower|quagmire/i);
+  });
+  test.each<[string, () => string]>([
+    ["is not there", () => join(ROOT, "absent.json")], ["is empty", () => { const file = join(folder(), "terms.json"); writeFileSync(file, '{"terms":[]}'); return file; }],
+  ])("a term list that %s refuses the start, because nothing could be found with it", async (_name, file) => {
+    d.borrowed.termsFile = file();
+    await refuses(start(d, task, null), "config-invalid");
+    expect(posts()).toEqual([]); expect(run()).toBeNull();
   });
 
   test("a rollback that fails ends the start there", async () => {
@@ -194,6 +252,14 @@ describe("start", () => {
     for (const name of ["start", "put base.tar", "openLease", "startJob"]) expect(order).not.toContain(name);
     expect(run()).toMatchObject({ state: "failed", code: "reset-failed" });
     expect(d.store.read().failedInARow).toBe(1);
+  });
+  test("a worker built from other files stops the start before it gets anything, and the log says what to do", async () => {
+    remote.filesOf.worker = remote.filesOf.gateway;
+    await refuses(start(d, task, null), "tool-stale");
+    expect(order).not.toContain("openLease"); expect(order).not.toContain("put base.tar");
+    expect(host.vmStatus).toBe("stopped");
+    expect(run()).toMatchObject({ state: "failed", code: "tool-stale" });
+    expect(readFileSync(inRunFolder("runner.log"), "utf8")).toContain("the worker was built from other files than this checkout holds, so build it again");
   });
   test.each([["the worker's", "answered", "worker"], ["the gateway's", "answered", "gateway"], ["the worker's", "refused", "worker"], ["the gateway's", "refused", "gateway"]] as const)("%s probe that says %s stops the start before the lease", async (_name, word, which) => {
     remote.probes[which] = word;
@@ -243,7 +309,7 @@ describe("start", () => {
 
   test("a process that dies after the first save leaves a run that only abandon ends", async () => {
     const write = d.store.write.bind(d.store);
-    const spy = spyOn(d.store, "write").mockImplementationOnce((data) => { write(data); throw new Error("killed"); });
+    const spy = spyOn(d.store, "write").mockImplementation((data) => { write(data); if (data.run !== null) throw new Error("killed"); });
     await errorOf(start(d, task, null));
     spy.mockRestore();
     expect(run().state).toBe("starting"); expect(posts()).toEqual([]);
@@ -426,6 +492,48 @@ describe("collect", () => {
     remote.done = false; delete remote.files["status.json"]; delete remote.files["patch.diff"];
     remote.lease = { ...remote.lease, state: "closed", reason: "deadline", cutOff: true };
     expect(await collect(d)).toMatchObject({ state: "failed", code: "deadline" }); failed();
+  });
+  describe("when the last answer used up the budget", () => {
+    const LIMIT = config.limits.checkSeconds * 1000;
+    let seen: number;
+    beforeEach(() => {
+      remote.lease = { ...remote.lease, state: "closed", reason: "budget", minutesLeft: 0 };
+      remote.done = false; seen = Date.now(); setSystemTime(new Date(seen));
+    });
+    afterEach(() => { setSystemTime(); });
+    // Of a job that is still in its final check there is no status file yet.
+    const checking = () => { delete remote.files["status.json"]; };
+
+    test("a job in its final check is left alone up to the check's time limit, and is then collected as good", async () => {
+      const files = { ...remote.files }, before = d.store.read();
+      checking();
+      for (const later of [0, 1000, LIMIT - 1]) {
+        setSystemTime(new Date(seen + later));
+        await refuses(collect(d), "still-running");
+      }
+      expect(d.store.read()).toEqual(before); expect(posts()).toEqual([]); expect(order).not.toContain("closeLease");
+      remote.done = true; remote.files = files;
+      expect(await collect(d)).toMatchObject({ state: "collected", code: "ok", succeeded: 5 });
+    });
+    // Without a limit on the wait, a worker that never says it is done would keep the run open for good.
+    test("one that is not done when the check's time limit has passed is collected as failed", async () => {
+      checking();
+      await refuses(collect(d), "still-running");
+      setSystemTime(new Date(seen + LIMIT));
+      expect(await collect(d)).toMatchObject({ state: "failed", code: "job-unfinished", resetOk: true }); failed();
+    });
+    test("one that is done is collected at once", async () => {
+      remote.done = true;
+      expect(await collect(d)).toMatchObject({ state: "collected", code: "ok" });
+    });
+    test.each<[string, string, () => void]>([
+      ["a request that was turned away since then", "budget", () => { remote.lease = { ...remote.lease, cutOff: true }; }],
+      ["another reason for the end of the lease", "failures", () => { remote.lease = { ...remote.lease, reason: "failures" }; }],
+      ["a lease of another run", "job-unfinished", () => { remote.lease = { ...remote.lease, run: "f".repeat(12) }; }],
+    ])("%s ends the wait", async (_name, code, change) => {
+      checking(); change();
+      expect(await collect(d)).toMatchObject({ state: "failed", code }); failed();
+    });
   });
   test("no run, and a gateway that does not answer, refuse", async () => {
     remote.broken.set("leaseStatus", new SandboxError("gateway-down"));
@@ -630,5 +738,23 @@ describe("a task file", () => {
     ["no check file", (t) => { t.check.files = []; }], ["a check file with a line break", (t) => { t.check.files = [`a${LF}b`]; }], ["an empty check file", (t) => { t.check.files = [""]; }],
     ["an issue 0", (t) => { t.closes = [0]; }], ["an issue as text", (t) => { t.closes = ["1"]; }], ["half an issue", (t) => { t.closes = [1.5]; }], ["an issue of 11 digits", (t) => { t.closes = [10_000_000_000]; }],
   ])("with %s refuses", (_name, change) => expect(() => parse(change)).toThrow("task-invalid"));
+  const checked = (command: string[], files = ["test/a.test.ts", "test/run.sh", "tests/unit/"]) => () => parse((t) => { t.check = { command, files }; });
+  test.each([
+    ["bun", "test", "./test/a.test.ts"], ["bun", "test", "--timeout=30000", "./test/a.test.ts", "--bail"], ["bun", "test", "--bail=3", "./test/a.test.ts", "./tests/unit/b.test.ts"],
+    ["bun", "test", "./tests/unit/"], ["bun", "test", "./tests/unit/deep/"],
+    ["sh", "./test/run.sh"], ["bash", "./test/run.sh", "--fast", "name=1", "./test/a.test.ts"], ["bun", "./test/a.test.ts"], ["pwsh", "-NoProfile", "-File", "./tests/unit/x.ps1"],
+  ].map((command) => [command.join(" "), command] as const))("with the command %s is taken", (_words, command) => expect(checked(command)).not.toThrow());
+  // Each of these runs, or could run, a file that the worker may have written.
+  test.each([
+    ["bun test, which runs every test", ["bun", "test"]], ["bun test with options only", ["bun", "test", "--bail"]], ["a name without ./, which is a filter", ["bun", "test", "test/a.test.ts"]],
+    ["a file that is not listed", ["bun", "test", "./test/b.test.ts"]], ["a listed file and one that is not", ["bun", "test", "./test/a.test.ts", "./test/b.test.ts"]],
+    ["the start of a listed name", ["bun", "test", "./test/a.test"]], ["the folder of a listed file", ["bun", "test", "./test/"]], ["a listed folder without its slash", ["bun", "test", "./tests/unit"]],
+    ["the whole repository", ["bun", "test", "./"]], ["a way out of a listed folder", ["bun", "test", "./tests/unit/../../x.test.ts"]], ["another spelling of a listed file", ["bun", "test", "./test//a.test.ts"]],
+    ["a preload", ["bun", "test", "--preload=./x.ts", "./test/a.test.ts"]], ["a preload in two words", ["bun", "test", "--preload", "./test/a.test.ts"]], ["another settings file", ["bun", "test", "--config=x.toml", "./test/a.test.ts"]],
+    ["an option before test", ["bun", "--preload=./x.ts", "test", "./test/a.test.ts"]], ["a script of package.json", ["bun", "run", "test"]], ["npm", ["npm", "test"]],
+    ["shell code", ["sh", "-c", "bun test"]], ["a shell without a file", ["sh"]], ["a folder as a script", ["sh", "./tests/unit/"]], ["a script that is not listed", ["bash", "./x.sh"]],
+    ["a listed script that gets another file", ["sh", "./test/run.sh", "x/b.test.ts"]], ["PowerShell with code", ["pwsh", "-NoProfile", "-Command", "./test/run.sh"]], ["PowerShell with a profile", ["pwsh", "-File", "./test/run.sh"]],
+    ["a program that nobody named", ["make", "./test/run.sh"]], ["a program with a path", ["/bin/sh", "./test/run.sh"]], ["an inherited name", ["constructor", "./test/run.sh"]], ["the listed file as the program", ["./test/run.sh"]], ["true", ["true"]],
+  ])("with %s as its check refuses", (_what, command) => expect(checked(command)).toThrow("task-invalid"));
   test.each([["no JSON", "{"], ["a list", "[]"], ["a repeated key", `{"id":"harness-123",${JSON.stringify(task).slice(1)}`]])("that is %s refuses", (_name, raw) => expect(() => parseTask(raw)).toThrow(SandboxRefusal));
 });

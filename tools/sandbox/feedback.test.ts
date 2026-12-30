@@ -9,6 +9,7 @@ import type { Borrowed, SandboxConfig } from "./config";
 import example from "./config.example.json";
 import { SandboxError, SandboxRefusal } from "./errors";
 import { checkResults, readFeedback, type GhRead } from "./feedback";
+import { filesHash } from "./files";
 import { childEnv } from "./guard";
 import { formatLine, type CoordinatorLine } from "./line";
 import { publish, type PublishTools } from "./publish";
@@ -304,9 +305,9 @@ describe("a whole second round", () => {
     const borrowed: Borrowed = { owner: { gitName: "Fixture Owner", gitEmail: "owner@example.invalid", ghUser: "fixture-owner" }, toolClone: clone, termsFile: join(dir, "terms.json"), hubConfig: "", maxDiffBytes: 5000, requiredChecks: ["test"], botUserId: BOT };
     let lease: LeaseStatus = { state: "closed", run: null, reason: "never-opened", cutOff: false, succeeded: 0, refused: 0, errors: 0, spentMicroUsd: 0, minutesLeft: 0 }, results: Record<string, Uint8Array> = {};
     const remote: Remote = {
-      leaseStatus: async () => ({ ...lease, gatewayAgeDays: 1, kind: "api-key" }),
+      leaseStatus: async () => ({ ...lease, gatewayAgeDays: 1, kind: "api-key", files: filesHash("gateway"), probe: config.probe }),
       openLease: async ({ run }) => (lease = { ...lease, state: "open", reason: null, run, succeeded: 3 }), closeLease: async () => (lease = { ...lease, state: "closed", reason: "runner" }),
-      probeGateway: async () => "blocked", probeWorker: async () => "blocked", waitForWorker: async () => {}, jobDone: async () => true,
+      probeGateway: async () => "blocked", probeWorker: async () => "blocked", workerFiles: async () => filesHash("worker"), waitForWorker: async () => {}, jobDone: async () => true,
       put: async (name, bytes) => void sent.set(name, bytes), get: async (name) => results[name] ?? null,
       // As image/sbx does it: the files of the tar are the base, and the patch is what the agent changed on them.
       startJob: async () => {
@@ -323,7 +324,7 @@ describe("a whole second round", () => {
 
     const real = openPublishTools(config, borrowed, (what) => log(d, store.read().run, what)), branch = () => store.read().run!.branch;
     tools = {
-      ...real, token: () => "made-up", checks: (input) => runChecks({ ...input, identityHome: home }),
+      ...real, goesToGitHub: async () => true, token: () => "made-up", checks: (input) => runChecks({ ...input, identityHome: home }),
       // The hook looks for the names in the home folder, which must not be the one of whoever runs the tests.
       push: async (...args) => {
         const old = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };

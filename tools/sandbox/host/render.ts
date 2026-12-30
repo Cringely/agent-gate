@@ -1,14 +1,23 @@
 // Fills the host's own values into the templates and scripts of this folder.
 //   bun render.ts <host.env> <new folder>
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { isIPv4 } from "node:net";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
+
+// The end of a name says what its value has to look like. A whole network in place of the workstation's address, or
+// 0.0.0.0, would open a rule to everybody. PROBE_HOST may be a name.
+function allowed(name: string, value: string): boolean {
+  if (/_IP$|^(ROUTER|WORKSTATION|RESOLVER)$/.test(name)) return isIPv4(value) && value !== "0.0.0.0";
+  if (/_(ID|PORT|PREFIX|TAG|GB)$/.test(name)) return /^[1-9][0-9]{0,8}$/.test(value);
+  return /^[A-Za-z0-9._:/-]{1,64}$/.test(value);
+}
 
 export function render(template: string, values: Record<string, string>): string {
   return template.replace(/@([A-Z][A-Z0-9_]*)@/g, (_, name: string) => {
     if (!Object.hasOwn(values, name)) throw new Error(`${name} has no value`);
     // The value stays out of the message, because it can be an address.
-    if (!/^[A-Za-z0-9._:/-]{1,64}$/.test(values[name]!)) throw new Error(`${name} has a value that is not allowed`);
+    if (!allowed(name, values[name]!)) throw new Error(`${name} has a value that is not allowed`);
     return values[name]!;
   });
 }

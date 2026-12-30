@@ -150,6 +150,17 @@ export function containsTerm(text: string, term: string): boolean {
   return normalizeForMatch(text).includes(normalizeForMatch(term));
 }
 
+// From core/claude/hooks/pre-commit, lines 305 to 309, at bb50244ced89f4c20fc330210d4b18eb76c03171. The one token that
+// hook allows, an example key from AWS's documentation, is refused here.
+const TOKEN_RE = new RegExp([
+  /gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,}|(AKIA|ASIA)[0-9A-Z]{16}/,
+  /xox[baprs]-[A-Za-z0-9-]{10,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}/,
+  /AIza[0-9A-Za-z_-]{35}|(sk|rk)_live_[0-9A-Za-z]{24,}|npm_[A-Za-z0-9]{36}|ops_eyJ[A-Za-z0-9+\/=_-]{20,}/,
+  /-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY( BLOCK)?-----\r?$/,
+  /-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY( BLOCK)?-----\\n[A-Za-z0-9+\/=]{20,}/,
+].map((part) => part.source).join("|"), "m");
+export const holdsToken = (text: string): boolean => TOKEN_RE.test(stripHidden(text));
+
 export type TermsLoad = { ok: true; terms: string[] } | { ok: false; reason: string };
 
 const MAX_TERMS_FILE_BYTES = 64 * 1024;
