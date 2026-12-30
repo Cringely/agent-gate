@@ -81,6 +81,17 @@ const standsIn = (path: string, listed: string) => {
 // Where bun test keeps the values that a test file expects from toMatchSnapshot().
 const snapshotOf = (listed: string) => posix.join(posix.dirname(listed), "__snapshots__", `${posix.basename(listed)}.snap`).toLowerCase();
 
+// Bun 1.3.14 runs what "preload" names before the tests when it stands in [test], and before any script when it stands at the
+// top. Every key of that name counts here, in whatever table.
+function* preloads(value: unknown): Generator<unknown> {
+  if (typeof value !== "object" || value === null) return;
+  for (const [key, inner] of Object.entries(value)) {
+    if (key !== "preload") yield* preloads(inner);
+    else if (Array.isArray(inner)) yield* inner;
+    else yield inner;
+  }
+}
+
 export function runGate(input: GateInput, patch: Uint8Array): GateResult {
   const no = (code: GateCode) => ({ ok: false, code }) as const;
   if (patch.length === 0) return no("empty-patch");
@@ -107,6 +118,12 @@ export function runGate(input: GateInput, patch: Uint8Array): GateResult {
     // An entry that names nothing, such as "./a.test.ts", would protect nothing, and no rule below would say so.
     const given = names(input.onto);
     if (!input.checkFiles.every((c) => given.some((p) => (c.endsWith("/") ? p.startsWith(c) : p === c)))) throw new Error("a check file is not in the commit");
+    // A patch could turn any check green through a preloaded file that it may edit. Only the exact name of a file proves which one Bun loads.
+    const bunfig = given.includes("bunfig.toml") ? Bun.TOML.parse(utf8.decode(git(["cat-file", "blob", `${input.onto}:bunfig.toml`]))) : {};
+    for (const entry of preloads(bunfig)) {
+      const file = typeof entry === "string" && entry.startsWith("./") ? posix.normalize(entry) : "";
+      if (!given.includes(file) || pathProblem(file) !== "path-refused") throw new Error("a preloaded file is not in refused.json");
+    }
     // Counted before git builds anything, because each short entry can copy or edit a large file again.
     const entries = spawn(["apply", "--numstat", "-z", "-"], patch);
     if (entries.exitCode !== 0) return no("patch-unreadable");

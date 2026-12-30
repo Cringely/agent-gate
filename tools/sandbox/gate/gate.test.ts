@@ -154,6 +154,35 @@ test("other files beside a check folder that is named like a script can change",
 test.each(["test/check.md", "test/check2.test.ts", "test/check.test.data.json", "docs/check.test.ts"])("a new %s is not taken for the check file", (path) => {
   expect(gate(patchOf([{ path, content: "x\n" }]))).toBe("ok");
 });
+const withBunfig = (text: string, mode?: string) => commit(base, [{ path: "bunfig.toml", content: text, mode }, { path: "test/preload-allowlist.ts", content: "x\n" }, { path: "test/other.ts", content: "x\n" }]);
+const gateOnto = (start: string) => gate(patchOf([{ path: "docs/a.md", content: "two\n" }], start), { onto: start, base: start });
+const LISTED = `"./test/preload-allowlist.ts"`;
+test.each([
+  ["nothing", `[test]\nroot = "test"\n`], ["one listed file", `[test]\npreload = ${LISTED}\n`], ["a list", `# why\r\n[test]\r\npreload = [${LISTED}]\r\n`], ["a listed file at the top", `preload = [${LISTED}]\n`],
+])("a bunfig.toml that preloads %s does not stop the gate", (_n, text) => expect(gateOnto(withBunfig(text))).toBe("ok"));
+test.each([
+  ["another file", `[test]\npreload = ["./test/other.ts"]\n`],
+  ["another file after a listed one", `[test]\npreload = [${LISTED}, "./test/other.ts"]\n`],
+  ["another file as text", `[test]\npreload = "./test/other.ts"\n`],
+  ["another file at the top, which bun run reads", `preload = ["./test/other.ts"]\n[test]\npreload = [${LISTED}]\n`],
+  ["another file through a dotted key", `test.preload = ["./test/other.ts"]\n`],
+  ["another file through a quoted key", `["test"]\n"preload" = ["./test/other.ts"]\n`],
+  ["another file behind a byte order mark", `${String.fromCodePoint(0xfeff)}[test]\npreload = ["./test/other.ts"]\n`],
+  ["another file by way of a listed folder", `[test]\npreload = ["./tools/sandbox/../../test/other.ts"]\n`],
+  // Bun would load preload-allowlist.ts here, but the name says nothing about which file it is.
+  ["a listed file without its ending", `[test]\npreload = ["./test/preload-allowlist"]\n`],
+  ["a file that is listed and not there", `[test]\npreload = ["./tools/sandbox/x.ts"]\n`],
+  ["a package", `[test]\npreload = ["test/preload-allowlist.ts"]\n`],
+  ["an empty name", `[test]\npreload = ""\n`],
+  ["a number", `[test]\npreload = 5\n`],
+  ["a table", `[test.preload]\nfile = ${LISTED}\n`],
+])("a bunfig.toml that preloads %s stops the gate", (_n, text) => expect(() => gateOnto(withBunfig(text))).toThrow("a preloaded file is not in refused.json"));
+test.each([
+  ["is not TOML", () => withBunfig("[test]\npreload = [\n")],
+  ["gives preload twice", () => withBunfig(`[test]\npreload = ${LISTED}\npreload = "./test/other.ts"\n`)],
+  ["is a link", () => withBunfig("test/other.toml", "120000")],
+  ["is not UTF-8", () => commit(base, [{ path: "bunfig.toml", content: new Uint8Array([0x23, 0xff, 0x0a]) }])],
+])("a bunfig.toml that %s stops the gate", (_n, start) => expect(() => gateOnto(start())).toThrow());
 test("many small entries for one file are refused by their number, before git builds each result", () => {
   // The tree would show one changed file, so only a count of the entries can refuse this.
   const entry = (i: number) => `diff --git a/docs/a.md b/docs/a.md\n--- a/docs/a.md\n+++ b/docs/a.md\n@@ -1 +1 @@\n-${i === 0 ? "one" : `v${i}`}\n+v${i + 1}\n`;
