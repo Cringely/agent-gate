@@ -190,8 +190,10 @@ describe("texts without a change", () => {
     try { await checkTexts({ hooks: HOOKS, owner: OWNER, termsFile: TERMS, identityHome: HOME, ...more }, texts, named); return "ok"; } catch (error) { if (error instanceof SandboxRefusal) return error.code; throw error; }
   };
   test("clean ones pass, and nothing stays behind", async () => {
-    const left = () => readdirSync(tmpdir()).filter((name) => name.startsWith("sandbox-checks-") && !name.startsWith("sandbox-checks-test-")).length, before = left();
-    expect(await look(["Describe it.", ""], ["harness-123", "docs/a.md"])).toBe("ok"); expect(left()).toBe(before);
+    // A temporary folder of its own, because another run of the checks may be going on in the usual one.
+    const dir = folder();
+    expect(await withEnv({ TMPDIR: dir, TEMP: dir, TMP: dir }, () => look(["Describe it.", ""], ["harness-123", "docs/a.md"]))).toBe("ok");
+    expect(readdirSync(dir)).toEqual([]);
   }, LIMIT_MS);
   test.each<[string, string[], string[], string]>([
     ["a name over two lines", [`Ask ${NAME.replace(" ", LF)}.`], [], "identity"], ["an email", [`Ask ${EMAIL}.`], [], "identity"], ["a name with a hyphen in an id", [], ["thank-zebulon-quagmire"], "identity"],
@@ -220,9 +222,30 @@ describe("a check that does not work", () => {
     expect(await codeOf(inputOf({ hooks }))).toBe("canary-missed");
   }, LIMIT_MS);
 
-  test("a pre-commit that no longer finds emails", async () => {
-    const without = hooksWith("pre-commit", (old) => old.replace(`if identity_match "$identity_body"; then`, `if case "$identity_body" in *@*) false;; *) identity_match "$identity_body";; esac; then`));
-    expect(await codeOf(inputOf({ hooks: without }))).toBe("canary-missed");
+  // One leaves out a text with an address in it, and the other looks at no other text.
+  test.each([
+    ["pre-commit", `if identity_match "$identity_body"; then`, `if case "$identity_body" in *@*) false;; *) identity_match "$identity_body";; esac; then`],
+    ["pre-push", `&& identity_match "$identity_messages"; then`, `&& case "$identity_messages" in *@*) false;; *) identity_match "$identity_messages";; esac; then`],
+  ])("a %s that no longer finds emails, or finds nothing else", async (name, search, instead) => {
+    for (const change of [instead, instead.replace("*@*) false;; *)", "*@*)").replace(";; esac", ";; *) false;; esac")]) {
+      const hooks = hooksWith(name, (old) => {
+        expect(old.split(search).length).toBe(2);
+        return old.replace(search, () => change);
+      });
+      expect(await codeOf(inputOf({ hooks }))).toBe("canary-missed");
+    }
+  }, LIMIT_MS);
+
+  // No term is planted for pre-push, so the texts are searched here as well.
+  test("a pre-push that no longer finds terms does not let one through", async () => {
+    const hooks = hooksWith("pre-push", (old) => old.replace(`if [ "$personal_terms_state" -eq 0 ]; then`, "if false; then"));
+    expect(readFileSync(join(hooks, "pre-push"), "utf8")).toContain("if false; then");
+    expect(await codeOf(inputOf({ hooks, body: `For the ${TERM}.` }))).toBe("term");
+  }, LIMIT_MS);
+
+  test("a hook that prints without end", async () => {
+    const hooks = hooksWith("pre-commit", (old) => old.replace(LF, `${LF}case "$GIT_DIR" in *clone.git) yes;; esac${LF}`));
+    expect(await codeOf(inputOf({ hooks }))).toBe("check-setup");
   }, LIMIT_MS);
 
   test("hooks that refuse for another reason than the planted one", async () => {
@@ -276,6 +299,12 @@ describe("a check that does not work", () => {
     expect(await codeOf({ ...input, parent: "1".repeat(40) })).toBe("check-setup");
   }, LIMIT_MS);
 
+  test("a changed file that is too long to be read whole", async () => {
+    const input = inputOf(), long = `${"x".repeat(99)}${LF}`.repeat(170_000);
+    const base = commitOf(input.gitDir, treeOf(input.gitDir, BASE, { "docs/a.md": long }), BASE);
+    expect(await codeOf({ ...input, base, parent: base, tree: treeOf(input.gitDir, base, { "docs/a.md": `${long}two${LF}` }) })).toBe("check-setup");
+  }, LIMIT_MS);
+
   // pre-commit gives the reason "identity" for each of these.
   const unfit: [string, string][] = [
     ["a listed name", `${NAME} archive`], ["a listed email", `mail of ${EMAIL}`], ["the login name", "quagmire-login shed"],
@@ -310,6 +339,25 @@ describe("a check that does not work", () => {
     const input = inputOf();
     mkdirSync(join(input.gitDir, "sandbox-terms.json"));
     expect(await codeOf(input)).toBe("check-setup");
+  }, LIMIT_MS);
+
+  test("no git, and elsewhere than on Windows no shell beside it", async () => {
+    const bin = folder(), input = inputOf(), code = () => withEnv({ PATH: bin }, () => codeOf(input));
+    expect(await code()).toBe("check-setup");
+    if (process.platform === "win32") return;
+    symlinkSync(Bun.which("git")!, join(bin, "git"));
+    expect(await code()).toBe("check-setup");
+    symlinkSync(Bun.which("sh")!, join(bin, "sh"));
+    expect(await code()).toBe("ok");
+  }, LIMIT_MS);
+
+  // The real git, except for the question where it keeps its programs.
+  test.skipIf(process.platform !== "win32").each([["fails to say where its shell is", 1, true], ["names a place without a shell", 0, false]])("a git that %s", async (_, end, isRight) => {
+    const bin = folder(), input = inputOf(), real = Bun.which("git")!, place = isRight ? git(input.gitDir, ["--exec-path"]) : folder();
+    const program = (code: number) => writeFileSync(join(bin, "git.cmd"), [`@if not "%~1"=="--exec-path" goto real`, `@echo ${place}`, `@exit /b ${code}`, ":real", `@"${real}" %*`].join(CR + LF));
+    const code = () => withEnv({ PATH: `${bin}${delimiter}${join(process.env.SystemRoot!, "System32")}` }, () => codeOf(input));
+    program(end); expect(await code()).toBe("check-setup");
+    if (isRight) { program(0); expect(await code()).toBe("ok"); }
   }, LIMIT_MS);
 
   // Only there is git asked where it keeps its shell.

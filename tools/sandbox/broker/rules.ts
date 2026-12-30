@@ -7,7 +7,8 @@ import json from "./rules.json";
 export type Kind = "messages" | "count";
 export interface Price { input: number; cacheWrite: number; cacheRead: number; output: number }
 export interface Rules { version: 1; claudeCode: string; refusalStatus: number; endpoints: { path: string; kind: Kind }[]; queries: string[]; models: Record<string, Price>; headers: Record<string, "pass" | "drop">; betas: string[]; oauthBeta: string; bodyFields: string[]; inner: Record<string, string[]>; messageFields: string[]; toolTypes: string[]; toolFields: string[]; blocks: Record<string, string[]>; sources: Record<string, string[]>; maxTokens: number; maxBodyBytes: number }
-export type RuleCode = "endpoint" | "header" | "beta" | "body-size" | "json" | "field" | "model" | "max-tokens" | "tool" | "block" | "source";
+export const RULE_CODES = ["endpoint", "header", "beta", "body-size", "json", "field", "model", "max-tokens", "tool", "block", "source"] as const;
+export type RuleCode = (typeof RULE_CODES)[number];
 export interface Incoming { method: string; path: string; query: string; headers: Headers; body: Uint8Array }
 export type Checked = { ok: true; kind: Kind; model: string; maxTokens: number; headers: Headers } | { ok: false; code: RuleCode };
 

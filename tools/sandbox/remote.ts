@@ -3,8 +3,9 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LeaseStatus, OpenArgs } from "./broker/lease";
-import type { LeaseLine, LogLine, RequestLine, RunLines } from "./broker/log";
+import { LINE_CODES, REQUEST_ID, type LeaseLine, type RequestLine, type RunLines } from "./broker/log";
 import { isDevice, type ProbeWord } from "./broker/probe";
+import { RULES } from "./broker/rules";
 import type { CredentialKind, SandboxConfig } from "./config";
 import { SandboxError, SandboxRefusal } from "./errors";
 import { childEnv } from "./guard";
@@ -56,14 +57,15 @@ const GATEWAY_STATUS = { ...LEASE, gatewayAgeDays: isWhole, kind: oneOf("api-key
 const matches = (pattern: RegExp): Test => (value) => typeof value === "string" && pattern.test(value);
 const orNull = (test: Test): Test => (value) => value === null || test(value);
 const RUN = matches(/^[0-9a-f]{12}$/), TIME = matches(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+// A gateway that was taken over can answer anything, so every word is one of a list, and only the numbers and the request id are its own.
 const LEASE_LINE = { at: TIME, run: RUN, lease: oneOf("open", "end"), reason: oneOf(null, ...REASONS), microUsd: isWhole } satisfies Record<keyof LeaseLine, Test>;
 const REQUEST_LINE = {
-  at: TIME, run: RUN, path: matches(/^(other|\/[a-z0-9_\/]{1,60})$/), model: orNull(matches(/^[a-z0-9.-]{1,60}$/)), status: isWhole, code: matches(/^[a-z0-9-]{1,40}$/), bytes: isWhole, microUsd: isWhole,
-  sent: oneOf(true, false), requestId: orNull(matches(/^[A-Za-z0-9_-]{1,100}$/)),
+  at: TIME, run: RUN, path: oneOf("other", ...RULES.endpoints.map((e) => e.path)), model: oneOf(null, ...Object.keys(RULES.models)), status: isWhole, code: oneOf(...LINE_CODES), bytes: isWhole, microUsd: isWhole,
+  sent: oneOf(true, false), requestId: orNull(matches(REQUEST_ID)),
 } satisfies Record<keyof RequestLine, Test>;
 const RUN_LINES = {
   run: orNull(RUN), left: isWhole,
-  lines: (value) => Array.isArray(value) && value.every((line: LogLine) => hasShape(line, LEASE_LINE) || hasShape(line, REQUEST_LINE)),
+  lines: (value) => Array.isArray(value) && value.every((line) => hasShape(line, LEASE_LINE) || hasShape(line, REQUEST_LINE)),
 } satisfies Record<keyof RunLines, Test>;
 const PROBE_WORDS = ["answered", "refused", "blocked"] as const satisfies readonly ProbeWord[];
 
@@ -139,7 +141,11 @@ export function openRemote(c: SandboxConfig, run: typeof runBounded = runBounded
     openLease: async (args) => (await askGateway("open", LEASE, args)) as LeaseStatus,
     closeLease: async () => (await askGateway("close", LEASE)) as LeaseStatus,
     leaseStatus: async () => (await askGateway("status", GATEWAY_STATUS)) as GatewayStatus,
-    runLog: async () => (await askGateway("log", RUN_LINES, undefined, { timeoutMs: RECORD_LIMIT_MS, maxBytes: MAX_LOG_BYTES })) as RunLines,
+    async runLog() {
+      const answer = (await askGateway("log", RUN_LINES, undefined, { timeoutMs: RECORD_LIMIT_MS, maxBytes: MAX_LOG_BYTES })) as RunLines;
+      if (answer.lines.some((line) => line.run !== answer.run)) throw new SandboxError("gateway-down", "log: a line about another run");
+      return answer;
+    },
     probeGateway: async () => ((await askGateway("probe", { probe: oneOf(...PROBE_WORDS) })) as { probe: ProbeWord }).probe,
     probeWorker: () => askWorker("probe", PROBE_WORDS),
     async workerFiles() {

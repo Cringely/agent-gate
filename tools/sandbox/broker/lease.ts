@@ -127,11 +127,10 @@ export class Lease {
     this.#last.reason = reason;
     this.#open = null;
     // Before the abort, which settles the running requests. Their lines come after this one, and so does what they cost.
-    this.#say("end");
-    abort.abort();
+    try { this.#say("end"); } finally { abort.abort(); }
   }
 
   #say(lease: LeaseLine["lease"]): void {
-    this.note({ run: this.#last.run!, lease, reason: this.#last.reason, microUsd: Math.round(this.#last.spentMicroUsd) });
+    this.note({ run: this.#last.run!, lease, reason: this.#last.reason, microUsd: Math.min(Math.round(this.#last.spentMicroUsd), Number.MAX_SAFE_INTEGER) });
   }
 }

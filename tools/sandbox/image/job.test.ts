@@ -69,7 +69,7 @@ async function job({ tree, feedback, ...task }: Job) {
   }
   return { status: JSON.parse(must([SBX, "get", "status.json"])), get: (name: string) => must([SBX, "get", name]) };
 }
-const DONE = { version: 1, stage: "done", agentExit: 0, toolCalls: 0, toolDenied: 0, checkBefore: 0, check: 0 };
+const DONE = { version: 1, stage: "done", agentExit: 0, streamFull: false, toolCalls: 0, toolDenied: 0, checkBefore: 0, check: 0 };
 
 describe.skipIf(!enabled)("a job", () => {
   beforeAll(() => {
@@ -116,6 +116,15 @@ describe.skipIf(!enabled)("a job", () => {
 
   test("reports an agent that ends with an error", async () => {
     expect((await job({ prompt: "exit 1" })).status).toEqual({ ...DONE, agentExit: 1 });
+  });
+
+  test("ends an agent whose stream is full, and says so though it would have ended well", async () => {
+    must(["sed", "-i", "s/keep_stream 200000000/keep_stream 1000/", SBX]);
+    try {
+      const { status, get } = await job({ prompt: "trap '' PIPE; seq 1000 || true; sleep 15; echo two > src/value.txt; exit 0" });
+      expect(status).toEqual({ ...DONE, streamFull: true, agentExit: expect.any(Number) });
+      expect(get("patch.diff")).toBe(""); expect(get("stream.jsonl")).toHaveLength(1000);
+    } finally { must(["install", "-m", "755", join(import.meta.dir, "sbx"), "/opt/sandbox/"]); }
   });
 
   test("stops an agent at its time limit, even one that says it ended well", async () => {

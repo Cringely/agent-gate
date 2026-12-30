@@ -4,14 +4,14 @@ import type { Code } from "./codes";
 import { hasShape, isWhole, parseStrict, type Test } from "./json";
 
 const STAGES = ["unpack", "install", "agent", "patch", "check", "done"] as const;
-export interface JobStatus { version: 1; stage: (typeof STAGES)[number]; agentExit: number; toolCalls: number; toolDenied: number; checkBefore: number; check: number }
+export interface JobStatus { version: 1; stage: (typeof STAGES)[number]; agentExit: number; streamFull: boolean; toolCalls: number; toolDenied: number; checkBefore: number; check: number }
 
 // What a shell reports, or the -1 that sbx writes for a step that never ran.
 const isExit: Test = (value) => Number.isInteger(value) && (value as number) >= -1 && (value as number) <= 255;
 const SHAPE = {
   version: (value) => value === 1,
   stage: (value) => STAGES.includes(value as JobStatus["stage"]),
-  agentExit: isExit, toolCalls: isWhole, toolDenied: isWhole, checkBefore: isExit, check: isExit,
+  agentExit: isExit, streamFull: (value) => typeof value === "boolean", toolCalls: isWhole, toolDenied: isWhole, checkBefore: isExit, check: isExit,
 } satisfies Record<keyof JobStatus, Test>;
 
 // The worker writes these bytes, so anything that is not exactly the contract is no status.
@@ -31,6 +31,8 @@ export function verdict(lease: LeaseStatus, job: JobStatus | null, patchBytes: n
   // Without cutOff the work was done before the limit was reached.
   if (lease.cutOff && (lease.reason === "deadline" || lease.reason === "budget")) return lease.reason;
   if (job === null || job.stage !== "done") return "job-unfinished";
+  // The record of what the agent did ended before the agent did, or could not be kept. sbx ends the agent then.
+  if (job.streamFull) return "stream-full";
   if (lease.succeeded === 0) return lease.refused > 0 ? "all-refused" : "no-model-call";
   // A time limit, a turn limit or an API error left the work half done, even if the check passes. It comes after the
   // line above only because those codes say more.

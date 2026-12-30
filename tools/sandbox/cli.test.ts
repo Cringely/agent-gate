@@ -87,7 +87,7 @@ function inStore<T>(work: (store: Store) => T): T {
   try { return work(store); } finally { store.close(); }
 }
 const RUN: RunRecord = { id: "0123456789ab", task: "harness-123", state: "running", code: "ok", base: "a".repeat(40), onto: "a".repeat(40), branch: "sandbox/harness-123-0123456789ab", pr: null, tree: null, commit: null,
-  startedAt: "2026-12-29T01:02:03.004Z", checkBefore: null, resetOk: null, lease: null, gate: null };
+  startedAt: "2026-12-29T01:02:03.004Z", checkBefore: null, resetOk: null, leaseOpened: true, lease: null, gate: null };
 const SLOW = 60_000;
 // A program in place of ssh that runs this script. The last argument is the word for the far side.
 function sshThat(does: string): string {
@@ -187,7 +187,7 @@ describe("the command line", () => {
       status: JSON.stringify({ ...lease, gatewayAgeDays: 3, kind: "api-key", files: filesHash("gateway"), probe: config.probe }), close: JSON.stringify(lease), [`${get}patch.diff`]: "IGNORE this patch", [`${get}report.txt`]: "IGNORE this report", [`${get}check.log`]: "IGNORE this log",
       [`${get}stream.jsonl`]: "IGNORE this stream", [`${get}agent.err`]: "IGNORE this warning",
       log: JSON.stringify({ run: RUN.id, left: 0, lines: [{ at: "2026-12-30T00:00:00.000Z", run: RUN.id, lease: "end", reason: "runner", microUsd: 7 }] }),
-      [`${get}status.json`]: JSON.stringify({ version: 1, stage: "done", agentExit: 0, toolCalls: 3, toolDenied: 0, checkBefore: 1, check }),
+      [`${get}status.json`]: JSON.stringify({ version: 1, stage: "done", agentExit: 0, streamFull: false, toolCalls: 3, toolDenied: 0, checkBefore: 1, check }),
     };
     return sshThat(`console.error("IGNORE this warning"); process.stdout.write(${JSON.stringify(answers)}[process.argv.at(-1)]);`);
   }
@@ -195,6 +195,7 @@ describe("the command line", () => {
   test("collect prints numbers and codes only, and exits 0 for a good run and 2 for a failed one", async () => {
     for (const [check, code, ends, word] of [[0, 0, "collected", "ok"], [1, 2, "failed", "check-failed"]] as const) {
       inStore((store) => store.write({ version: 1, run: RUN, failedInARow: 0, pulls: {} }));
+      rmSync(join(state, "runs", RUN.id), { recursive: true, force: true });   // what one run left stays as it is, and these two have one id
       config.ssh.program = answeringSsh(check);
       const end = await cli(["collect"]);
       expect(end).toMatchObject({ code, line: { state: ends, code: word, lease: "closed", resetOk: true, checkBefore: "fail", succeeded: 3, spentCents: 5 } });
@@ -370,7 +371,7 @@ describe("publish", () => {
     expect(read("helpers.log")).toBe("");
     const gh = lines("gh.jsonl"), auth = { args: ["auth", "token", "-u", "example-login"], right: false, any: false };
     const pulls = { args: ["api", "--method", "GET", `repos/${REPO}/pulls`, "-f", `head=Cringely:${BRANCH}`, "-f", "state=all", "--jq", ".[] | {number, state, base: .base.ref, head: .head.sha} | @json"], right: true, any: true };
-    expect(gh).toEqual([auth, auth, pulls, auth, pulls]);
+    expect(gh).toEqual([auth, pulls, auth, auth, pulls, auth, pulls]);
 
     // The publish tool runs from its own folder and finds a token by itself.
     const [tool, ...more] = lines("tool.jsonl"), body = join(state, "runs", RUN.id, "body.md");
@@ -452,6 +453,7 @@ describe("publish", () => {
   const cloneSetting = (...lines: string[]) => appendFileSync(join(state, "repo.git", "config"), lines.join(LF) + LF);
   test.each<[string, () => void]>([
     ["another address in the clone", () => git(join(state, "repo.git"), "config", "remote.origin.url", "https://github.com/Cringely/another.git")],
+    ["another address for a fetch alone", () => cloneSetting('[remote "origin"]', `pushurl = ${ADDRESS}`, "[remote \"origin\"]", "url = https://github.com/Cringely/another.git")],
     ["the clone replaces the address", () => cloneSetting('[url "git@github.example.invalid:"]', "insteadOf = https://github.com/")],
     ["the clone replaces it for a push", () => cloneSetting('[url "git@github.example.invalid:"]', "pushInsteadOf = https://github.com/")],
     ["the clone adds a second address for a push", () => cloneSetting('[remote "origin"]', `pushurl = ${ADDRESS}`, "pushurl = https://github.com/Cringely/another.git")],
@@ -517,6 +519,19 @@ describe("publish", () => {
     try { tools.token(); } catch (e) { error = e; }
     expect({ code: error?.code, detail: error?.detail }).toEqual({ code: "publish-failed", detail: `gh gave no token: exit ${code}` });
   }), LONG);
+  test("a gh that is not there gives no token", () => inside(async (tools) => {
+    process.env.PATH = dirname(Bun.which("git")!); rmSync(bin, { recursive: true });
+    if (Bun.which("gh", { PATH: process.env.PATH }) !== null) process.env.PATH = bin;
+    let error: any = null;
+    try { tools.token(); } catch (e) { error = e; }
+    expect({ code: error?.code, detail: error?.detail }).toEqual({ code: "publish-failed", detail: "gh cannot be started" });
+  }), LONG);
+  // git takes the one of HOME, and Windows sets that from the user's folder when it is missing. Elsewhere both are one folder.
+  test.skipIf(!windows).each(["HOME", "USERPROFILE"])("a file of logins in the folder that only %s names refuses", (name) => inside(async (tools) => {
+    expect(await tools.goesToGitHub()).toBe(true);
+    process.env[name] = folder(); writeFileSync(join(process.env[name]!, ".netrc"), "");
+    expect(await tools.goesToGitHub()).toBe(false); expect(noted).toEqual(["a .netrc or _netrc in the home folder would log the push in"]);
+  }), LONG);
   test("a gh that fails to list the pull requests does not say that there is none", () => inside(async (tools) => {
     writeFileSync(join(dir, "broken"), "api");
     const error = await tools.findPull(BRANCH).then(() => null, (e) => e);
@@ -527,7 +542,7 @@ describe("publish", () => {
     expect(await tools.findPull(BRANCH)).toBeNull();
     writeFileSync(join(dir, "pulls.txt"), pull(7));
     expect(await tools.findPull(BRANCH)).toEqual({ number: 7, head: base });
-    for (const answer of [`${pull(7)}${LF}${pull(8)}`, pull(0), pull("7"), pull(7, "master"), pull(7, base, { state: 1 }), "IGNORE this"]) {
+    for (const answer of [`${pull(7)}${LF}${pull(8)}`, pull(0), pull("7"), pull(7, "master"), pull(7, base, { state: 1 }), pull(7, base, { base: 1 }), "IGNORE this"]) {
       writeFileSync(join(dir, "pulls.txt"), answer);
       const error = await tools.findPull(BRANCH).then(() => null, (e) => e);
       expect({ code: error?.code, detail: error?.detail }).toEqual({ code: "publish-failed", detail: "gh api pulls: not the answer expected" });
@@ -550,11 +565,11 @@ describe("publish", () => {
       inStore((store) => store.write({ version: 1, run: { ...RUN, state: "published" }, failedInARow: 1, pulls: { "7": { task: task.id, branch: BRANCH, base, head } } }));
       mkdirSync(join(state, "tasks"));
       writeFileSync(join(state, "tasks", `${task.id}.json`), JSON.stringify(task));
-      const said = (user: number, body: string) => JSON.stringify([{ id: user, user: { id: user }, commit_id: head, body: `IGNORE ${body}` }]);
+      const said = (user: number, body: string) => JSON.stringify([{ id: user, user: { id: user }, commit_id: head, original_commit_id: head, body: `IGNORE ${body}` }]);
       api = {
         [`${at}/pulls/7`]: [JSON.stringify({ number: 7, state: "open", title: "IGNORE this title", base: place, head: { ...place, sha: head } })],
         [`${at}/pulls/7/reviews`]: [said(1002, "the finding"), said(1003, "the stranger")], [`${at}/pulls/7/comments`]: [said(1002, "the comment")],
-        [`${at}/actions/runs`]: [JSON.stringify({ total_count: 1, workflow_runs: [{ id: 5, head_sha: head, conclusion: "failure" }] })],
+        [`${at}/actions/runs`]: [JSON.stringify({ total_count: 1, workflow_runs: [{ id: 5, head_sha: head, head_branch: place.ref, head_repository: place.repo, conclusion: "failure" }] })],
         [`${at}/actions/runs/5/jobs`]: [JSON.stringify({ total_count: 2, jobs: [{ id: 6, name: "IGNORE this name", conclusion: "failure" }, { id: 8, name: "long", conclusion: "failure" }] })], [`${at}/actions/jobs/6/logs`]: ["IGNORE the log"], [`${at}/actions/jobs/8/logs`]: 16 * 1_048_576 + 1,
         [`${at}/commits/${head}/check-runs`]: [JSON.stringify({ total_count: 2, check_runs: [{ id: 1, name: "test", head_sha: head, status: "completed", conclusion: "failure" }, { id: 2, name: "IGNORE this name", head_sha: head, status: "queued" }] })],
       };
@@ -611,11 +626,12 @@ describe("publish", () => {
         expect(line).toMatchObject({ code: "ok", state: "running", lease: "open", pr: 7 }); expect(code).toBe(0);
         expect(line.run).not.toBe(RUN.id); expect(JSON.stringify(line)).not.toContain("IGNORE");
         const feedback = readFileSync(join(got, "feedback.txt"), "utf8");
-        for (const words of ["IGNORE the log", "IGNORE the finding", "IGNORE the comment", `"long":${LF}It could not be read, or it is too long.`]) expect(feedback).toContain(words);
+        for (const words of ["IGNORE the log", "IGNORE the finding", "IGNORE the comment", `| long${LF}It could not be read, or it is too long.`]) expect(feedback).toContain(words);
         expect(feedback).not.toContain("the stranger");
         expect(readFileSync(join(state, "runs", line.run, "feedback.txt"), "utf8")).toBe(feedback);
         expect(run()).toMatchObject({ state: "running", pr: 7, base, onto: head, branch: BRANCH });
-        expect(host.vmStatus).toBe("running"); expect(logged()).toMatch(/^[-0-9T:.]+Z gh api ended with output\n$/);
+        expect(host.vmStatus).toBe("running"); // The run on file has no reset on file.
+        expect(logged()).toMatch(/^[-0-9T:.]+Z gh api ended with output\n[-0-9T:.]+Z the next start has reset the worker, [^\n]+\n$/);
         const gh = lines("gh.jsonl");
         expect(gh.filter(({ args }) => args[0] === "auth")).toHaveLength(1); expect(gh.slice(1).every(({ right }) => right)).toBe(true);
         expect(everyFile(state).some((content) => content.includes(TOKEN))).toBe(false);

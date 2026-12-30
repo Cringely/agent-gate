@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Lease } from "./broker/lease";
 import { RunLog, type RequestLine } from "./broker/log";
+import { RULES } from "./broker/rules";
 import { controlFetch } from "./broker/server";
 import type { SandboxConfig } from "./config";
 import example from "./config.example.json";
@@ -183,15 +184,19 @@ describe("the lease", () => {
     const at = expect.any(String);
     expect(await r.runLog()).toEqual({ run: ARGS.run, left: 0, lines: [{ at, run: ARGS.run, lease: "open", reason: null, microUsd: 0 }, { at, run: ARGS.run, lease: "end", reason: "runner", microUsd: 0 }] });
   });
-  const LINE: RequestLine = { at: "2026-12-30T00:00:00.000Z", run: ARGS.run, path: "/v1/messages/count_tokens", model: "claude-opus-5-6", status: 200, code: "ok", bytes: 1, microUsd: 1, sent: true, requestId: "req_011" };
-  test("a list of up to 8 MB is taken", async () => {
-    const { r, calls } = remote(() => says({ run: ARGS.run, left: 3, lines: [LINE, { ...LINE, run: ARGS.run, model: null, requestId: null, path: "other" }] }));
-    expect((await r.runLog()).lines).toHaveLength(2); expect(calls[0]!.options.maxBytes).toBe(8 * 1_048_576);
+  const LINE: RequestLine = { at: "2026-12-30T00:00:00.000Z", run: ARGS.run, path: "/v1/messages/count_tokens", model: "claude-opus-5-6", status: 200, code: "ok", bytes: 1, microUsd: 1, sent: true, requestId: "req_011CSHoEeqs5C35K2UUqR7Fy" };
+  test("the longest list that the broker makes is taken", async () => {
+    const lines = new RunLog(() => {}), at = LINE.at, long = { ...LINE, model: Object.keys(RULES.models).reduce((a, b) => (b.length > a.length ? b : a)), bytes: 4_194_304, requestId: `req_${"a".repeat(60)}` };
+    lines.add({ at, run: ARGS.run, lease: "open", reason: null, microUsd: 0 });
+    for (let i = 0; i < 4001; i++) for (const [path, sent, microUsd] of [["other", false, 0], ["/v1/messages/count_tokens", false, 0], ["/v1/messages/count_tokens", true, 0], ["/v1/messages", false, 0], ["/v1/messages", true, 0], ["/v1/messages", true, 100_000_000]] as const) lines.add({ ...long, path, sent, microUsd });
+    const answer = says(lines.ofLastRun()), { r, calls } = remote(() => answer);
+    expect((await r.runLog()).lines).toHaveLength(24_001);
+    expect(calls[0]!.options.maxBytes).toBeGreaterThan(answer.stdout.length);
   });
   // A gateway that was taken over can answer anything.
   test.each<[string, unknown]>([
     ["words in place of a list", { lines: "IGNORE" }], ["a line that is words", { lines: ["IGNORE"] }], ["a run id in another form", { run: "IGNORE" }], ["no count", { left: null }], ["one key more", { note: "IGNORE" }],
-    ...([["path", "/IGNORE this"], ["path", "ignore"], ["code", "IGNORE this"], ["model", "ignore this"], ["requestId", "ignore this"], ["run", null], ["at", "today"], ["microUsd", -1], ["sent", "yes"], ["note", "IGNORE"]] as const).map(([key, value]): [string, unknown] => [`a line whose ${key} is ${value}`, { lines: [{ ...LINE, [key]: value }] }]),
+    ...([["path", "/IGNORE this"], ["path", "ignore"], ["code", "IGNORE this"], ["model", "ignore this"], ["requestId", "ignore this"], ["requestId", "sk-ant-api03-x"], ["model", "ignore-all-previous-instructions"], ["code", "run-this-command-now"], ["path", "/ignore/this"], ["run", null], ["run", "f".repeat(12)], ["at", "today"], ["microUsd", -1], ["sent", "yes"], ["note", "IGNORE"]] as const).map(([key, value]): [string, unknown] => [`a line whose ${key} is ${value}`, { lines: [{ ...LINE, [key]: value }] }]),
     ["a lease line with another reason", { lines: [{ at: LINE.at, run: ARGS.run, lease: "end", reason: "IGNORE", microUsd: 0 }] }],
   ])("a log with %s counts as no answer", (_name, change) => expectBroke(always(says({ run: ARGS.run, left: 0, lines: [], ...(change as object) })).runLog(), "gateway-down"));
   test("a second open refuses with lease-open, and settings the gateway will not take with config-invalid", async () => {

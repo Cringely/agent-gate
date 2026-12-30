@@ -458,6 +458,16 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: a demand that the clone is current at a start, because `publish` asks for that and searches again.
 - Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
 
+## 2026-12-30: what ends a run at publish, and when gh is asked (agent-harness-core #236)
+
+- Choice: `patch-unreadable` leaves the run at `publishing`. The gate's process also gives it when it broke or ran out of time, and a good run was then lost for good.
+- Rejected: a code of its own for a broken gate, because the answer of the gate would need a second form for one case. A repeat costs a minute at most.
+- Accepted: a patch that git really cannot read stays at `publishing` until `abandon`.
+- Choice: `publish` asks gh for the pull request right before the push, also on the first try, and no longer before the gate and the checks. gh needs the token, and the change was not judged again by then. The question no longer depends on a commit on file either, which a crash during the checks takes away.
+- Accepted: a repeat hears only after the checks that somebody closed the pull request.
+- Choice: `start --pr` refuses with `usage` before anything is read as long as nothing reads the feedback of a pull request. It used to fail after the reset and count as a failed run.
+- Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
+
 ## 2026-12-29: a pull request that is closed takes no other round (agent-harness-core #236)
 
 - Choice: `start` and `publish` refuse with `unknown-pr` when the pull request is closed or merged, and no new one is opened in its place. A branch that was deleted refuses with `head-mismatch` and is not made again.
@@ -474,7 +484,7 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: the log of a canceled job is sent too when the failed ones leave a place among the twenty, because GitHub may report a job over its time limit as canceled. That was not checked against a real answer. The text also counts how the workflow runs ended or that they have not, so a commit without a failed job does not read as a good one.
 - Rejected: `gh run view --log-failed`, which gives only the failed steps but keeps the logs in a cache on the workstation. `gh api --paginate` with a filter, because no test here could run what gh does with either.
 - Choice: a log that is too long or gone is named in the text and does not stop the round. Otherwise one noisy test could end every later round of a pull request.
-- Choice: a long text loses its beginning. A job's failure is near the end of its log, and the newest review stands last. Every review is in it, also those on earlier commits, with a word about which it is.
+- Choice: a long text loses its beginning. A job's failure is near the end of its log, and the newest review stands last. The reviews on earlier commits are in it too, with a word about which they are, as far as the limit leaves room.
 - Accepted: the whole log of a failed job is sent, also the steps that passed.
 - Choice: a required check that has not reported reads as `pending`, and with several results under one name a failure counts first. A list without the missing name would read as if all was well.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
@@ -510,14 +520,43 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Accepted: a mark only helps an agent that heeds it. The sandbox and the patch gate hold the rest.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
 
+## 2026-12-30: a repeated publish keeps the pushed commit (agent-harness-core #236)
+
+- Choice: when a commit is on file and the branch stands at another one that the round did not start from, `publish` refuses with `head-mismatch` before the gate and the checks. They used to run first and put a new commit on file, so the pushed one was forgotten and no repeat could end the run once the branch was back.
+- Rejected: keeping every commit that a run ever made, because the store holds one and one is enough while nothing replaces it.
+- Accepted: a branch that is deleted after the push and put back later still has that end, and so does one old answer of git about the branch right after the push. `abandon` is the way out of both.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-30: whose words and runs the feedback holds (agent-harness-core #236)
+
+- Choice: the name of a job and the place of a comment stand behind the mark, as the first line of the quoted part. The worker chooses the names of its files, and the first line of the text says that only lines without a mark are the runner's.
+- Choice: logs and counts come only from workflow runs whose repository is the target and whose branch is the pull request's. GitHub finds runs by commit, and anybody can open a pull request from a fork at the same commit.
+- Choice: a run of CodeQL's default setup counts when its branch reads `refs/pull/<n>/head` with the number of this pull request. GitHub's API gave that form, with the repository itself as the run's own, for this repository and for agent-harness-core on 2026-12-30.
+- Not seen: what the API gives for the CodeQL run of a pull request from a fork.
+- Choice: a review or comment without a readable author, text or commit is an error. It used to be left out, and the text could then say that the reviewer wrote nothing. An author that is null is an account that is gone and is left out.
+- Rejected: the same filter for `status --pr`, because a check does not name its branch, and a stranger's result can only make it look worse.
+- Accepted: enough reviews or comments of strangers stop the later rounds of a pull request, because a list has to be read whole before anybody's words in it count. Closing it and starting without `--pr` is the way out.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
 ## 2026-12-30: what a run leaves for a later look (agent-harness-core #236)
 
 - Choice: the runner keeps the agent's event stream, its error output and the broker's lines about the run, each fetched before the worker is reset. Until now the reset wiped the first two, and the third was only in the gateway's journal without the run, the model or the cost.
-- Choice: the runner asks for them only when the lease is closed. Each has 30 seconds, and the worker's files are the last, so a worker that is off or answers slowly holds up a stop or a reset for about a minute and a half at the most.
+- Choice: the runner asks for them only when the lease is closed. Each has 30 seconds, and the worker's files are the last, so a worker that is off or answers slowly holds up a stop or a reset for a minute and a half, and for about 105 seconds when both records are hostile and have to be written. The stream comes before the error output, because it says more.
 - Choice: of a record over 32 MB the worker sends both ends. The end alone would let an agent that writes a lot hide how it began, and a refusal of the whole would let it hide everything.
+- Choice: the worker ends an agent whose stream reaches 200 MB, and the run fails with `stream-full`. The client goes on when nobody reads what it says, so the record would have ended before the agent did.
+- Rejected: only writing down that the record ended early, because such a run could still have counted as good.
+- Choice: a job always says that it is done, also when its disk is full and it cannot write a status. The run then fails on the status, and not only when its lease ends.
+- Rejected: a file that keeps some room for the status, because the run fails either way and the code would only be a nicer one.
+- Choice: a record that is kept once is not replaced, and the log says how large the first copy is. The worker may still be up after a reset that failed, with changed files.
+- Choice: the store has a field of its own for whether the lease of a run was opened, set right before its job starts. Without it the worker is not asked for records, because it may still hold those of the run before.
+- Rejected: going by the numbers of the lease, because they are also missing when the broker was started again. Writing zeros there at the start, because `abandon` takes numbers on file for the final ones.
+- Choice: whether a request cost something makes a kind of its own in the broker's list, and of too many paid ones the dearest stay. Of requests that were turned away the journal gets 4,000 lines for each lease, all kinds together, because it drops lines over 10,000 in 30 seconds, and the paid ones with them. How many more there were comes when the lease ends and before the next one opens.
+- Rejected: one limit for all lines, because a worker can send any number of requests that cost nothing.
+- Choice: nothing deletes old records. The README names their size, and the operator deletes them.
 - Choice: hidden characters are written out as their numbers. The other files of a run lose them, but here they can be what somebody is looking for.
 - Choice: the gateway gets a fifth word, `log`, without a run behind it. The runner compares the run in the answer, so nothing that the runner sends has to be read there.
 - Rejected: reading the journal with the runner's key, because its user on the gateway would then need a right to all of it. Keeping the install log and the check before the change too, because both are done before the agent starts.
+- Accepted: the error output has no limit on the worker's own disk. The reset clears it.
 - Accepted: an agent that became root on the worker can change its records before they are fetched. The broker's lines are out of its reach.
 - Accepted: the broker's list is lost when the broker starts again. The journal is on the disk, and `runner.log` says that the list was not there.
 - Drafted by: worker agent. Decided by: coordinator for what is kept and for the fifth word, worker agent for the limits and forms, as reversible defaults the operator may overturn.

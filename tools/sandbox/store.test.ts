@@ -12,10 +12,10 @@ const FILE = "store.json", LOCK = "store.lock";
 const EMPTY: StoreData = { version: 1, run: null, failedInARow: 0, pulls: {} };
 const run: RunRecord = {
   id: "0123456789ab", task: "harness-123", state: "collected", code: "ok", base: "a".repeat(40), onto: "b".repeat(40), branch: "sandbox/harness-123-0123456789ab",
-  pr: 7, tree: "c".repeat(40), commit: "d".repeat(40), startedAt: "2026-12-29T01:02:03.004Z", checkBefore: "fail", resetOk: true,
+  pr: 7, tree: "c".repeat(40), commit: "d".repeat(40), startedAt: "2026-12-29T01:02:03.004Z", checkBefore: "fail", resetOk: true, leaseOpened: true,
   lease: { succeeded: 5, refused: 0, spentCents: 42 }, gate: { changed: 1, added: 2, diffBytes: 300, paths: ["docs/a.md"] },
 };
-const fresh: RunRecord = { ...run, state: "starting", pr: null, tree: null, commit: null, checkBefore: null, resetOk: null, lease: null, gate: null };
+const fresh: RunRecord = { ...run, state: "starting", pr: null, tree: null, commit: null, checkBefore: null, resetOk: null, leaseOpened: false, lease: null, gate: null };
 const full: StoreData = { version: 1, run, failedInARow: 2, pulls: { "7": { task: "harness-123", branch: run.branch, base: run.base, head: run.onto } } };
 
 function using<T>(dir: string, work: (store: Store) => T): T {
@@ -110,6 +110,7 @@ describe("a file that is not exactly the contract", () => {
     ["a run in the state none", change((d) => { d.run.state = "none"; })],
     ["an unknown code", change((d) => { d.run.code = "fine"; })],
     ["an unknown key", change((d) => { d.note = "hi"; })], ["an unknown key in the run", change((d) => { d.run.note = "hi"; })], ["a missing key", change((d) => { delete d.failedInARow; })],
+    ["a run that does not say whether its lease was opened", change((d) => { delete d.run.leaseOpened; })], ["a lease that is opened as text", change((d) => { d.run.leaseOpened = "no"; })],
     ["another version", change((d) => { d.version = 2; })], ["a failure count under 0", change((d) => { d.failedInARow = -1; })], ["a failure count as text", change((d) => { d.failedInARow = "2"; })],
     ["a run id that is a path", change((d) => { d.run.id = "../../../../x"; })], ["a task id that is a path", change((d) => { d.run.task = "../x"; })],
     ["a short commit", change((d) => { d.run.base = "abc"; })], ["a tree that reads as an option", change((d) => { d.run.tree = "--help"; })], ["a commit that is a branch", change((d) => { d.run.commit = "master"; })],

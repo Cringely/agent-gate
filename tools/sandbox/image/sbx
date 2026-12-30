@@ -18,9 +18,10 @@ base() { git -C "$repo" --git-dir="$run/base.git" --work-tree="$repo" -c core.au
 # PrivateTmp, so the agent cannot leave a file in /tmp that changes how the check runs and is not in the patch. The same
 # goes for shared memory and message queues, and for the other two folders that everybody may write to. A minus means
 # that the folder may be missing.
+# With unit in its environment, the unit gets that name.
 as() {
   local user=$1 limit=$2 dir=$3; shift 3
-  systemd-run --quiet --wait --pipe --collect --service-type=oneshot --expand-environment=no --uid="$user" --gid="$user" --working-directory="$dir" \
+  systemd-run --quiet --wait --pipe --collect ${unit:+"--unit=$unit"} --service-type=oneshot --expand-environment=no --uid="$user" --gid="$user" --working-directory="$dir" \
     -p TimeoutStartSec="$limit" -p PrivateTmp=yes -p PrivateIPC=yes -p InaccessiblePaths=-/run/lock -p InaccessiblePaths=-/var/crash -E HOME="/home/$user" -E PATH=/usr/local/bin:/usr/bin:/bin -E LANG=C.UTF-8 -- "$@"
 }
 seed() { as "$1" 300 "$2" bash -c 'git init -q -b base . && git add -A --force . && git -c user.name=sandbox -c user.email=sandbox@example.invalid commit -q --no-verify -m base'; }
@@ -44,13 +45,23 @@ prepare_check() {
 # The runner reads at most 1 MB of the log, so the end of a longer one is kept.
 run_check() { as check "$(jq -er .checkSeconds "$task")" /srv/check "${cmd[@]}" 2>&1 | tail -c 1000000 > "$1"; }
 
+# keep_stream <bytes>: stdin up to that size. When there is more, or it cannot be written, the agent is ended and this fails, because
+# the client goes on when nobody reads what it says, and nobody could see then what it did. On a full disk the job most likely ends soon
+# after, without a status, and that fails the run too.
+keep_stream() {
+  head -c "$1" && [ "$(head -c 1 | wc -c)" -eq 0 ] && return
+  systemctl kill --signal=KILL sandbox-agent.service || true
+  cat > /dev/null
+  return 1
+}
+
 job() {
   # Not local: the exit trap reads these after this function has returned.
-  stage=unpack agent=-1 calls=0 denied=0 before=-1 check=-1
+  stage=unpack agent=-1 full=false calls=0 denied=0 before=-1 check=-1
   install -d -m 700 "$out"
   finish() {
-    jq -n --arg stage "$stage" --argjson a "$agent" --argjson c "$calls" --argjson d "$denied" --argjson b "$before" --argjson k "$check" \
-      '{version:1,stage:$stage,agentExit:$a,toolCalls:$c,toolDenied:$d,checkBefore:$b,check:$k}' > "$out/status.json"
+    jq -n --arg stage "$stage" --argjson a "$agent" --argjson f "$full" --argjson c "$calls" --argjson d "$denied" --argjson b "$before" --argjson k "$check" \
+      '{version:1,stage:$stage,agentExit:$a,streamFull:$f,toolCalls:$c,toolDenied:$d,checkBefore:$b,check:$k}' > "$out/status.json" || true   # half a status fails the run, but without "done" the runner waits for hours
     touch "$out/done"
   }
   trap finish EXIT
@@ -80,10 +91,12 @@ job() {
     { echo; echo "Findings and logs from the last round:"; cat "$run/in/feedback.txt"; } >> "$run/in/prompt.txt"
   fi
   mapfile -t args < /opt/sandbox/claude.args
-  agent=0
-  as agent "$(jq -er .agentSeconds "$task")" "$repo" /usr/local/bin/claude "${args[@]}" \
+  agent=0 ends=(0 0)
+  unit=sandbox-agent as agent "$(jq -er .agentSeconds "$task")" "$repo" /usr/local/bin/claude "${args[@]}" \
     --model "$(jq -er .model "$task")" --effort "$(jq -er .effort "$task")" --max-turns "$(jq -er .maxTurns "$task")" \
-    < "$run/in/prompt.txt" 2> "$out/agent.err" | head -c 200000000 > "$out/stream.jsonl" || agent=$?
+    < "$run/in/prompt.txt" 2> "$out/agent.err" | keep_stream 200000000 > "$out/stream.jsonl" || ends=("${PIPESTATUS[@]}")
+  agent=${ends[0]}
+  [ "${ends[1]}" = 0 ] || full=true
   # The ? around each filter skips a line that is no such message. Without it, one as the last line ends the job.
   calls=$(jq -cR '(fromjson | select(.type=="assistant") | .message.content[] | select(.type=="tool_use") | 1)?' "$out/stream.jsonl" | wc -l)
   denied=$(jq -cR '(fromjson | select(.type=="result") | .permission_denials[] | 1)?' "$out/stream.jsonl" | wc -l)
@@ -105,10 +118,11 @@ job() {
 case "${1:-} ${2:-}" in
   "put base.tar" | "put task.json" | "put feedback.txt") install -d -m 700 "$run/in"; cat > "$run/in/$2" ;;
   "get status.json" | "get patch.diff" | "get report.txt" | "get check.log") cat "$out/$2" ;;
-  # What the agent did, for whoever looks into the run later. The runner takes 32 MB. Of a longer one both ends are kept, so that
-  # an agent that writes a lot hides neither how it began nor how it ended. The file can still grow while it is read.
+  # What the agent did, for whoever looks into the run later. Of one over 32 MB both ends are sent, so that an agent that writes a lot
+  # hides neither how it began nor how it ended. The one byte more tells the runner, also about one that grew after it was
+  # measured.
   "get stream.jsonl" | "get agent.err")
-    if [ "$(stat -c %s "$out/$2")" -le 32000000 ]; then head -c 32000000 "$out/$2"; else head -c 16000000 "$out/$2"; tail -c 16000000 "$out/$2"; fi ;;
+    if [ "$(stat -c %s "$out/$2")" -le 32000000 ]; then head -c 32000001 "$out/$2"; else head -c 16000000 "$out/$2"; tail -c 16000001 "$out/$2"; fi ;;
   "start ") systemd-run --quiet --unit=sandbox-job --collect /opt/sandbox/sbx job ;;
   "done ") if [ -f "$out/done" ]; then echo yes; else echo no; fi ;;
   "probe ") read -r host port < /opt/sandbox/probe.target; exec /usr/local/bin/bun /opt/sandbox/probe.ts "$host" "$port" ;;
