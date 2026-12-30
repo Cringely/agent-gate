@@ -67,7 +67,7 @@ export function openDeps(config: SandboxConfig, borrowed: Borrowed, store: Store
     config, borrowed, store, proxmox: openProxmox(config), remote: openRemote(config), repo: openRepo(stateDir, `https://github.com/${config.repo}.git`),
     // Never with a longer limit. A device that is off would then read as refused and not as blocked, see broker/probe.ts.
     homeProbe: () => tcpProbe(config.probe.host, config.probe.port),
-    // So a start with --pr fails here and counts as a failed run.
+    // main refuses --pr as long as this stands here.
     feedback: async () => { throw new SandboxError("internal", "nothing reads the feedback of a pull request yet"); },
     checkTexts: (texts, named) => checkTexts({ hooks: hooksOf(borrowed.toolClone), owner: borrowed.owner, termsFile: borrowed.termsFile, identityHome: homedir() }, texts, named),
     runDir: (run) => join(stateDir, "runs", run),
@@ -180,6 +180,8 @@ async function main(args: string[]): Promise<{ line: string; exit: 0 | 1 | 2 }> 
     if (cwdHasAutoloadFile(process.cwd())) throw new SandboxRefusal("cwd");
     requireQuietFetch();
     const command = parseCommand(args);
+    // Nothing reads the feedback of a pull request yet, and a run without it would be paid for in vain.
+    if (command.name === "start" && command.pr !== null) throw new SandboxRefusal("usage");
     requireCurrentCheckout(join(import.meta.dir, "..", ".."), TOOL_REPO, childEnv(process.env));
     const config = loadConfig(command.config), borrowed = readBorrowed(config);
     d = openDeps(config, borrowed, Store.open(config.paths.stateDir));
