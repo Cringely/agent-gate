@@ -279,3 +279,11 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Accepted: a change to a file on both lists means two rebuilds, also when it matters to one machine only. A stale worker is found only after its reset, so it counts as a failed run.
 - Rejected: one hash for both machines, because a change to the job's script would then ask for a new gateway, and that one needs the credential again. Only a rule in the README, because nothing would notice when it is forgotten. The commit id in place of the hash, because every merge would then ask for a rebuild.
 - Drafted by: coordinator. Decided by: coordinator for the comparison, worker agent for its form and the codes, as reversible defaults the operator may overturn.
+
+## 2026-12-29: a job in its final check outlives a spent budget (agent-harness-core #236)
+
+- Choice: when the budget ended the lease and nothing was cut off, `collect` answers `still-running` until the job is done, for at most the check's time limit.
+- Why: the agent's last answer can be the one that uses up the budget. The patch and the final check need no lease, and a `collect` in that time threw a good run away.
+- Choice: the time counts from the first `collect` that saw the ended lease, and a file in the run's folder holds it. A job that hangs then waits one check limit more than needed when nobody asked before.
+- Rejected: the time of the close from the gateway or a field in the store, because both shapes are fixed. Waiting without a limit, because the worker alone says whether it is done.
+- Drafted by: coordinator. Decided by: coordinator for the outcome, worker agent for where the time is kept, as reversible defaults the operator may overturn.

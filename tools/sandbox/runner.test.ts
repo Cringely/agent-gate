@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -419,6 +419,48 @@ describe("collect", () => {
     remote.done = false; delete remote.files["status.json"]; delete remote.files["patch.diff"];
     remote.lease = { ...remote.lease, state: "closed", reason: "deadline", cutOff: true };
     expect(await collect(d)).toMatchObject({ state: "failed", code: "deadline" }); failed();
+  });
+  describe("when the last answer used up the budget", () => {
+    const LIMIT = config.limits.checkSeconds * 1000;
+    let seen: number;
+    beforeEach(() => {
+      remote.lease = { ...remote.lease, state: "closed", reason: "budget", minutesLeft: 0 };
+      remote.done = false; seen = Date.now(); setSystemTime(new Date(seen));
+    });
+    afterEach(() => { setSystemTime(); });
+    // Of a job that is still in its final check there is no status file yet.
+    const checking = () => { delete remote.files["status.json"]; };
+
+    test("a job in its final check is left alone up to the check's time limit, and is then collected as good", async () => {
+      const files = { ...remote.files }, before = d.store.read();
+      checking();
+      for (const later of [0, 1000, LIMIT - 1]) {
+        setSystemTime(new Date(seen + later));
+        await refuses(collect(d), "still-running");
+      }
+      expect(d.store.read()).toEqual(before); expect(posts()).toEqual([]); expect(order).not.toContain("closeLease");
+      remote.done = true; remote.files = files;
+      expect(await collect(d)).toMatchObject({ state: "collected", code: "ok", succeeded: 5 });
+    });
+    // Without a limit on the wait, a worker that never says it is done would keep the run open for good.
+    test("one that is not done when the check's time limit has passed is collected as failed", async () => {
+      checking();
+      await refuses(collect(d), "still-running");
+      setSystemTime(new Date(seen + LIMIT));
+      expect(await collect(d)).toMatchObject({ state: "failed", code: "job-unfinished", resetOk: true }); failed();
+    });
+    test("one that is done is collected at once", async () => {
+      remote.done = true;
+      expect(await collect(d)).toMatchObject({ state: "collected", code: "ok" });
+    });
+    test.each<[string, string, () => void]>([
+      ["a request that was turned away since then", "budget", () => { remote.lease = { ...remote.lease, cutOff: true }; }],
+      ["another reason for the end of the lease", "failures", () => { remote.lease = { ...remote.lease, reason: "failures" }; }],
+      ["a lease of another run", "job-unfinished", () => { remote.lease = { ...remote.lease, run: "f".repeat(12) }; }],
+    ])("%s ends the wait", async (_name, code, change) => {
+      checking(); change();
+      expect(await collect(d)).toMatchObject({ state: "failed", code }); failed();
+    });
   });
   test("no run, and a gateway that does not answer, refuse", async () => {
     remote.broken.set("leaseStatus", new SandboxError("gateway-down"));
