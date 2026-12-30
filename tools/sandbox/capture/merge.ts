@@ -4,9 +4,9 @@
 // be printable ASCII and is held against the operator's term list. Whatever goes wrong, stdout stays empty and no
 // message quotes the list, a path or a shape.
 import { readFileSync } from "node:fs";
+import { containsTerm, loadTerms } from "../guard";
 import { isRecord } from "../json";
 import type { Shape } from "./server";
-import { containsTerm, loadTerms } from "./terms";
 
 type Names = string[] | Record<string, string[]>;
 

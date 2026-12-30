@@ -3,8 +3,8 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { checkOutsideCheckout, containsTerm } from "../guard";
 import { shapeOf } from "./server";
-import { checkOutsideCheckout, containsTerm } from "./terms";
 
 const root = mkdtempSync(join(tmpdir(), "capture-merge-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
