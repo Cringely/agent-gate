@@ -787,6 +787,16 @@ describe("abandon", () => {
     await start(d, task, null); await abandon(d); await abandon(d);
     expect(d.store.read()).toMatchObject({ failedInARow: 1, run: { state: "failed", code: "abandoned" } });
   });
+  // The README's way out after a suspected break-in. The gateway is new and knows no run, and the worker is new and off.
+  test.each([["running", null, "run-active"], ["collecting", null, "run-active"], ["collected", true, "run-pending"], ["publishing", true, "run-pending"]] as const)("ends a run that was %s once both machines were built again", async (state, resetOk, code) => {
+    await start(d, task, null); await host.close("called"); host = new FakeProxmox(); d.proxmox = new Proxmox(host.options);
+    set({ run: { ...run(), state, resetOk } }); remote.lease = { ...NEVER }; remote.broken.set("get stream.jsonl", new SandboxError("worker-down", "timeout"));
+    await refuses(start(d, task, null), code);
+    order.length = 0;
+    expect(await abandon(d)).toMatchObject({ state: "failed", code: "abandoned", lease: "closed", resetOk: true });
+    expect(d.store.read().failedInARow).toBe(1); expect(order.filter((name) => name.startsWith("put") || name === "openLease" || name === "startJob")).toEqual([]);
+    expect(await start(d, task, null)).toMatchObject({ state: "running" });
+  });
   test("with no run, and after a published one, it resets the worker and leaves the state", async () => {
     expect(await abandon(d)).toMatchObject({ run: null, state: "none", code: "ok" });
     expect(posts()).toEqual(["stop", "rollback"]);

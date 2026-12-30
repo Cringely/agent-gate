@@ -589,3 +589,18 @@ The design is `docs/superpowers/specs/2026-12-22-agent-sandbox-design.md` in age
 - Accepted: nothing in the code can see how that key is kept. It is also not enough alone, because the key of `root` on the host opens the gateway's disk.
 - Accepted: the GitHub token is the account's general one, because the publish tool asks gh for the same one and a narrower token needs a change there. The Proxmox token has no end date. Both stand in `tools/sandbox/README.md` under "What stays open".
 - Drafted by: coordinator. Decided by: coordinator, as reversible defaults the operator may overturn.
+
+## 2026-12-30: what keeps the owner of the sandbox's files (agent-harness-core #236)
+
+- Choice: a test fails for a path that lands in an owned one only when case is ignored, and for a path with a `~` before a digit. GitHub and the publish tool compare paths by case. A file `tools/Sandbox/errors.tsx` had no owner, lay beside `errors.ts` in a checkout on Windows and was loaded in its place, and the look at the checkout called it clean.
+- Rejected: the same look each time the runner starts. The change that adds such a path fails the required check before a merge, and a checkout that is not at the head of the default branch refuses already.
+- Choice: CI names the two folders with tests. One test file elsewhere, which has no owner, could end a plain `bun test` with exit code 0 before the others ran, the test above among them.
+- Choice: a test holds every line of `.github/CODEOWNERS`, so a change of the owners is made in two places.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-30: how a run ends after a suspected break-in (agent-harness-core #236)
+
+- Choice: `abandon` ends it, once the disks are copied and both machines are built again. Until then no command of the runner may touch it, and `publish` never may. Without this step every later `start` refused.
+- Choice: this comes before the last step of the rebuild and not after it, because `status` refuses while `store.lock` is there, and the tests that follow start a run.
+- Rejected: moving the store away, because that also forgets the count of failed runs and the pull requests.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
