@@ -79,7 +79,7 @@ A task file holds `id`, `title`, `why`, `prompt`, `check` with `command` and `fi
 
 ## The runner's config
 
-One JSON file in the operator's private folder, outside every checkout. Copy `config.example.json` and replace every `<placeholder>` and the example `vmid`, which must be the worker's. Every key is required and an unknown one refuses. A file with a mistake refuses with `config-invalid` and does not say where. `credentialKind` must name the kind that the gateway was built with, the argument of its setup script. Changing it here does not change the gateway. The worker is the same for both kinds.
+One JSON file in the operator's private folder, outside every checkout. Copy `config.example.json` and replace every `<placeholder>` and the example `vmid`, which must be the worker's. Every key is required and an unknown one refuses. A file with a mistake refuses with `config-invalid` and does not say where. The key in `keyFile` has to be a plain file outside every checkout too, not a link. With the key gone or in a checkout every command refuses with the same code, `abandon` included. `credentialKind` must name the kind that the gateway was built with, the argument of its setup script. Changing it here does not change the gateway. The worker is the same for both kinds.
 
 `probe` is the home device that `start` calls to show that it is on. The gateway calls its own `PROBE_HOST` and `PROBE_PORT` from its `gateway.env`, and both have to be written alike, or `start` refuses with `config-invalid`. When the device is replaced, change `gateway.env` and build the gateway again, and change `probe`.
 

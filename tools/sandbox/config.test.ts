@@ -1,5 +1,5 @@
-import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseOpen } from "./broker/lease";
@@ -87,6 +87,8 @@ describe("parseConfig", () => {
 
 describe("loadConfig", () => {
   const save = (dir: string, content: string | Uint8Array) => { writeFileSync(join(dir, "sandbox.json"), content); return join(dir, "sandbox.json"); };
+  // The key that filled() names. What stands in it is not looked at.
+  beforeAll(() => writeFileSync(join(ROOT, "key"), "made up"));
   test("a file outside every checkout is read", () => expect(loadConfig(save(folder(), JSON.stringify(filled())))).toEqual(filled()));
   test("a file in a checkout, a missing one, a relative path, a large one and broken UTF-8 refuse", () => {
     const checkout = folder(), good = JSON.stringify(filled());
@@ -95,6 +97,25 @@ describe("loadConfig", () => {
     const broken = Buffer.from(good.replace("-NoProfile", "-NoProfil?"));
     broken[broken.indexOf("-NoProfil?") + 9] = 0xff;
     for (const path of [save(checkout, good), join(ROOT, "absent.json"), "sandbox.json", save(folder(), good + " ".repeat(65_536)), save(folder(), broken)]) expect(() => loadConfig(path)).toThrow("config-invalid");
+  });
+});
+
+describe("the runner's key file", () => {
+  const load = (keyFile: string) => { const c = filled(), file = join(folder(), "sandbox.json"); c.ssh.keyFile = keyFile; writeFileSync(file, JSON.stringify(c)); return () => loadConfig(file); };
+  const keyIn = (dir: string) => { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, "key"), "made up"); return join(dir, "key"); };
+  test("may lie in any folder outside every checkout", () => expect(load(keyIn(folder()))().ssh.keyFile).toEndWith("key"));
+  test("in a checkout, a folder below one or a worktree refuses, and so does one that is no file", () => {
+    const checkout = folder(), worktree = folder();
+    mkdirSync(join(checkout, ".git")); writeFileSync(join(worktree, ".git"), "gitdir: elsewhere");
+    for (const file of [keyIn(checkout), keyIn(join(checkout, "a", "b")), keyIn(worktree), folder(), join(ROOT, "absent-key")]) expect(load(file)).toThrow("config-invalid");
+  });
+  test("behind a link refuses, wherever the link leads", () => {
+    const checkout = folder(), at = folder(), key = keyIn(checkout);
+    mkdirSync(join(checkout, ".git"));
+    // A junction needs no right of its own on Windows. The folder's name is outside, and the key is not.
+    symlinkSync(checkout, join(at, "linked"), "junction");
+    expect(readFileSync(join(at, "linked", "key"), "utf8")).toBe(readFileSync(key, "utf8"));
+    expect(load(join(at, "linked", "key"))).toThrow("config-invalid");
   });
 });
 

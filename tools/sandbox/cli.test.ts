@@ -48,6 +48,7 @@ beforeEach(() => {
   // Prints the token with a line break at its end, as most commands do.
   writeFileSync(secret, `require("fs").appendFileSync(${JSON.stringify(marker)}, "x"); console.log(process.argv[2]);`);
   writeFileSync(join(dir, "ca.pem"), own.cert);
+  writeFileSync(join(dir, "key"), "made up");
   writeFileSync(join(dir, "config.json"), JSON.stringify({
     owners: { cringely: { gitName: "Example", gitEmail: "example@example.invalid", ghUser: "example-login" } },
     reviewers: { [REPO]: { checkout: join(dir, "clone"), termsFile: join(dir, "terms.json"), policyFile: hub } },
@@ -102,6 +103,12 @@ describe("before anything is read or called", () => {
   }, SLOW);
   test("publish refuses, because nothing does it yet, and so does a word nobody knows", async () => {
     for (const word of ["publish", "toString"]) expect(await cli([word])).toMatchObject({ code: 2, line: { code: "usage" } });
+    untouched();
+  }, SLOW);
+  test("a key file inside a checkout refuses", async () => {
+    const dir = folder();
+    mkdirSync(join(dir, ".git")); writeFileSync(join(dir, "key"), "made up"); config.ssh.keyFile = join(dir, "key");
+    expect(await cli(["abandon"])).toMatchObject({ code: 2, line: { code: "config-invalid" } });
     untouched();
   }, SLOW);
   test("a config with a mistake refuses", async () => {

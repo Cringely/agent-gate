@@ -295,3 +295,11 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: a term list that cannot be read refuses with `config-invalid`, because a check that finds nothing would look like a clean task.
 - Rejected: a look for the listed names and emails as well. The operator's git hooks do that before a push, and this would be a second reader of their identity file. A code of its own, because the list of codes is fixed.
 - Drafted by: coordinator. Decided by: coordinator for the refusal, worker agent for the log line and the code of a missing list, as reversible defaults the operator may overturn.
+
+## 2026-12-29: the runner's key lies outside every checkout (agent-harness-core #236)
+
+- Choice: every command refuses with `config-invalid` unless `keyFile` is a plain file outside every checkout, as the config itself has to be.
+- Why: the key opens the worker as root and the gateway's four commands, and one `git add` in a checkout of a public repository could publish it. The config and the term list were held to this, and the key was not.
+- Accepted: `abandon` refuses as well while the key is gone, although it could still reset the worker without it. The way out is to put the key back or to correct the config.
+- Rejected: the same check for the certificate, the known hosts file and the key command. None of them is a secret, and the command may live in a checkout of its own.
+- Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
