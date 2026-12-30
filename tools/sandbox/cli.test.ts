@@ -154,17 +154,21 @@ describe("the command line", () => {
     const store = Store.open(state);
     try { expect(await cli(["status"])).toMatchObject({ code: 2, line: { code: "locked", state: "none", run: null } }); } finally { store.close(); }
   }, SLOW);
-  // A stand-in for ssh that answers as a gateway and a worker whose job is done.
-  function answeringSsh(check: number): string {
+  // A program in place of ssh that runs this script. The last argument is the word for the far side.
+  function sshThat(does: string): string {
     const dir = folder(), script = join(dir, "ssh.js"), windows = process.platform === "win32", program = join(dir, windows ? "ssh.cmd" : "ssh");
-    const lease = { state: "closed", run: RUN.id, reason: "runner", cutOff: false, succeeded: 3, refused: 0, errors: 0, spentMicroUsd: 51_234.5, minutesLeft: 0 }, get = "/opt/sandbox/sbx get ";
-    const answers = {
-      status: JSON.stringify({ ...lease, gatewayAgeDays: 3, kind: "api-key" }), close: JSON.stringify(lease), [`${get}patch.diff`]: "IGNORE this patch", [`${get}report.txt`]: "IGNORE this report", [`${get}check.log`]: "IGNORE this log",
-      [`${get}status.json`]: JSON.stringify({ version: 1, stage: "done", agentExit: 0, toolCalls: 3, toolDenied: 0, checkBefore: 1, check }),
-    };
-    writeFileSync(script, `console.error("IGNORE this warning"); process.stdout.write(${JSON.stringify(answers)}[process.argv.at(-1)]);`);
+    writeFileSync(script, does);
     writeFileSync(program, windows ? `@"${process.execPath}" "${script}" %*` : `#!/bin/sh${LF}exec '${process.execPath}' '${script}' "$@"${LF}`, { mode: 0o755 });
     return program;
+  }
+  // Answers as a gateway and a worker whose job is done.
+  function answeringSsh(check: number): string {
+    const lease = { state: "closed", run: RUN.id, reason: "runner", cutOff: false, succeeded: 3, refused: 0, errors: 0, spentMicroUsd: 51_234.5, minutesLeft: 0 }, get = "/opt/sandbox/sbx get ";
+    const answers = {
+      status: JSON.stringify({ ...lease, gatewayAgeDays: 3, kind: "api-key", probe: config.probe }), close: JSON.stringify(lease), [`${get}patch.diff`]: "IGNORE this patch", [`${get}report.txt`]: "IGNORE this report", [`${get}check.log`]: "IGNORE this log",
+      [`${get}status.json`]: JSON.stringify({ version: 1, stage: "done", agentExit: 0, toolCalls: 3, toolDenied: 0, checkBefore: 1, check }),
+    };
+    return sshThat(`console.error("IGNORE this warning"); process.stdout.write(${JSON.stringify(answers)}[process.argv.at(-1)]);`);
   }
   // cli() checks that stderr is empty and stdout is one line.
   test("collect prints numbers and codes only, and exits 0 for a good run and 2 for a failed one", () => withTls(host, own, async (url) => {
@@ -188,6 +192,18 @@ describe("the command line", () => {
     writeFileSync(join(state, "tasks", "harness-123.json"), JSON.stringify(task));
     expect(await start()).toMatchObject({ code: 2, line: { code: "gateway-down", state: "none" } });
     expect(existsSync(marker)).toBe(false);
+  }, SLOW);
+  // cli() checks that stderr is empty.
+  test("a gateway that probes another device than the config names refuses the start, and neither address is printed or logged", async () => {
+    const lease = { state: "closed", run: null, reason: "never-opened", cutOff: false, succeeded: 0, refused: 0, errors: 0, spentMicroUsd: 0, minutesLeft: 0, gatewayAgeDays: 3, kind: "api-key" };
+    config.ssh.program = sshThat(`if (process.argv.at(-1) !== "status") process.exit(255); process.stdout.write(${JSON.stringify(JSON.stringify({ ...lease, probe: { host: "192.0.2.77", port: 443 } }))});`);
+    mkdirSync(join(state, "tasks"));
+    writeFileSync(join(state, "tasks", "harness-123.json"), JSON.stringify({ id: "harness-123", title: "docs: an example", why: "It was missing.", prompt: "Describe it.", check: { command: ["true"], files: ["a.md"] }, closes: [] }));
+    const end = await cli(["start", "--task", "harness-123"]);
+    expect(end).toMatchObject({ code: 2, line: { code: "config-invalid", state: "none", lease: "closed" } });
+    expect(JSON.stringify(end.line)).not.toMatch(/192\.0\.2\.(9|77)/);
+    expect(readdirSync(state).sort()).toEqual(["ssh_config", "tasks"]);
+    expect(host.hits).toEqual([]); expect(existsSync(marker)).toBe(false);
   }, SLOW);
 });
 

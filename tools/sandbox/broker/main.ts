@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { probeTarget } from "./gatectl";
 import { Lease } from "./lease";
 import { RULES } from "./rules";
 import { SERVER, brokerFetch, controlFetch, parseConfig } from "./server";
@@ -12,5 +13,5 @@ const log = (entry: object) => console.log(JSON.stringify(entry));
 Bun.serve({ ...SERVER, hostname: config.listen, port: config.port, maxRequestBodySize: RULES.maxBodyBytes,
   fetch: brokerFetch({ rules: RULES, lease, upstream: "https://api.anthropic.com", kind: config.kind, secret, log }) });
 Bun.serve({ ...SERVER, unix: "/run/sandbox-broker/control.sock",
-  fetch: controlFetch(lease, { kind: config.kind, ageDays: () => Math.floor((Date.now() - config.builtAt) / 86_400_000) }) });
+  fetch: controlFetch(lease, { kind: config.kind, ageDays: () => Math.floor((Date.now() - config.builtAt) / 86_400_000), probe: () => probeTarget() }) });
 setInterval(() => lease.tick(), 1000);

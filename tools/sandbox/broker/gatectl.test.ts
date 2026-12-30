@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { parseGatectl } from "./gatectl";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parseGatectl, probeTarget } from "./gatectl";
 
 test.each(["open", "close", "status", "probe"] as const)("%s is a command", (word) => expect(parseGatectl(word)).toBe(word));
 test.each([
@@ -20,5 +23,14 @@ test("more than 1024 bytes are refused, not cut short", () =>
 // There is no broker on the machine that runs the tests.
 test.each(["open", "close", "status"])("%s without a broker says so and ends with exit 1", (command) =>
   expect(run(command, "{}")).toEqual({ exit: 1, out: line({ error: "broker" }) }));
+test("the pair to probe is read anew each time, so that the status names the one a probe would call now", () => {
+  const dir = mkdtempSync(join(tmpdir(), "probe-")), file = join(dir, "probe.json");
+  try {
+    for (const pair of [{ host: "192.0.2.9", port: 443 }, { host: "192.0.2.10", port: 80 }]) {
+      writeFileSync(file, JSON.stringify(pair));
+      expect(probeTarget(file)).toEqual(pair);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 test("a probe without its config is an error, never blocked", () =>
   expect(run("probe")).toEqual({ exit: 1, out: line({ error: "probe" }) }));

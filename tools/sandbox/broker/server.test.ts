@@ -119,11 +119,12 @@ test("an unexpected error answers 500 with nothing in it", async () => {
 });
 test("the control socket opens, reports and closes", async () => {
   untouched = true;
-  const control = controlFetch(lease, { kind: "api-key", ageDays: () => 3 });
+  const probe = { host: "192.0.2.9", port: 443 };
+  const control = controlFetch(lease, { kind: "api-key", ageDays: () => 3, probe: () => probe });
   const post = (path: string, body: object = {}) => control(new Request(`http://x/${path}`, { method: "POST", body: JSON.stringify(body) }));
   expect(await (await post("open", ARGS)).json()).toMatchObject({ state: "open" });
   expect((await post("open", ARGS)).status).toBe(409);
-  expect(await (await control(new Request("http://x/status"))).json()).toMatchObject({ state: "open", gatewayAgeDays: 3, kind: "api-key" });
+  expect(await (await control(new Request("http://x/status"))).json()).toMatchObject({ state: "open", gatewayAgeDays: 3, kind: "api-key", probe });
   expect(await (await post("close")).json()).toMatchObject({ state: "closed", reason: "runner" });
   expect((await post("reopen", ARGS)).status).toBe(404);
 });
@@ -283,7 +284,7 @@ test("a path the broker does not know is not written to the log", async () => {
 });
 test("a control request that is not JSON or has wrong values is refused and opens nothing", async () => {
   untouched = true;
-  const control = controlFetch(lease, { kind: "api-key", ageDays: () => 0 });
+  const control = controlFetch(lease, { kind: "api-key", ageDays: () => 0, probe: () => ({ host: "192.0.2.9", port: 443 }) });
   for (const body of ["{", "null", JSON.stringify({ ...ARGS, budgetUsd: 1000 })]) {
     const res = await control(new Request("http://x/open", { method: "POST", body }));
     expect(res.status).toBe(409); expect(await res.json()).toEqual({ error: "bad-request" });

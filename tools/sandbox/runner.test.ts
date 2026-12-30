@@ -53,6 +53,7 @@ class FakeRemote implements Remote {
   lease: LeaseStatus = { ...NEVER };
   age = 3;
   kind: GatewayStatus["kind"] = "api-key";
+  probe = { ...config.probe };
   done = true;
   probes: Record<"gateway" | "worker", "answered" | "refused" | "blocked"> = { gateway: "blocked", worker: "blocked" };
   files: Partial<Record<WorkerFile, Uint8Array>> = { "status.json": bytes(JSON.stringify(JOB)), "patch.diff": bytes("a patch"), "report.txt": bytes("a report"), "check.log": bytes("a log") };
@@ -66,7 +67,7 @@ class FakeRemote implements Remote {
     if (error !== undefined) throw error;
     return work();
   }
-  leaseStatus = () => this.#call("leaseStatus", () => ({ ...this.lease, gatewayAgeDays: this.age, kind: this.kind }));
+  leaseStatus = () => this.#call("leaseStatus", () => ({ ...this.lease, gatewayAgeDays: this.age, kind: this.kind, probe: this.probe }));
   openLease = (args: OpenArgs) => this.#call("openLease", () => { this.opened = args; return (this.lease = { ...OPEN, run: args.run }); });
   closeLease = () => this.#call("closeLease", () => {
     if (this.lease.state === "open") this.lease = { ...this.lease, state: "closed", reason: "runner", minutesLeft: 0 };
@@ -169,6 +170,8 @@ describe("start", () => {
     ["a gateway that does not answer", "gateway-down", () => { remote.broken.set("leaseStatus", new SandboxError("gateway-down")); }],
     ["a gateway 36 days old", "gateway-stale", () => { remote.age = 36; }],
     ["a gateway with the other credential kind", "config-invalid", () => { remote.kind = "subscription"; }],
+    ["a gateway that probes another device", "config-invalid", () => { remote.probe.host = "192.0.2.77"; }],
+    ["a gateway that probes another port", "config-invalid", () => { remote.probe.port = 80; }],
     ["a check file that the commit does not have", "task-invalid", () => { given = { ...task, check: { ...task.check, files: ["test/example.test.ts", "test/other.test.ts"] } }; }],
     ["a check folder that the commit does not have", "task-invalid", () => { given = { ...task, check: { ...task.check, files: ["tes/"] } }; }],
     ["a check file that is only the start of a file's name", "task-invalid", () => { given = { ...task, check: { ...task.check, files: ["test/example"] } }; }],

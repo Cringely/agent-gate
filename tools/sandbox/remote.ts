@@ -11,7 +11,7 @@ import { hasShape, isWhole, parseStrict, type Test } from "./json";
 import { runBounded, type ProcEnd } from "./proc";
 
 export type WorkerFile = "status.json" | "patch.diff" | "report.txt" | "check.log";
-export interface GatewayStatus extends LeaseStatus { gatewayAgeDays: number; kind: CredentialKind }
+export interface GatewayStatus extends LeaseStatus { gatewayAgeDays: number; kind: CredentialKind; probe: { host: string; port: number } }
 export interface Remote {
   openLease(args: OpenArgs): Promise<LeaseStatus>;
   closeLease(): Promise<LeaseStatus>;
@@ -39,8 +39,13 @@ const LEASE = {
   spentMicroUsd: (value) => Number.isFinite(value) && (value as number) >= 0,   // a price can be a fraction of one
   minutesLeft: isWhole,
 } satisfies Record<keyof LeaseStatus, Test>;
+// What image/worker-setup.sh lets through as a host and a port.
+const PROBE = {
+  host: (value) => typeof value === "string" && /^[A-Za-z0-9.-]{1,64}$/.test(value),
+  port: (value) => isWhole(value) && (value as number) >= 1 && (value as number) <= 65_535,
+} satisfies Record<keyof GatewayStatus["probe"], Test>;
 // An age below zero means that the gateway's clock is wrong. Taken as it is, it would pass every limit on the age.
-const GATEWAY_STATUS = { ...LEASE, gatewayAgeDays: isWhole, kind: oneOf("api-key", "subscription") } satisfies Record<keyof GatewayStatus, Test>;
+const GATEWAY_STATUS = { ...LEASE, gatewayAgeDays: isWhole, kind: oneOf("api-key", "subscription"), probe: (value) => hasShape(value, PROBE) } satisfies Record<keyof GatewayStatus, Test>;
 const PROBE_WORDS = ["answered", "refused", "blocked"] as const satisfies readonly ProbeWord[];
 
 // config.ts refuses the characters that ssh or a shell would read as more than a part of a path. The backslash is left,

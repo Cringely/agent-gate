@@ -6,7 +6,8 @@ import { checkRequest, type Price, type Rules } from "./rules";
 export type CredentialKind = "api-key" | "subscription";
 export interface LogEntry { at: string; path: string; status: number; code: string; bytes: number }
 export interface BrokerOptions { rules: Rules; lease: Lease; upstream: string; kind: CredentialKind; secret: string; log: (entry: LogEntry) => void; readMs?: number }
-export interface GatewayFacts { kind: CredentialKind; ageDays: () => number }
+export interface ProbeTarget { host: string; port: number }
+export interface GatewayFacts { kind: CredentialKind; ageDays: () => number; probe: () => ProbeTarget }
 export interface GatewayConfig { listen: string; port: number; kind: CredentialKind; builtAt: number }
 
 const RESPONSE_HEADERS = ["content-type", "retry-after", "x-should-retry", "request-id"];
@@ -196,7 +197,7 @@ export function controlFetch(lease: Lease, facts: GatewayFacts): (req: Request) 
   return async (req) => {
     const route = `${req.method} ${new URL(req.url).pathname}`;
     try {
-      if (route === "GET /status") return Response.json({ ...lease.status(), gatewayAgeDays: facts.ageDays(), kind: facts.kind });
+      if (route === "GET /status") return Response.json({ ...lease.status(), gatewayAgeDays: facts.ageDays(), kind: facts.kind, probe: facts.probe() });
       if (route === "POST /open") return Response.json(lease.open(parseOpen(await req.json())));
       if (route === "POST /close") return Response.json(lease.close());
     } catch (error) {

@@ -262,3 +262,11 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: a later round refuses a task with another id than the one that opened the pull request, because it would rewrite that pull request's title and closing lines.
 - Rejected: storing the task in `store.json`, whose shape is fixed. Reading the task's own file again at `publish`.
 - Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: the gateway says which home device it probes (agent-harness-core #236)
+
+- Choice: the gateway's `status` holds the address and port that its probe calls, and `start` refuses with `config-invalid` when they are not the ones in the runner's config.
+- Why: the runner shows from the workstation that its device is on. A gateway that calls another one, such as a device that was replaced, reads `blocked` with or without a firewall, and the check then proved nothing.
+- Rejected: sending the runner's pair to the gateway for each probe, because the runner's key could then make the gateway call any address it likes.
+- Accepted: the status answer holds a private address. It reaches the runner's memory and nothing that the runner prints or logs.
+- Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.

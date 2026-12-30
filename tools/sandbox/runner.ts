@@ -168,11 +168,14 @@ function jobFile({ agent, limits }: SandboxConfig, { prompt, check }: Task): Uin
 }
 
 export async function start(d: Deps, task: Task, pr: number | null): Promise<CoordinatorLine> {
-  const { limits } = d.config, data = d.store.read();
+  const { limits, probe } = d.config, data = d.store.read();
   const lease = await d.remote.leaseStatus().catch(() => null);
   const answer = decide(data.run?.state ?? "none", lease?.state ?? "unreachable", "start");
   if (answer !== "go") throw new SandboxRefusal(answer);
   if (lease!.kind !== d.config.credentialKind) throw new SandboxRefusal("config-invalid");
+  // homeProbe shows below that the config's device is on. That says something about the gateway's silence only when the
+  // gateway calls the same one. The address is private, so the refusal does not say which part differs.
+  if (lease!.probe.host !== probe.host || lease!.probe.port !== probe.port) throw new SandboxRefusal("config-invalid");
   if (lease!.gatewayAgeDays > MAX_GATEWAY_AGE_DAYS) throw new SandboxRefusal("gateway-stale");
   if (data.failedInARow >= limits.maxFailedRuns) throw new SandboxRefusal("too-many-failures");
   const pull = pr === null ? null : data.pulls[String(pr)];
