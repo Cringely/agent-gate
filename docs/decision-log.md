@@ -438,10 +438,13 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: `publish` refuses with `check-setup` while a `.netrc` or `_netrc` lies in the home folder, or when git would send `origin` to another address than the target's. A test showed that git pushes with the login from such a file and never asks the runner's helper.
 - Accepted: a `.netrc` that names other hosts only refuses as well, because reading it right would take a parser of its own.
 - Choice: the same look also wants the clone's `pre-push` to be there and to be executable, and it is made again right before the token is read, because the checks can take minutes.
-- Choice: the settings that switch the user's off name the target's whole address, because git takes the one with the longest address that fits.
+- Choice: for the fetch of `start` and for the push, git reads no settings of the user or the machine. Among them could be another address, a login, a redirect, an unchecked certificate, a hook or an SSH command, and a list of all of those would never be whole. What is lost is a proxy and a certificate of the network, which go into the runner's own clone. The gate and the hooks already ran without those settings.
+- Choice: three settings and the empty helper stay on the command line against that clone's file. They name the target's whole address, because git takes the one with the longest address that fits.
+- Accepted: on Windows git then goes by the certificates of Windows, because the setting for its own file stands with the machine's.
+- Accepted: the look at the runner's own checkout and at the pinned clone still reads the user's settings, because one of those can be what lets git open a folder at all.
 - Choice: a repeat keeps the saved commit only when the branch stands at it. This replaces the choice above to go on at the push. The reason against new checks was a branch that is public already, and that does not hold before the push.
 - Choice: `publish` asks for the pull requests of the branch in every state. One that was closed after a cut-off publish was not seen, and a second one was opened.
 - Accepted: a repeat before the push takes the minutes of the checks once more.
 - Choice: the commit's time is in UTC, so that a public commit does not show the time zone of the operator's machine.
-- Rejected: a git without the user's settings, because a proxy or a certificate of the network stands there. A home folder of its own for the push, because `pre-push` finds the list of names in the real one.
+- Rejected: a home folder of its own for the push, because `pre-push` finds the list of names in the real one.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.

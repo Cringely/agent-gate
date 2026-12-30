@@ -115,13 +115,23 @@ export function startedTask(d: Pick<Deps, "runDir">, run: Pick<RunRecord, "id" |
 
 const FETCH_LIMIT_MS = 600_000, GIT_LIMIT_MS = 60_000, MAX_TAR_BYTES = 512 * MB;
 
+// The runner's git reads no settings of the user or the machine for the target repository. Among those can be another address for
+// GitHub, a login of somebody else, an unchecked certificate or a hook. The file of the clone in the state folder is still read,
+// and a proxy or a certificate of the network can stand there.
+export const OWN_GIT = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
+// What that file may not change for this address: no other login, the certificate is checked, and git does not follow GitHub from a
+// repository that was renamed or given away to another one. Of the settings for an address git takes the one with the longest
+// address that fits, so these name the whole one.
+export const ownSettings = (address: string): string[] =>
+  ["credential.helper=", ...["sslVerify=true", "extraHeader=", "followRedirects=false"].map((setting) => `http.${address}.${setting}`)].flatMap((setting) => ["-c", setting]);
+
 // The target repository as a bare clone in the state folder. It is public, so git gets no credential helper and may not
 // prompt. Every step can be repeated, so a clone that was cut off is finished by the next export.
 export function openRepo(stateDir: string, address: string): RepoSource {
   async function git(args: string[], timeoutMs = GIT_LIMIT_MS): Promise<Buffer> {
-    // The settings of the workstation's git may ask for CRLF, which archive follows.
-    const end = await runBounded(["git", "--git-dir", join(stateDir, "repo.git"), "-c", "credential.helper=", "-c", "core.autocrlf=false", "-c", "core.eol=lf", ...args],
-      { cwd: stateDir, env: childEnv(process.env, { GIT_TERMINAL_PROMPT: "0" }), timeoutMs, maxBytes: MAX_TAR_BYTES });
+    // Without a setting, archive follows the line ends of the system.
+    const end = await runBounded(["git", "--git-dir", join(stateDir, "repo.git"), ...ownSettings(address), "-c", "core.autocrlf=false", "-c", "core.eol=lf", ...args],
+      { cwd: stateDir, env: childEnv(process.env, OWN_GIT), timeoutMs, maxBytes: MAX_TAR_BYTES });
     if (end.code !== 0) throw new SandboxError("internal", `git ${args[0]}: ${end.failure ?? `exit ${end.code}`}`);
     return Buffer.from(end.stdout);
   }

@@ -18,7 +18,7 @@ import { runBounded } from "./proc";
 import { Proxmox } from "./proxmox";
 import { DEFAULT_BRANCH, hooksOf, publish, type PublishTools } from "./publish";
 import { openRemote } from "./remote";
-import { abandon, clearFailures, codeOf, collect, log, openRepo, readTask, start, status, type Deps } from "./runner";
+import { OWN_GIT, abandon, clearFailures, codeOf, collect, log, openRepo, ownSettings, readTask, start, status, type Deps } from "./runner";
 import { Store } from "./store";
 
 const TOOL_REPO = "Cringely/agent-gate";
@@ -83,13 +83,9 @@ const PUSH_LIMIT_MS = 900_000;
 export function openPublishTools({ repo, paths: { stateDir, publishHome } }: SandboxConfig, { owner, toolClone }: Borrowed, note: (what: string) => void): PublishTools {
   const run = (cmd: string[], timeoutMs: number, extra: Record<string, string> = {}, cwd = stateDir) =>
     runBounded(cmd, { cwd, env: childEnv(process.env, extra), timeoutMs, maxBytes: MAX_ANSWER_BYTES });
-  // The user's own settings of git stay in force, because a proxy or a certificate of the network stands there. These may not: another
-  // helper, an unchecked certificate, a header that logs in as somebody else, and following GitHub from the address of a repository
-  // that was renamed or given away to another one. Of the settings for an address git takes the one with the longest address that
-  // fits, so they name the whole one.
   const address = `https://github.com/${repo}.git`;
-  const git = (settings: string[]) =>
-    ["git", "--git-dir", join(stateDir, "repo.git"), ...["credential.helper=", ...["sslVerify=true", "extraHeader=", "followRedirects=false"].map((setting) => `http.${address}.${setting}`), ...settings].flatMap((setting) => ["-c", setting])];
+  const git = (args: string[], timeoutMs = GIT_LIMIT_MS, extra: Record<string, string> = {}) =>
+    run(["git", "--git-dir", join(stateDir, "repo.git"), ...ownSettings(address), ...args], timeoutMs, { ...OWN_GIT, ...extra });
   const failed = (what: string, end: { code: number | null; failure?: string | null }) => new SandboxError("publish-failed", `${what}: ${end.failure ?? `exit ${end.code}`}`);
   // Of the named account, never of the one that is active in gh.
   const token = (): string => {
@@ -112,11 +108,11 @@ export function openPublishTools({ repo, paths: { stateDir, publishHome } }: San
         note("a .netrc or _netrc in the home folder would log the push in");
         return false;
       }
-      // As the settings of the clone and of the user make them. A push can have addresses of its own, and more than one.
+      // As the clone's own file makes them. A push can have addresses of its own, and more than one.
       for (const push of [[], ["--push"]]) {
-        const end = await run([...git([]), "remote", "get-url", ...push, "--all", "origin"], GIT_LIMIT_MS);
+        const end = await git(["remote", "get-url", ...push, "--all", "origin"]);
         if (end.code === 0 && new TextDecoder().decode(end.stdout) === `${address}\n`) continue;
-        note(end.code === 0 ? "the clone or the user's git sends origin to another address" : "git does not say where origin leads");
+        note(end.code === 0 ? "the clone's settings send origin to another address" : "git does not say where origin leads");
         return false;
       }
       // git leaves out a hook that is not there, and on Linux one that may not be executed, and pushes all the same.
@@ -127,7 +123,7 @@ export function openPublishTools({ repo, paths: { stateDir, publishHome } }: San
       return true;
     },
     async remoteHead(branch) {
-      const end = await run([...git([]), "ls-remote", "origin", `refs/heads/${branch}`], GIT_LIMIT_MS, { GIT_TERMINAL_PROMPT: "0" });
+      const end = await git(["ls-remote", "origin", `refs/heads/${branch}`]);
       if (end.code !== 0) throw failed("git ls-remote", end);
       // Git also lists a longer name that ends the same way.
       const [id, name] = new TextDecoder().decode(end.stdout).split("\n").map((line) => line.split("\t")).find(([, name]) => name === `refs/heads/${branch}`) ?? [];
@@ -135,14 +131,14 @@ export function openPublishTools({ repo, paths: { stateDir, publishHome } }: San
     },
     async push(commit, branch, isNew, token) {
       const helper = `!f() { echo username=${owner.ghUser}; echo "password=$SANDBOX_GIT_TOKEN"; }; f`, ref = `refs/heads/${branch}`;
-      const end = await run([
-        ...git([`credential.https://github.com.helper=${helper}`, `core.hooksPath=${hooksOf(toolClone)}`]),
+      const end = await git([
+        "-c", `credential.https://github.com.helper=${helper}`, "-c", `core.hooksPath=${hooksOf(toolClone)}`,
         // The first push of a run may only make the branch. A later one may only add to it.
         "push", "-q", "--no-follow-tags", ...(isNew ? [`--force-with-lease=${ref}:`] : []),
         // By name, not by address. pre-push leaves out what the refs under refs/remotes/<name>/ hold, and with an address
         // it would read the whole history again.
         "origin", `${commit}:${ref}`,
-      ], PUSH_LIMIT_MS, { SANDBOX_GIT_TOKEN: token, GIT_TERMINAL_PROMPT: "0", USERNAME: process.env.USERNAME ?? "", COMPUTERNAME: process.env.COMPUTERNAME ?? "", LC_ALL: "C.UTF-8" });   // for the hook, as in checks.ts
+      ], PUSH_LIMIT_MS, { SANDBOX_GIT_TOKEN: token, USERNAME: process.env.USERNAME ?? "", COMPUTERNAME: process.env.COMPUTERNAME ?? "", LC_ALL: "C.UTF-8" });   // for the hook, as in checks.ts
       // Only that much. What git and the hook print can hold the address, a name or the text that was refused.
       if (end.code !== 0) note(`the push ended with ${end.failure ?? `exit ${end.code}`}`);
       return end.code === 0;

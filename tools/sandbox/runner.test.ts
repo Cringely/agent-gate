@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { LeaseStatus, OpenArgs } from "./broker/lease";
@@ -467,14 +467,16 @@ describe("the repository a run starts from", () => {
     expect((await openRepo(state, shared.dir).export(null)).onto).toBe(shared.head);
   });
   test("git gets no token from the environment and may not prompt", async () => {
-    // git reads its settings from HOME, and an address of this form has it start a command that sees its environment.
-    const home = folder(), script = join(home, "ssh.sh"), seen = join(home, "env.txt"), slashes = (path: string) => path.replaceAll("\\", "/");
+    // An address of this form has git start a command that sees its environment. The clone's file names one, and the user's one must not count.
+    const at = folder(), home = folder(), script = join(home, "ssh.sh"), seen = join(home, "env.txt"), slashes = (path: string) => path.replaceAll("\\", "/");
     writeFileSync(script, `env > '${slashes(seen)}'${LF}exec git upload-pack '${slashes(shared.dir)}'${LF}`);
-    writeFileSync(join(home, ".gitconfig"), `[core]${LF}sshCommand = sh '${slashes(script)}'${LF}[ssh]${LF}variant = simple${LF}`);
+    writeFileSync(join(home, ".gitconfig"), `[core]${LF}sshCommand = false${LF}[url "nowhere.invalid:"]${LF}insteadOf = git@example.invalid:${LF}`);
+    expect(Bun.spawnSync(["git", "init", "-q", "--bare", join(at, "repo.git")], { env: childEnv(process.env) }).exitCode).toBe(0);
+    appendFileSync(join(at, "repo.git", "config"), `[core]${LF}sshCommand = sh '${slashes(script)}'${LF}[ssh]${LF}variant = simple${LF}`);
     const { HOME, GH_TOKEN } = process.env, token = crypto.randomUUID();
     try {
       Object.assign(process.env, { HOME: home, GH_TOKEN: token });
-      expect((await openRepo(folder(), "git@example.invalid:example.git").export(null)).onto).toBe(shared.head);
+      expect((await openRepo(at, "git@example.invalid:example.git").export(null)).onto).toBe(shared.head);
     } finally {
       for (const [name, value] of Object.entries({ HOME, GH_TOKEN })) if (value === undefined) delete process.env[name]; else process.env[name] = value;
     }
