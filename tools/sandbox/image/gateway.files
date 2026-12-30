@@ -1,5 +1,6 @@
 broker/gatectl.ts
 broker/lease.ts
+broker/log.ts
 broker/main.ts
 broker/probe.ts
 broker/rules.json

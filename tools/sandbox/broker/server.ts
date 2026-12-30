@@ -1,16 +1,18 @@
 import { isIP } from "node:net";
 import { isRecord } from "../json";
-import { LeaseError, parseOpen, type Lease } from "./lease";
+import { LeaseError, cost as priced, parseOpen, type Lease } from "./lease";
+import type { RequestLine, RunLines } from "./log";
 import { checkRequest, type Price, type Rules } from "./rules";
 
 export type CredentialKind = "api-key" | "subscription";
-export interface LogEntry { at: string; path: string; status: number; code: string; bytes: number }
-export interface BrokerOptions { rules: Rules; lease: Lease; upstream: string; kind: CredentialKind; secret: string; log: (entry: LogEntry) => void; readMs?: number }
+export interface BrokerOptions { rules: Rules; lease: Lease; upstream: string; kind: CredentialKind; secret: string; log: (line: RequestLine) => void; readMs?: number }
 export interface ProbeTarget { host: string; port: number }
-export interface GatewayFacts { kind: CredentialKind; ageDays: () => number; files: string; probe: () => ProbeTarget }
+export interface GatewayFacts { kind: CredentialKind; ageDays: () => number; files: string; probe: () => ProbeTarget; log: () => RunLines }
 export interface GatewayConfig { listen: string; port: number; kind: CredentialKind; builtAt: number; files: string }
 
 const RESPONSE_HEADERS = ["content-type", "retry-after", "x-should-retry", "request-id"];
+// The provider's own number for a request, which it asks for when somebody reports one.
+const REQUEST_ID = /^[A-Za-z0-9_-]{1,100}$/;
 // Bodies being read at once. Eight of the largest size are 32 MiB, and the broker may use 700 MB.
 const MAX_READING = 8;
 // The longest one body may take to arrive. A worker that is cut off in the middle of an upload sends no end, so without
@@ -99,8 +101,10 @@ export function brokerFetch(o: BrokerOptions): (req: Request, server?: Timeouts)
   return async (req, server) => {
     const url = new URL(req.url);
     const known = o.rules.endpoints.some((e) => e.path === url.pathname);
-    const log = (status: number, code: string, bytes: number) => o.log({ at: new Date().toISOString(), path: known ? url.pathname : "other", status, code, bytes });
-    const deny = (status: number, code: string, bytes: number) => { log(status, code, bytes); return refuse(status, code); };
+    // A request that was turned away belongs to the run whose lease is open or was the last one.
+    const log = (line: Pick<RequestLine, "status" | "code" | "bytes"> & Partial<RequestLine>) =>
+      o.log({ at: new Date().toISOString(), run: o.lease.status().run, path: known ? url.pathname : "other", model: null, microUsd: 0, sent: false, requestId: null, ...line });
+    const deny = (status: number, code: string, bytes: number, model: string | null = null) => { log({ status, code, bytes, model }); return refuse(status, code); };
 
     // Both before the body is read, so a hostile worker cannot fill the gateway's memory.
     if (o.lease.turnedAway()) return deny(o.rules.refusalStatus, "lease-closed", 0);
@@ -133,8 +137,8 @@ export function brokerFetch(o: BrokerOptions): (req: Request, server?: Timeouts)
     // document it would not, because a small file can cost many times its size, so rules.json lists neither.
     const worst = checked.kind === "count" ? 0 : Math.ceil((body.length / 3) * price.cacheWrite + checked.maxTokens * price.output);
     const ticket = o.lease.admit(checked.kind, worst);
-    if (ticket === "busy") return deny(429, "busy", body.length);
-    if (ticket === "lease-closed") return deny(o.rules.refusalStatus, "lease-closed", body.length);
+    if (ticket === "busy") return deny(429, "busy", body.length, checked.model);
+    if (ticket === "lease-closed") return deny(o.rules.refusalStatus, "lease-closed", body.length, checked.model);
 
     const { headers } = checked;
     headers.set("accept-encoding", "identity");
@@ -154,7 +158,8 @@ export function brokerFetch(o: BrokerOptions): (req: Request, server?: Timeouts)
       settled = true;
       for (const signal of ends) signal.removeEventListener("abort", stop);
       o.lease.settle(ticket, cost, ok, meter?.serverTool);
-      log(status, code, body.length);
+      const requestId = res?.headers.get("request-id") ?? "";
+      log({ run: ticket.run, model: checked.model, status, code, bytes: body.length, microUsd: Math.round(priced(cost)), sent: true, requestId: REQUEST_ID.test(requestId) ? requestId : null });
     };
     const finish = (whole: boolean) => {
       if (res !== null && !res.ok) return settle(res.status, "upstream", 0, false);
@@ -198,6 +203,7 @@ export function controlFetch(lease: Lease, facts: GatewayFacts): (req: Request) 
     const route = `${req.method} ${new URL(req.url).pathname}`;
     try {
       if (route === "GET /status") return Response.json({ ...lease.status(), gatewayAgeDays: facts.ageDays(), kind: facts.kind, files: facts.files, probe: facts.probe() });
+      if (route === "GET /log") return Response.json(facts.log());
       if (route === "POST /open") return Response.json(lease.open(parseOpen(await req.json())));
       if (route === "POST /close") return Response.json(lease.close());
     } catch (error) {

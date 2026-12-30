@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseGatectl, probeTarget } from "./gatectl";
 
-test.each(["open", "close", "status", "probe"] as const)("%s is a command", (word) => expect(parseGatectl(word)).toBe(word));
+test.each(["open", "close", "status", "log", "probe"] as const)("%s is a command", (word) => expect(parseGatectl(word)).toBe(word));
 test.each([
   ["a second command", "status; id"], ["a space after it", "status "], ["a space before it", " status"], ["capitals", "Status"],
-  ["a line break after it", `status${String.fromCharCode(10)}`], ["two words", "open close"], ["an inherited name", "constructor"], ["nothing", ""], ["no command at all", undefined],
+  ["a line break after it", `status${String.fromCharCode(10)}`], ["two words", "open close"], ["a word with a run behind it", `log ${"a".repeat(12)}`], ["an inherited name", "constructor"], ["nothing", ""], ["no command at all", undefined],
 ])("%s is refused", (_n, command) => expect(parseGatectl(command)).toBeNull());
 
 const run = (command: string | undefined, stdin = "") => {
@@ -21,7 +21,7 @@ test.each([["no command", undefined], ["a second command", "status; id"]])("%s e
 test("more than 1024 bytes are refused, not cut short", () =>
   expect(run("open", "x".repeat(1025))).toEqual({ exit: 2, out: line({ error: "bad-request" }) }));
 // There is no broker on the machine that runs the tests.
-test.each(["open", "close", "status"])("%s without a broker says so and ends with exit 1", (command) =>
+test.each(["open", "close", "status", "log"])("%s without a broker says so and ends with exit 1", (command) =>
   expect(run(command, "{}")).toEqual({ exit: 1, out: line({ error: "broker" }) }));
 test("the pair to probe is read anew each time, so that the status names the one a probe would call now", () => {
   const dir = mkdtempSync(join(tmpdir(), "probe-")), file = join(dir, "probe.json");
@@ -52,7 +52,7 @@ test("the running broker reads the pair anew for each status", async () => {
   writeFileSync(join(dir, "config.json"), JSON.stringify({ listen: "127.0.0.1", port, kind: "api-key", builtAt: "2026-12-29T00:00:00Z", files: "0".repeat(64) }));
   writeFileSync(join(dir, "credential"), "made-up");
   pair({ host: "192.0.2.9", port: 443 });
-  const broker = Bun.spawn([process.execPath, join(dir, "code", "broker", "main.ts")], { cwd: dir, stdout: "ignore", stderr: "pipe" });
+  const broker = Bun.spawn([process.execPath, join(dir, "code", "broker", "main.ts")], { cwd: dir, stdout: "pipe", stderr: "pipe" });
   try {
     const ask = async (): Promise<unknown> => (await (await fetch("http://x/status", { unix: socket })).json() as { probe: unknown }).probe;
     let first: unknown;
@@ -61,6 +61,24 @@ test("the running broker reads the pair anew for each status", async () => {
     expect(first).toEqual({ host: "192.0.2.9", port: 443 });
     pair({ host: "192.0.2.10", port: 80 });
     expect(await ask()).toEqual({ host: "192.0.2.10", port: 80 });
+
+    // The word that hands out the lines of the last run, through the program that sshd starts, with an answer far over what a pipe holds.
+    const word = async (name: string, stdin = "") => {
+      const child = Bun.spawn([process.execPath, join(dir, "code", "broker", "gatectl.ts")], { env: { ...process.env, SSH_ORIGINAL_COMMAND: name }, stdin: Buffer.from(stdin), stdout: "pipe" });
+      const out = await new Response(child.stdout).text();
+      return { exit: await child.exited, answer: JSON.parse(out) as any };
+    };
+    expect(await word("log")).toEqual({ exit: 0, answer: { run: null, left: 0, lines: [] } });
+    const run = "a".repeat(12);
+    await word("open", JSON.stringify({ run, minutes: 1, budgetUsd: 1, maxInFlight: 1, maxFailures: 1 }));
+    await word("close");
+    for (let i = 0; i < 4010; i += 10) await Promise.all(Array.from({ length: 10 }, async () => (await fetch(`http://127.0.0.1:${port}/v1/messages`, { method: "POST", body: "{}" })).text()));
+    const { exit, answer } = await word("log");
+    expect({ exit, run: answer.run, left: answer.left, lines: answer.lines.length }).toEqual({ exit: 0, run, left: 10, lines: 4002 });
+    expect(answer.lines.slice(0, 3)).toMatchObject([{ lease: "open", run, reason: null }, { lease: "end", run, reason: "runner" }, { run, code: "lease-closed", sent: false }]);
+    broker.kill();
+    // The journal gets every line, the ones the list has no place for as well.
+    expect((await new Response(broker.stdout).text()).trim().split(String.fromCharCode(10)).map((text) => JSON.parse(text))).toHaveLength(4012);
   } finally {
     broker.kill();
     await broker.exited;
