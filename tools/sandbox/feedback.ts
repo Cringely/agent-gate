@@ -34,14 +34,13 @@ async function list(gh: GhRead, what: string, path: string, key: string | null, 
   let count: unknown;
   for (let page = 1; page <= MAX_PAGES; page++) {
     const answer = await ask(gh, what, path, [...fields, `per_page=${PER_PAGE}`, `page=${page}`]);
-    const { entries, total } = key === null ? { entries: answer, total: null } : isRecord(answer) ? { entries: answer[key], total: answer.total_count } : {};
+    const [entries, total] = key === null ? [answer] : isRecord(answer) ? [answer[key], answer.total_count] : [];
     if (page === 1) count = total;
     // Another count on a later page means the same as an id for the second time, see below.
-    if (!Array.isArray(entries) || (total !== null && !isWhole(total)) || total !== count) break;
+    if (!Array.isArray(entries) || total !== count) break;
     // An id for the second time means that the listing moved between two pages, and another entry may have been missed.
     if (!entries.every((entry) => isRecord(entry) && isWhole(entry.id) && !found.has(entry.id) && found.set(entry.id, entry))) break;
-    if (total === null ? entries.length === 0 : found.size === total) return [...found.values()];
-    if (entries.length === 0) break;
+    if (key === null ? entries.length === 0 : found.size === total) return [...found.values()];
   }
   throw unreadable(what);
 }

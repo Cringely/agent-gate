@@ -126,7 +126,7 @@ describe("the feedback of a pull request", () => {
     for (const words of ["from another", "from a text", "from nobody"]) expect(all).not.toContain(words);
   });
   test("says so when there is nothing", async () => {
-    github.reviews = [review(1, "")];
+    github.reviews = [review(1, ""), { ...review(2, ""), body: null }];
     expect(behind(await feedback())).toBe(["The workflow runs on this commit:", "There are none.", "", "The reviewer wrote nothing.", ""].join(LF));
   });
   test.each<[string, unknown[], string[]]>([
@@ -161,8 +161,11 @@ describe("the feedback of a pull request", () => {
     expect(all).toContain("More jobs failed or were canceled than the 20 whose logs are here.");
   });
   test("has no terminal sequences", async () => {
-    github.reviews = [review(1, `${ESC}[2Ja finding`)];
-    expect(await feedback()).toContain("a finding"); expect(await feedback()).not.toContain(ESC);
+    github.reviews = [review(1, `${ESC}[2Ja finding`)]; github.comments = [{ ...comment(5, "a comment"), path: `docs/${ESC}[2Ja.md` }];
+    github.runs = [run(1, "failure")]; github.jobs = { 1: [{ ...job(11, "failure"), name: `${ESC}[2Ja job` }] }; github.logs = { 11: `${ESC}[2Ja log` };
+    const all = await feedback();
+    for (const words of ["a finding", "a comment", "a job", "a log"]) expect(all).toContain(words);
+    expect(all).not.toContain(ESC);
   });
 
   test("reads every page", async () => {
@@ -195,17 +198,24 @@ describe("the feedback of a pull request", () => {
     ["a review without a number", REVIEWS, "the reviews", (page) => JSON.stringify(page === 1 ? [{ body: ORDER }] : [])],
     ["reviews that are no JSON", REVIEWS, "the reviews", () => NOT_JSON],
     ["runs that cannot be read", "actions/runs", "the workflow runs", () => null],
+    ["reviews of which one is null", REVIEWS, "the reviews", (page) => JSON.stringify(page === 1 ? [review(1, ORDER), null] : [])],
+    ["runs whose number is null", "actions/runs", "the workflow runs", () => JSON.stringify({ total_count: null, workflow_runs: [] })],
+    ["runs whose number is a text", "actions/runs", "the workflow runs", (page) => JSON.stringify({ total_count: "1", workflow_runs: page === 1 ? [run(1, "success")] : [] })],
     ["runs without their number", "actions/runs", "the workflow runs", () => JSON.stringify({ workflow_runs: [] })],
     ["fewer runs than GitHub counts", "actions/runs", "the workflow runs", (page) => JSON.stringify({ total_count: 2, workflow_runs: page === 1 ? [run(1, "failure")] : [] })],
     ["a run of another commit", "actions/runs", "the workflow runs", () => JSON.stringify({ total_count: 1, workflow_runs: [run(1, "failure", OLD)] })],
     ["jobs that cannot be read", "actions/runs/1/jobs", "the jobs", () => null],
     ["a pull request that cannot be read", `pulls/${PR}`, "the pull request", () => null],
     ["a pull request that is no JSON", `pulls/${PR}`, "the pull request", () => NOT_JSON],
-    ["a pull request without a head", `pulls/${PR}`, "the pull request", () => JSON.stringify({ state: "open", title: ORDER })],
+    ["a pull request that is null", `pulls/${PR}`, "the pull request", () => "null"],
+    ["a pull request with two states", `pulls/${PR}`, "the pull request", () => JSON.stringify(pullAt(HEAD)).replace("{", `{"state":"closed",`)],
+    ["a pull request without a head", `pulls/${PR}`, "the pull request", () => JSON.stringify(pullAt(HEAD, { head: undefined }))],
+    ["a pull request without a base", `pulls/${PR}`, "the pull request", () => JSON.stringify(pullAt(HEAD, { base: undefined }))],
     ["a pull request whose head names no commit", `pulls/${PR}`, "the pull request", () => JSON.stringify(pullAt(HEAD, { head: { ...PLACE, sha: null } }))],
-    ["a pull request without a state", `pulls/${PR}`, "the pull request", () => JSON.stringify({ head: { sha: HEAD }, title: ORDER })],
+    ["a pull request without a state", `pulls/${PR}`, "the pull request", () => JSON.stringify(pullAt(HEAD, { state: undefined, title: ORDER }))],
   ])("%s are an error and never a part", async (_name, path, what, answer) => {
     github.runs = [run(1, "failure")]; github.jobs = { 1: [] };
+    await feedback();   // as it stands before the change
     github.instead[path] = answer;
     await breaks(feedback(), what);
   });
@@ -224,6 +234,9 @@ describe("the feedback of a pull request", () => {
     many(21);
     const all = await feedback();
     expect(all).toContain("More jobs failed or were canceled than the 20 whose logs are here."); expect(all).toContain("log 119."); expect(all).not.toContain("log 120.");
+    // The next run could only add to what is left out.
+    github.runs = [run(1, "failure"), run(2, "failure")]; github.asked.length = 0;
+    expect(await feedback()).toContain("log 119."); expect(github.asked.some(({ path }) => path === "actions/runs/2/jobs")).toBe(false);
   });
   test("a long log loses its beginning and not the review, and says so", async () => {
     github.runs = [run(1, "failure")]; github.jobs = { 1: [job(11, "failure"), job(12, "failure")] };

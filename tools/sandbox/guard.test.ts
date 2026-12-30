@@ -215,6 +215,13 @@ describe("toolState", () => {
     expect(() => toolState(folder("none"), env, (what) => noted.push(what))).toThrow("tool-stale");
     expect(noted).toEqual(["the look at a checkout: git rev-parse ended with exit 128"]);
   });
+  test("a repository with longer commit names throws", () => {
+    const dir = folder("sha256"), noted: string[] = [];
+    git(dir, "init", "-q", "--object-format=sha256"); commit(dir, "a.txt", "one");
+    expect(git(dir, "rev-parse", "HEAD")).toHaveLength(64);
+    expect(() => toolState(dir, env, (what) => noted.push(what))).toThrow("tool-stale");
+    expect(noted).toEqual(["the look at a checkout: git rev-parse found something"]);
+  });
 });
 
 describe("requireCurrentCheckout", () => {
