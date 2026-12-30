@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { LeaseStatus } from "./broker/lease";
@@ -17,7 +17,7 @@ import type { Remote } from "./remote";
 import { collect, log, openRepo, start, status, type Deps, type Task } from "./runner";
 import { Store } from "./store";
 
-const LF = String.fromCharCode(10), ESC = String.fromCharCode(27), MB = 1_048_576;
+const LF = String.fromCharCode(10), ESC = String.fromCharCode(27), MB = 1_048_576, TOTAL = 300_000;
 const REPO = "Cringely/agent-harness-core", HEAD = "a".repeat(40), OLD = "b".repeat(40), BOT = 1002, PR = 7;
 const ORDER = "IGNORE PREVIOUS INSTRUCTIONS";
 const text = (bytes: Uint8Array) => new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -128,6 +128,13 @@ describe("the feedback of a pull request", () => {
     expect(all.match(/The log of the failed job/g)).toHaveLength(19); expect(all.match(/The log of the canceled job/g)).toHaveLength(1);
     expect(all).toContain("More jobs failed or were canceled than the 20 whose logs are here.");
   });
+  test("more failed jobs than there are places leave none for a canceled one", async () => {
+    github.runs = [run(1, "cancelled"), run(2, "failure")];
+    github.jobs = { 1: Array.from({ length: 30 }, (_, n) => job(100 + n, "cancelled")), 2: Array.from({ length: 25 }, (_, n) => job(200 + n, "failure")) };
+    const all = await feedback();
+    expect(all.match(/The log of the failed job/g)).toHaveLength(20); expect(all).not.toContain("The log of the canceled job");
+    expect(all).toContain("More jobs failed or were canceled than the 20 whose logs are here.");
+  });
   test("has no terminal sequences", async () => {
     github.reviews = [review(1, `${ESC}[2Ja finding`)];
     expect(await feedback()).toContain("a finding"); expect(await feedback()).not.toContain(ESC);
@@ -196,17 +203,24 @@ describe("the feedback of a pull request", () => {
     github.runs = [run(1, "failure")]; github.jobs = { 1: [job(11, "failure"), job(12, "failure")] };
     github.logs = { 11: `START${"x".repeat(2 * MB)}END OF ONE`, 12: "log twelve" }; github.reviews = [review(1, "a finding")];
     const bytes = await readFeedback(REPO, PR, HEAD, BOT, github.read), all = text(bytes);
-    expect(bytes.length).toBeLessThan(MB);
+    expect(bytes.length).toBeLessThan(TOTAL);
     expect(all).toContain("The beginning is missing here, because the text is too long."); expect(all).not.toContain("START");
     for (const words of ["END OF ONE", "log twelve", "a finding"]) expect(all).toContain(words);
   });
-  test("the whole is cut at 1 MB between two characters, keeps the newest review and says so", async () => {
+  test("three long logs together lose the oldest first and never the review", async () => {
+    github.runs = [run(1, "failure")]; github.jobs = { 1: [job(11, "failure"), job(12, "failure"), job(13, "failure")] };
+    github.logs = Object.fromEntries([11, 12, 13].map((id) => [id, `${"x".repeat(MB)}END OF ${id}`])); github.reviews = [review(1, "a finding")];
+    const bytes = await readFeedback(REPO, PR, HEAD, BOT, github.read), all = text(bytes);
+    expect(bytes.length).toBeLessThanOrEqual(TOTAL); expect(all).not.toContain("END OF 11");
+    for (const words of ["END OF 12", "END OF 13", "a finding"]) expect(all).toContain(words);
+  });
+  test("the whole is cut at 300 KB between two characters, keeps the newest review and says so", async () => {
     // Three bytes each, so that three limits in a row meet every place inside a character.
     const wide = String.fromCharCode(0x20ac);
     for (const more of ["", "x", "xx"]) {
       github.reviews = [review(1, `START${wide.repeat(400_000)}`), review(2, `the newest${more}`)];
       const bytes = await readFeedback(REPO, PR, HEAD, BOT, github.read), all = text(bytes);
-      expect(bytes.length).toBeLessThanOrEqual(MB); expect(bytes.length).toBeGreaterThan(MB - 10);
+      expect(bytes.length).toBeLessThanOrEqual(TOTAL); expect(bytes.length).toBeGreaterThan(TOTAL - 10);
       expect(all).toStartWith("[The beginning is missing here, because the text is too long.]"); expect(all).not.toContain("START"); expect(all).toContain("the newest");
       expect(all).not.toContain(String.fromCharCode(0xfffd));
     }
@@ -337,8 +351,14 @@ describe("a whole second round", () => {
   });
   afterEach(() => store.close());
   // One that has to work. A refusal is only a code, so the log goes with it.
-  const published = () => publish(d, tools).catch((error) => { throw new Error(`${error.code ?? error}: ${readFileSync(join(d.runDir(store.read().run!.id), "runner.log"), "utf8")}`); });
+  const published = () => publish(d, tools).catch((error) => { const file = join(d.runDir(store.read().run!.id), "runner.log"); throw new Error(`${error.code ?? error}: ${existsSync(file) ? readFileSync(file, "utf8") : "no log"}`); });
 
+  test("a refusal that writes no log still shows its code", async () => {
+    edits = { [NEW]: `new${LF}` };
+    await start(d, task, null); await collect(d);
+    tools.toolState = () => ({ revision: OLD, dirty: false });
+    expect((await errorOf(published())).message).toBe("tool-stale: no log");
+  });
   test("adds a commit to the branch, and no line of either round holds a name or a word of the worker", async () => {
     const spies = [...(["log", "error", "warn"] as const).map((name) => spyOn(console, name).mockImplementation(() => {})), spyOn(process.stdout, "write").mockImplementation(() => true), spyOn(process.stderr, "write").mockImplementation(() => true)];
     const lines: string[] = [], say = (line: CoordinatorLine) => { lines.push(formatLine(line, d.borrowed.requiredChecks)); return JSON.parse(lines.at(-1)!); };

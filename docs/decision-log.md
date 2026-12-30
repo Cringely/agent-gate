@@ -435,3 +435,11 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Accepted: the whole log of a failed job is sent, also the steps that passed.
 - Choice: a required check that has not reported reads as `pending`, and with several results under one name a failure counts first. A list without the missing name would read as if all was well.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: the feedback of a later round is at most 300 KB (agent-harness-core #236)
+
+- Choice: the whole text keeps its last 300,000 bytes. One log still keeps 200,000. The limit was 1 MB.
+- Why: all of it goes into the agent's first prompt. The beta value for a context of a million tokens is not allowed, so three failed jobs with long logs could give a prompt that the model cannot read. Every later round on that pull request would then have failed in the same way.
+- Assumed: 300,000 bytes fit beside the task and the tools. Nobody has counted the tokens of a real log.
+- Rejected: a smaller limit for each log, because one failed job is the usual case and the end of its log is what the agent needs.
+- Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.

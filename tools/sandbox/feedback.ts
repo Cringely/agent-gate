@@ -9,8 +9,8 @@ import type { CheckResult } from "./line";
 // One call of gh with these arguments, which cli.ts limits in time. null when it failed or gave more than maxBytes.
 export type GhRead = (args: string[], maxBytes: number) => Promise<Uint8Array | null>;
 
-const MB = 1_048_576;
-const MAX_ANSWER_BYTES = 16 * MB, MAX_FEEDBACK_BYTES = MB, MAX_LOG_BYTES = 200_000;
+// All of the feedback goes into the agent's first prompt, together with the task, and has to fit into what the model can read.
+const MAX_ANSWER_BYTES = 16 * 1_048_576, MAX_FEEDBACK_BYTES = 300_000, MAX_LOG_BYTES = 200_000;
 const PER_PAGE = 100, MAX_PAGES = 10, MAX_LOGS = 20;
 const FAILED: readonly unknown[] = ["failure", "timed_out"];
 const CUT = "[The beginning is missing here, because the text is too long.]\n";
