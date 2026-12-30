@@ -86,6 +86,9 @@ export async function publish(d: Deps, tools: PublishTools): Promise<Coordinator
     return pull;
   };
   const at = await tools.remoteHead(branch);
+  // Somebody else's commit lies on top or in place of one that may have been pushed. Before anything on file changes, because the
+  // repeat after it is gone needs the commit that is there then.
+  if (run.commit !== null && at !== null && at !== run.commit && at !== run.onto) throw new SandboxRefusal("head-mismatch");
   // Until the commit is on GitHub nothing is public, so the hooks and the lists of today judge the change again.
   if (run.commit === null || at !== run.commit) run = await prepare(d, tools, run, task, bodyFile);
   const commit = run.commit!;

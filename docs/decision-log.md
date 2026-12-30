@@ -519,3 +519,10 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: `status` with a pull request number looks at the pull request first and refuses with the codes that `start` has. A success of a commit that the pull request has left says nothing about it.
 - Accepted: a mark only helps an agent that heeds it. The sandbox and the patch gate hold the rest.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-30: a repeated publish keeps the pushed commit (agent-harness-core #236)
+
+- Choice: when a commit is on file and the branch stands at another one that the round did not start from, `publish` refuses with `head-mismatch` before the gate and the checks. They used to run first and put a new commit on file, so the pushed one was forgotten and no repeat could end the run once the branch was back.
+- Rejected: keeping every commit that a run ever made, because the store holds one and one is enough while nothing replaces it.
+- Accepted: a branch that is deleted after the push and put back later still has that end, and so does one old answer of git about the branch right after the push. `abandon` is the way out of both.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.

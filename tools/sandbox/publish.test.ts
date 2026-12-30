@@ -392,6 +392,19 @@ describe("a later round", () => {
     for (let n = 0; n < 2; n++) expect(await codeOf(publish(d, tools))).toBe("unknown-pr");
     stopped(1); expect(pulls).toHaveLength(1);
   });
+  test("whose pushed commit is on file keeps it while somebody else's lies on top, and a repeat ends it once that is gone", async () => {
+    once("publishTool", () => async () => ({ code: 1, stdout: "" }));
+    expect(await codeOf(publish(d, tools))).toBe("publish-failed");
+    const second = run().commit!, before = store.read();
+    expect(headOf(BRANCH)).toBe(second);
+    git(far, "update-ref", `refs/heads/${BRANCH}`, git(far, "commit-tree", "-p", second, "-m", "x", `${second}^{tree}`)); calls.length = 0;
+    expect(await codeOf(publish(d, tools))).toBe("head-mismatch");
+    // Neither the gate nor a hook, which could only end a run whose commit is public.
+    expect(calls).toEqual(["toolState", "remoteHead master", "remoteHead branch"]); expect(store.read()).toEqual(before);
+    git(far, "update-ref", `refs/heads/${BRANCH}`, second);
+    expect(await codeOf(publish(d, tools))).toBe("ok");
+    expect(run()).toMatchObject({ state: "published", commit: second }); expect(headOf(BRANCH)).toBe(second); expect(times("push")).toBe(0);
+  });
   test("whose branch was deleted refuses before the push and does not make it again", async () => {
     tools.findPull = async () => ({ number: 7, head: first }); deleteBranch();
     expect(await codeOf(publish(d, tools))).toBe("head-mismatch");
