@@ -335,3 +335,10 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: a list of forbidden options and programs, because it would be as long as their manuals. Shell code in the command, because nobody can tell from it which files it runs.
 - Accepted: a tool that needs another form gets a script in the target repository, which has to be merged there first.
 - Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: an address from the network is no drift of the host (agent-harness-core #236)
+
+- Choice: the preflight lets the network pass when `ifquery` fails only over IPv6 addresses on cards set to `inet manual`, and the kernel marks each one `dynamic` or `mngtmpaddr`.
+- Why: a card without an address of its own takes one from a router's announcement. No file says so, and `ifquery` fails the card for it, so a host in good order could never pass.
+- Rejected: turning IPv6 off on the card, because the preflight changes nothing and the host's network is not the sandbox's to change. Leaving out every card set to `manual`, because an address set by hand or a missing card would pass as well.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.

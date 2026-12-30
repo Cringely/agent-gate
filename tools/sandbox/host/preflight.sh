@@ -20,7 +20,6 @@ check() {
   echo "STOP $reason${detail:+: $detail}"
   failed=1
 }
-quiet() { "$@" > /dev/null; }
 
 at_least() { dpkg --compare-versions "$1" ge "$2"; }   # to dpkg, no version is older than any
 qemu_version() { dpkg-query -W -f '${Version}' pve-qemu-kvm; }
@@ -50,6 +49,36 @@ kernel() {
   newest=$(printf '%s\n' "$boot"/vmlinuz-* | sed 's|.*/vmlinuz-||' | sort -V | tail -n 1)
   [ "$running" = "$newest" ] || return 1
   case "$running" in 6.8.*) at_least "${running%-pve}" 6.8.12-33 ;; esac
+}
+
+# from_router <card> <address>: the kernel says that the address came with a lifetime or from a router's announcement.
+from_router() {
+  ip -6 -o addr show dev "$1" < /dev/null | awk -v address="$2" '
+    $3 == "inet6" && $4 == address { for (i = 5; i <= NF; i++) if ($i == "dynamic" || $i == "mngtmpaddr") found = 1 }
+    END { exit !found }'
+}
+
+# ifquery also fails a card that is set to "manual" and took an IPv6 address from a router by itself. That alone is no
+# drift. A line in any other form is, and so is a failed card without such an address, because it may not be there.
+network_as_written() {
+  local out line code=0 card="" open="" explained=0
+  local failed_card='^iface ([^ ]+) inet manual +\[fail\]$' failed_address='^[[:blank:]]+address ([0-9a-f:]+/[0-9]+) +\[fail\]$'
+  out=$(ifquery --check -a 2>&1) || code=$?
+  [ "$code" != 0 ] || return 0
+  [ "$code" = 1 ] || return 1
+  while IFS= read -r line; do
+    if [[ $line =~ $failed_card ]]; then
+      [ -z "$open" ] || return 1
+      card=${BASH_REMATCH[1]} open=1
+    elif [[ $line =~ $failed_address ]]; then
+      [ -n "$card" ] && from_router "$card" "${BASH_REMATCH[1]}" || return 1
+      open="" explained=1
+    else
+      case "$line" in [[:blank:]]*) ;; "" | "auto "* | "iface "* | "vlan "*) card="" ;; *) return 1 ;; esac
+      case "$line" in *"[fail"*) return 1 ;; *" [pass]" | *" []") ;; *"]") return 1 ;; esac
+    fi
+  done <<< "$out"
+  [ -z "$open" ] && [ "$explained" = 1 ]
 }
 
 firewall() { [ "$(pve-firewall status 2>&1)" = "Status: enabled/running" ]; }
@@ -98,7 +127,7 @@ main() {
   check "kernel" "the newest installed kernel does not run, or a 6.8 kernel before 6.8.12-33 does" kernel
   check "processor" "the processor has no AVX2" grep -qw avx2 "$proc/cpuinfo"
   check "staged network change" "interfaces.new holds a network change that nobody applied" test ! -e "$network/interfaces.new"
-  check "network" "the network is not what its files say" quiet ifquery --check -a
+  check "network" "the network is not what its files say" network_as_written
   check "firewall" "the firewall is not on, warns, or has changes to come" firewall
   check "disk pool" "the disk pool could pass 80 percent" pool
   check "snippets" "the storage for the start check does not take snippets" snippets

@@ -188,7 +188,8 @@ qm() { case "$1" in
 esac; }
 readlink() { case "$1" in "$proc/41/exe") echo "${o.exe ?? "/usr/bin/qemu-system-x86_64"}" ;; "$proc/42/exe") echo 'x (deleted)' ;; esac; }
 uname() { echo ${o.kernel ?? "6.17.2-1-pve"}; }
-ifquery() { echo 'iface x 192.0.2.1'; return ${o.drift ?? 0}; }
+ifquery() { [ "$*" = "--check -a" ] || return 2; ${o.drift ? `cat "$at/drift"; ${o.drift}` : "echo 'iface x 192.0.2.1'"}; }
+ip() { cat > /dev/null; case "$*" in "-6 -o addr show dev nic0" | "-6 -o addr show dev ") cat "$at/nic0" ;; "-6 -o addr show dev nic1") cat "$at/nic1" ;; *) return 1 ;; esac; ${o.ip ?? ":"}; }
 pve-firewall() { ${o.firewall ?? "echo 'Status: enabled/running'"}; }
 lvs() { [ "\${!#}" = pve/data ] && echo "  ${o.pool ?? `${400 * GIB} 50.00 ${4 * GIB} 3.00 65536`}"; }
 `;
@@ -229,7 +230,7 @@ test.each([
   ["a newer kernel that waits for a reboot", {}, { "boot/vmlinuz-6.17.10-1-pve": "" }, "kernel"],
   ["a processor without AVX2", {}, { "proc/cpuinfo": "flags\t\t: fpu avx\n" }, "AVX2"],
   ["a staged network change", {}, { "network/interfaces.new": "" }, "interfaces.new"],
-  ["network drift", { drift: "1" }, {}, "network"],
+  ["network drift", { drift: "return 1" }, { drift: "iface x 192.0.2.1\n" }, "network"],
   ["a firewall that is off", { firewall: "echo 'Status: disabled/running'" }, {}, "firewall"],
   ["a firewall with changes to come", { firewall: "echo 'Status: enabled/running (pending changes)'" }, {}, "firewall"],
   ["a firewall that warns", { firewall: "echo 'errors in rule' >&2; echo 'Status: enabled/running'" }, {}, "firewall"],
@@ -245,6 +246,49 @@ test.each([
   const stopped = stops(preflight(o, files));
   expect(stopped).toHaveLength(1);
   expect(stopped[0]).toContain(said);
+});
+// ifquery's own columns. A card that is set to nothing took an address from a router, which fails the card as well.
+const state = (what: string, how: string, tab = "") => `${tab}${tab ? what.padEnd(55) : what.padEnd(65)} ${`[${how}]`.padStart(tab ? 10 : 8)}\n`;
+const card = (name: string, how: string, ...addresses: string[]) => `auto ${name}\n${state(`iface ${name} inet manual`, how)}${addresses.map((a) => state(`address ${a}`, "fail", "\t")).join("")}\n`;
+const FINE = `auto lo\n${state("iface lo inet loopback", "pass")}\nauto br0\n${state("iface br0 inet static", "pass")}${state("bridge-ports nic0", "pass", "\t")}${state("bridge-ageing 10", "", "\t")}\tmtu 1500\n${state("address 192.0.2.2/24", "pass", "\t")}\n`;
+const held = (address: string, flags: string) => `2: nic0    inet6 ${address} scope global ${flags} \\       valid_lft 86000sec preferred_lft 14000sec\n`;
+const A = "2001:db8::5/64", B = "2001:db8:1::5/64";
+const ROUTED = { drift: FINE + card("nic0", "fail", A), nic0: held(A, "dynamic mngtmpaddr noprefixroute") + held("fe80::5/64", ""), nic1: held(B, "dynamic") };
+test.each([
+  ["an address from a router", {}],
+  ["an address that is only marked mngtmpaddr", { nic0: held(A, "mngtmpaddr") }],
+  ["two of them on one card", { drift: card("nic0", "fail", A, B) + FINE, nic0: held(A, "dynamic") + held(B, "temporary dynamic") }],
+  ["one on each of two cards", { drift: card("nic0", "fail", A) + card("nic1", "fail", B) + FINE }],
+])("preflight takes %s for no drift", (_what, files) => {
+  const run = preflight({ drift: "return 1" }, { ...ROUTED, ...files });
+  expect(stops(run)).toEqual([]);
+  expect(run.out).not.toMatch(/2001:db8|nic0/);
+});
+test.each<[string, Record<string, string>, Record<string, string>?]>([
+  ["an address that somebody set by hand", { nic0: held(A, "noprefixroute") }],
+  ["a second address that somebody set by hand", { drift: card("nic0", "fail", A, B), nic0: held(A, "dynamic") + held(B, "") }],
+  ["an address that the card does not have", { nic0: held("2001:db8::55/64", "dynamic") }],
+  ["the same address with another prefix", { nic0: held("2001:db8::5/128", "dynamic") }],
+  ["an address of another card", { nic0: "", nic1: held(A, "dynamic") }],
+  ["an IPv4 address", { drift: card("nic0", "fail", "192.0.2.7/24"), nic0: held("192.0.2.7/24", "dynamic") }],
+  ["another setting of the same card", { drift: ROUTED.drift.trimEnd() + `\n${state("mtu 9000", "fail", "\t")}` }],
+  ["another failing card", { drift: ROUTED.drift + `auto br1\n${state("iface br1 inet static", "fail")}${state("bridge-ports nic1", "fail", "\t")}` }],
+  ["a card that is not there, last", { drift: ROUTED.drift + card("nic1", "fail") }],
+  ["a card that is not there, first", { drift: card("nic1", "fail") + ROUTED.drift }],
+  ["a card that is set to an address", { drift: ROUTED.drift.replace("nic0 inet manual", "nic0 inet static") }],
+  ["a failing card with a remark", { drift: ROUTED.drift.replace("nic0 inet manual", "nic0 inet manual (down)") }],
+  ["an address below a card that passes", { drift: card("nic0", "pass", A) }],
+  ["an error beside it", { drift: `error: /x/interfaces: line3: iface br0: bad\n${ROUTED.drift}` }],
+  ["an error beside it on stderr", {}, { drift: "echo 'error: /x/interfaces: line3: iface br0: bad' >&2; return 1" }],
+  ["a word for a state that is not known", { drift: ROUTED.drift + state("iface br1 inet static", "changed") }],
+  ["a failure that is not at the end of its line", { drift: `${ROUTED.drift}\tmtu 9000 [fail] (1500)\n` }],
+  ["output in another form", { drift: `[{ "name": "nic0", "status": "fail", "address": "${A}" }]\n` }],
+  ["no output", { drift: "" }],
+  ["output without a failure", { drift: FINE }],
+  ["a check that was cut off", {}, { drift: "return 137" }],
+  ["addresses that cannot be read", {}, { drift: "return 1", ip: "return 1" }],
+])("preflight calls it drift with %s", (_what, files, o = { drift: "return 1" }) => {
+  expect(stops(preflight(o, { ...ROUTED, ...files }))).toEqual(["STOP the network is not what its files say"]);
 });
 test("with the other card the two version checks do not stop, but a guest on an older QEMU does", () => {
   const files = { "boot/vmlinuz-6.8.12-40-pve": "" }, old = { pve: "8.4.16", qemu: "9.2.0-8", running: "9.2.0" };
