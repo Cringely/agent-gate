@@ -151,3 +151,11 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Why: without the file Proxmox filters nothing, and a person could still start the machine by hand.
 - Rejected: only the sentence that warns against starting it.
 - Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: the watch looks every minute (agent-harness-core #236)
+
+- Choice: `host-watch.sh` runs every minute and no longer every 15. The same mail goes out once an hour at most, and at once again when its text changes or all was well in between.
+- Why: nothing checks the filter when the runner starts the worker or a person starts a machine, so the time until the next look is the time a machine can run without it.
+- Rejected: a hook in Proxmox that stops such a start, for now. It is the better answer, but it needs a storage for snippets on the host and has to be tried there.
+- Accepted: a change to the firewall of any machine on the host that takes longer than half a minute to settle now stops the sandbox more often.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.

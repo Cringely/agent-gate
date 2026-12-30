@@ -381,7 +381,7 @@ const listed = (rules: string) => rules.split("\n").slice(2).join("\n").replaceA
   .replace(/\{ (".*") \}/, (_, names: string) => `{ ${names.split(", ").reverse().join(", ")} }`);
 const NFT = FILES["sandbox-host.nft"]!;
 const HOST_RULE = { table: listed(NFT), "nftables.d/sandbox-host.nft": NFT };
-const LOADED = `rules="$at/nftables.d/sandbox-host.nft"\nnft() { cat "$at/table"; }`;
+const LOADED = `timeout() { echo "$2" >> "$at/bounded"; shift; "$@"; }\nrules="$at/nftables.d/sandbox-host.nft"\nnft() { cat "$at/table"; }`;
 // One name or line changed at a time. The rules of an older render are whole, and name machines that are gone.
 const older = (name: string, value: string) => renderAll({ ...VALUES, [name]: value })["sandbox-host.nft"]!;
 const WRONG_RULE: [string, Record<string, string>][] = [
@@ -626,7 +626,7 @@ test("api-token refuses other arguments", () => {
 // host-watch.sh
 const W = VALUES.WORKER_ID, G = VALUES.GATEWAY_ID;
 const WATCH = `
-firewall="$at/firewall" storage="$at/storage.cfg" units="$at/units"; mkdir -p "$units"
+firewall="$at/firewall" storage="$at/storage.cfg" units="$at/units" mailed="$at/mailed"; mkdir -p "$units"
 ${LOADED}
 pve-firewall() { echo 'Status: enabled/running'; }
 lvs() { [ "\${!#}" = pve/data ] && echo '  50.00 3.00'; }
@@ -671,6 +671,39 @@ test.each([
   expect(run).toMatchObject({ code: 1, calls: ["sendmail -i root"] });
   expect(run.text("mail")).toContain("pool");
 });
+const mails = (run: { calls: string[] }) => run.calls.filter((c) => c === "sendmail -i root").length;
+test("the same alarm goes out once an hour, and the machines are stopped each time", () => {
+  const broken = `${WATCH}nft() { return 1; }`, again = play("host-watch.sh", "\nmain", broken, WATCH_FILES);
+  expect(mails(again)).toBe(1);
+  expect(again.calls.filter((c) => c.startsWith("qm stop"))).toEqual([...STOPPED, ...STOPPED]);
+  expect(mails(play("host-watch.sh", '\ntouch -d "61 minutes ago" "$mailed".*\nmain', broken, WATCH_FILES))).toBe(2);
+});
+test.each([
+  ["all was well in between", `nft() { cat "$at/table"; }; main; nft() { return 1; }`],
+  ["something else is wrong too", 'has_filter() { return 1; }'],
+  ["the first mail did not go out", 'rm -f "$mailed".*'],
+])("a second alarm goes out at once when %s", (_what, between) => {
+  expect(mails(play("host-watch.sh", `\n${between}\nmain`, `${WATCH}nft() { return 1; }`, WATCH_FILES))).toBe(2);
+});
+test("a mail that did not go out is not counted as sent", () => {
+  expect(mails(play("host-watch.sh", "\nmain", `${WATCH}nft() { return 1; }\nsendmail() { echo "sendmail $*" >> "$at/calls"; return 1; }`, WATCH_FILES))).toBe(2);
+});
+test("a change to come that is gone within half a minute stops nothing", () => {
+  const status = (bad: number) => `${WATCH}pve-firewall() { echo x >> "$at/tries"; if [ "$(grep -c x "$at/tries")" -gt ${bad} ]; then echo 'Status: enabled/running'; else echo 'Status: enabled/running (pending changes)'; fi; }`;
+  expect(play("host-watch.sh", "", status(2), WATCH_FILES)).toMatchObject({ code: 0, calls: [] });
+  expect(play("host-watch.sh", "", status(3), WATCH_FILES)).toMatchObject({ code: 1 });
+});
+test("the watch gives every command that asks the host a limit, and one that hangs counts as a no", () => {
+  expect(new Set(rows(play("host-watch.sh", "", `${WATCH}nft() { return 1; }`, WATCH_FILES).text("bounded")))).toEqual(new Set(["cmp", "nft", "pve-firewall", "lvs", "qm"]));
+  for (const hangs of ["cmp", "nft", "pve-firewall"]) {
+    // What timeout does with a command that hangs.
+    const run = play("host-watch.sh", "", `${WATCH}eval "$(declare -f timeout | sed '1s/timeout/real_timeout/')"; timeout() { [ "$2" != ${hangs} ] || return 124; real_timeout "$@"; }`, WATCH_FILES);
+    expect([hangs, run.code, run.calls.filter((c) => c.startsWith("qm stop"))]).toEqual([hangs, 1, STOPPED]);
+  }
+});
+test("start-gateway does not say OK when the gateway does not start", () => {
+  expect(play("host-watch.sh", "start-gateway", `${WATCH}qm() { return 1; }`, WATCH_FILES)).toMatchObject({ code: 1, out: "", err: "STOP the gateway did not start\n" });
+});
 test("the watch says nothing at exactly 80 percent, and a lower limit forces an alert", () => {
   expect(play("host-watch.sh", "", `${WATCH}lvs() { echo '80.00 80.00'; }`, WATCH_FILES)).toMatchObject({ code: 0, calls: [] });
   expect(play("host-watch.sh", "", `${WATCH}POOL_LIMIT=0`, WATCH_FILES)).toMatchObject({ code: 1, calls: ["sendmail -i root"] });
@@ -685,10 +718,10 @@ test("start-gateway starts the gateway when all is right, with or without a work
 test.each(UNSAFE)("start-gateway never starts it when %s", (_what, setup, files) => {
   expect(play("host-watch.sh", "start-gateway", WATCH + setup, files)).toMatchObject({ code: 1, out: "", calls: [] });
 });
-test("the timer runs the watch every 15 minutes, and only once both machines are finished", () => {
+test("the timer runs the watch every minute, and only once both machines are finished", () => {
   const run = play("host-watch.sh", "timer-on", WATCH, WATCH_FILES);
   expect(run).toMatchObject({ code: 0, err: "", calls: ["systemctl daemon-reload", "systemctl enable --quiet --now sandbox-watch.timer"] });
-  expect(rows(run.text("units/sandbox-watch.timer"))).toContain("OnCalendar=*:0/15");
+  expect(rows(run.text("units/sandbox-watch.timer"))).toEqual(["[Timer]", "OnCalendar=*:*", "AccuracySec=1s", "[Install]", "WantedBy=timers.target"]);
   expect(rows(run.text("units/sandbox-watch.service"))).toContain(`ExecStart=/bin/bash HERE/host-watch.sh`);
   for (const id of [G, W]) expect(play("host-watch.sh", "timer-on", WATCH, without(`firewall/${id}.fw`))).toMatchObject({ code: 1, out: "", calls: [] });
   expect(play("host-watch.sh", "timer-off", WATCH, WATCH_FILES)).toMatchObject({ code: 0, err: "", calls: ["systemctl disable --quiet --now sandbox-watch.timer"] });

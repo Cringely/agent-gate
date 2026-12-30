@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# host-watch.sh                 looks once. The timer runs this every 15 minutes
+# host-watch.sh                 looks once. The timer runs this every minute
 # host-watch.sh start-gateway   starts the gateway, and only when all that filters it is in place
 # host-watch.sh timer-on        makes and starts the timer, once both machines are finished
 # host-watch.sh timer-off       stops it. Do that before a machine is built again
@@ -7,11 +7,13 @@
 # When something that keeps the sandbox closed is missing, both machines are switched off and root gets a mail. Root
 # also gets one when the disk pool is over 80 percent. POOL_LIMIT=0 host-watch.sh forces that mail, to try it out.
 #
-# There is no set -e, and nothing is taken from another script. A check that breaks has to count as a "no".
+# There is no set -e, and nothing is taken from another script. A check that breaks has to count as a "no",
+# and so has one that hangs, which is what every timeout below is for.
 set -uo pipefail
 export LC_ALL=C
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 firewall=/etc/pve/firewall storage=/etc/pve/storage.cfg units=/etc/systemd/system rules=/etc/nftables.d/sandbox-host.nft
+mailed=/run/sandbox-watch   # and behind it the subject, one file for each mail that went out
 GATEWAY_ID=@GATEWAY_ID@ WORKER_ID=@WORKER_ID@ STORAGE=@STORAGE@
 POOL_LIMIT=${POOL_LIMIT:-80}
 
@@ -21,8 +23,8 @@ stop() { echo "STOP $*" >&2; exit 1; }
 # loads the rules from it at its next start.
 table_loaded() {
   local loaded card
-  cmp -s "$here/sandbox-host.nft" "$rules" || return 1
-  loaded=$(nft list table inet sandbox_host 2> /dev/null | sed 's/ packets [0-9]* bytes [0-9]* / /') || return 1
+  timeout 20 cmp -s "$here/sandbox-host.nft" "$rules" || return 1
+  loaded=$(timeout 20 nft list table inet sandbox_host 2> /dev/null | sed 's/ packets [0-9]* bytes [0-9]* / /') || return 1
   # One at a time, because nft may list them in another order.
   for card in @SBX_BRIDGE@ fwbr@WORKER_ID@i0 fwbr@GATEWAY_ID@i0 fwbr@GATEWAY_ID@i1; do
     grep -q "iifname {.* \"$card\".*} counter drop$" <<< "$loaded" || return 1
@@ -35,7 +37,7 @@ table_loaded() {
 firewall_runs() {
   local try
   for try in 1 2 3; do
-    [ "$(pve-firewall status 2>&1)" != "Status: enabled/running" ] || return 0
+    [ "$(timeout 20 pve-firewall status 2>&1)" != "Status: enabled/running" ] || return 0
     sleep 10
   done
   return 1
@@ -43,7 +45,7 @@ firewall_runs() {
 
 # has_filter <gateway | worker> <number>: the file has to be the finished one, byte for byte. The build's own file says
 # "enable: 1" too, but lets more out.
-has_filter() { cmp -s "$here/$1.fw" "$firewall/$2.fw"; }
+has_filter() { timeout 20 cmp -s "$here/$1.fw" "$firewall/$2.fw"; }
 
 pool_has_room() {
   local name
@@ -52,7 +54,7 @@ pool_has_room() {
     mine && $1 == "vgname" { group = $2 }
     mine && $1 == "thinpool" { pool = $2 }
     END { if (group == "" || pool == "") exit 1; print group "/" pool }' "$storage") || return 1
-  lvs --noheadings -o data_percent,metadata_percent "$name" 2> /dev/null |
+  timeout 20 lvs --noheadings -o data_percent,metadata_percent "$name" 2> /dev/null |
     awk -v limit="$POOL_LIMIT" 'NF == 2 { good = $1 + 0 <= limit + 0 && $2 + 0 <= limit + 0 } END { exit !good }'
 }
 
@@ -60,13 +62,17 @@ pool_has_room() {
 switch_off() {
   local id off=0
   for id in "$GATEWAY_ID" "$WORKER_ID"; do
-    qm stop "$id" --skiplock 1 > /dev/null 2>&1
-    [ "$(qm status "$id" 2> /dev/null)" = "status: stopped" ] || off=1
+    timeout 60 qm stop "$id" --skiplock 1 > /dev/null 2>&1
+    [ "$(timeout 20 qm status "$id" 2> /dev/null)" = "status: stopped" ] || off=1
   done
   return "$off"
 }
 
-mail_root() { printf 'Subject: sandbox: %s\n\n%s\n' "$1" "$2" | sendmail -i root; }
+# The same text goes out once an hour at most, because the watch looks every minute.
+mail_root() {
+  if [ -n "$(find "$mailed.$1" -mmin -60 2> /dev/null)" ] && [ "$(cat "$mailed.$1")" = "$2" ]; then return; fi
+  printf 'Subject: sandbox: %s\n\n%s\n' "$1" "$2" | sendmail -i root && printf '%s\n' "$2" > "$mailed.$1"
+}
 
 look() {
   local missing="" bad=0
@@ -80,12 +86,12 @@ look() {
     else missing="The sandbox is not closed off, and at least one of its machines is NOT off. Stop it by hand.$missing"; fi
     echo "STOP $missing"
     mail_root "not closed off" "$missing"
-  fi
+  else rm -f "$mailed.not closed off"; fi
   if ! pool_has_room; then
     bad=1
     echo "STOP the disk pool is over the limit or cannot be read"
     mail_root "disk pool" "Data or metadata of the disk pool is over $POOL_LIMIT percent, or cannot be read. A full pool stops every machine on it."
-  fi
+  else rm -f "$mailed.disk pool"; fi
   [ "$bad" = 1 ] || echo "OK"
   return "$bad"
 }
@@ -110,7 +116,8 @@ TimeoutStartSec=600
 END
   cat > "$units/sandbox-watch.timer" << 'END' || stop "the timer could not be written"
 [Timer]
-OnCalendar=*:0/15
+OnCalendar=*:*
+AccuracySec=1s
 [Install]
 WantedBy=timers.target
 END
