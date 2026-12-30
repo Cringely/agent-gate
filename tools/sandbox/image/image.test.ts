@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { posixBash } from "../../../test/posix-sh";
 import { isDevice } from "../broker/probe";
 import { filesHash, filesOf } from "../files";
+import { parseJobStatus } from "../verdict";
 
 // Most tests start a shell, which can take many seconds on a busy Windows machine.
 setDefaultTimeout(60_000);
@@ -67,9 +68,51 @@ test.each<[string, string, { out: string; ends: string; killed: string }]>([
   expect(run).toEqual({ code: 0, out: `${ends}\n`, err: "" });
   expect(readFileSync(join(dir, "out"), "utf8")).toBe(out); expect(existsSync(join(dir, "killed")) ? readFileSync(join(dir, "killed"), "utf8").trim() : "").toBe(killed);
 });
-test("a record that cannot be written ends the agent as well", () => {
+test("a stream that head cannot keep is reported, and systemctl is asked to end the agent", () => {
   const run = bash("-c", `eval "$(sed '/^case /,$d' sbx)"; systemctl() { echo ended >&2; }; head() { return 1; }; printf 123 | keep_stream 10 || echo no`);
   expect(run).toEqual({ code: 0, out: "no\n", err: "ended\n" });
+});
+
+test("a record that grew past the limit after it was measured is told apart", () => {
+  const dir = mkdtempSync(join(tmpdir(), "grown-")).replaceAll("\\", "/");
+  folders.push(dir);
+  mkdirSync(join(dir, "out")); writeFileSync(join(dir, "out", "stream.jsonl"), "x".repeat(33_000_000)); writeFileSync(join(dir, "sbx"), read("sbx").replace("run=/srv/run ", `run='${dir}' `));
+  expect(bash("-c", `stat() { echo 5; }; set -- get stream.jsonl; . '${dir}/sbx'`).out.length).toBe(32_000_001);
+});
+
+// A whole job on a disk that the agent fills up. It needs root for the mount, so CI asks sudo for it. The paths are moved into the mount.
+// systemd, the two users and the installer are stand-ins. The disk, git, jq and every line of the job are real.
+const root = process.platform !== "linux" || Bun.which("jq") === null ? null : process.getuid?.() === 0 ? [] : process.env.GITHUB_ACTIONS === "true" ? ["sudo", "-n"] : null;
+test.skipIf(root === null)("a job that fills the disk still says that it is done, with a status that nobody can take for a good one", () => {
+  const dir = mkdtempSync(join(tmpdir(), "full-")), at = join(dir, "disk"), asRoot = (script: string) => Bun.spawnSync([...root!, "bash", "-c", script], { cwd: import.meta.dir, stdin: "ignore" });
+  mkdirSync(at);
+  const moved = [["/srv/run", `${at}/run`], ["/work", `${at}/work`], ["/srv/check", `${at}/check`], ["/dev/shm", `${at}/shm`], ["/opt/sandbox", `${at}/opt`], ["/usr/local/bin/claude", `${at}/claude`], [" -o agent -g agent", ""], [" -o check -g check", ""]] as const;
+  // The lines before the words that sbx takes. No name of the machine's own folders may be left in them.
+  const lines = moved.reduce((text, [from, to]) => text.replaceAll(from, to), read("sbx").slice(0, read("sbx").indexOf('case "${1:-}')));
+  writeFileSync(join(dir, "job.sh"), `${lines}
+as() { local folder=$3; shift 3; (cd "$folder" && HOME=$run "$@"); }
+chown() { :; }
+systemctl() { :; }
+pwsh() { :; }
+mkdir -p "$run/in" "${at}/shm" "${at}/opt" "${at}/tree/test"
+touch "${at}/opt/preamble.txt" "${at}/opt/claude.args"
+echo true > "${at}/tree/test/check.sh"
+tar -C "${at}/tree" -cf "$run/in/base.tar" .
+echo '{"prompt":"x","check":{"command":["sh","test/check.sh"],"files":["test/check.sh"]},"model":"m","effort":"high","maxTurns":1,"checkSeconds":9,"agentSeconds":9}' > "$task"
+printf '#!/bin/sh\nhead -c "$FILL" /dev/zero\n' > "${at}/claude"; chmod 755 "${at}/claude"
+job
+`);
+  const run = (fill: number) => {
+    const end = asRoot(`mount -t tmpfs -o size=4m none '${at}' && { FILL=${fill} bash '${join(dir, "job.sh")}' > /dev/null 2>&1; echo "job $?"; [ -f '${at}/run/out/done' ] && echo done; cat '${at}/run/out/status.json'; umount '${at}'; }`);
+    return end.stdout.toString();
+  };
+  try {
+    // The same job with room is a whole one, so the stand-ins do not decide this.
+    const [code, done, ...status] = run(10).split("\n");
+    expect([code, done]).toEqual(["job 0", "done"]); expect(JSON.parse(status.join(""))).toMatchObject({ stage: "done", streamFull: false, check: 0 });
+    const full = run(20_000_000).split("\n");
+    expect(full[0]).not.toBe("job 0"); expect(full[1]).toBe("done"); expect(parseJobStatus(new TextEncoder().encode(full.slice(2).join("\n")))).toBeNull();
+  } finally { asRoot(`umount '${at}' 2> /dev/null; rm -rf '${dir}'`); }
 });
 
 test("claude.env holds each name once, and a dummy", () => {

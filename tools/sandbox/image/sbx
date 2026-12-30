@@ -46,7 +46,8 @@ prepare_check() {
 run_check() { as check "$(jq -er .checkSeconds "$task")" /srv/check "${cmd[@]}" 2>&1 | tail -c 1000000 > "$1"; }
 
 # keep_stream <bytes>: stdin up to that size. When there is more, or it cannot be written, the agent is ended and this fails, because
-# the client goes on when nobody reads what it says, and nobody could see then what it did.
+# the client goes on when nobody reads what it says, and nobody could see then what it did. On a full disk the job most likely ends soon
+# after, without a status, and that fails the run too.
 keep_stream() {
   head -c "$1" && [ "$(head -c 1 | wc -c)" -eq 0 ] && return
   systemctl kill --signal=KILL sandbox-agent.service || true
@@ -60,7 +61,7 @@ job() {
   install -d -m 700 "$out"
   finish() {
     jq -n --arg stage "$stage" --argjson a "$agent" --argjson f "$full" --argjson c "$calls" --argjson d "$denied" --argjson b "$before" --argjson k "$check" \
-      '{version:1,stage:$stage,agentExit:$a,streamFull:$f,toolCalls:$c,toolDenied:$d,checkBefore:$b,check:$k}' > "$out/status.json"
+      '{version:1,stage:$stage,agentExit:$a,streamFull:$f,toolCalls:$c,toolDenied:$d,checkBefore:$b,check:$k}' > "$out/status.json" || true   # half a status fails the run, but without "done" the runner waits for hours
     touch "$out/done"
   }
   trap finish EXIT
@@ -118,9 +119,10 @@ case "${1:-} ${2:-}" in
   "put base.tar" | "put task.json" | "put feedback.txt") install -d -m 700 "$run/in"; cat > "$run/in/$2" ;;
   "get status.json" | "get patch.diff" | "get report.txt" | "get check.log") cat "$out/$2" ;;
   # What the agent did, for whoever looks into the run later. Of one over 32 MB both ends are sent, so that an agent that writes a lot
-  # hides neither how it began nor how it ended. The one byte more tells the runner. The file can still grow while it is read.
+  # hides neither how it began nor how it ended. The one byte more tells the runner, also about one that grew after it was
+  # measured.
   "get stream.jsonl" | "get agent.err")
-    if [ "$(stat -c %s "$out/$2")" -le 32000000 ]; then head -c 32000000 "$out/$2"; else head -c 16000000 "$out/$2"; tail -c 16000001 "$out/$2"; fi ;;
+    if [ "$(stat -c %s "$out/$2")" -le 32000000 ]; then head -c 32000001 "$out/$2"; else head -c 16000000 "$out/$2"; tail -c 16000001 "$out/$2"; fi ;;
   "start ") systemd-run --quiet --unit=sandbox-job --collect /opt/sandbox/sbx job ;;
   "done ") if [ -f "$out/done" ]; then echo yes; else echo no; fi ;;
   "probe ") read -r host port < /opt/sandbox/probe.target; exec /usr/local/bin/bun /opt/sandbox/probe.ts "$host" "$port" ;;
