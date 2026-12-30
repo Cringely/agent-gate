@@ -131,7 +131,7 @@ const NOT_PUBLISHED = () => { expect(times("token")).toBe(0); expect(times("push
 describe("publish", () => {
   test("a whole one calls everything in order and leaves a published run", async () => {
     const line = await publish(d, tools);
-    expect(calls).toEqual(["toolState", "remoteHead master", "gate", "checks", "remoteHead branch", "toolState", "token", "push new", "remoteHead branch", "findPull", "toolState", "publishTool create", "findPull", "toolState"]);
+    expect(calls).toEqual(["toolState", "remoteHead master", "remoteHead branch", "gate", "checks", "toolState", "token", "push new", "remoteHead branch", "findPull", "toolState", "publishTool create", "findPull", "toolState"]);
     const { commit, tree } = run();
     expect(run()).toMatchObject({ state: "published", code: "ok", pr: 7, gate: { changed: 1, added: 1, paths: ["docs/a.md"] } });
     expect(run().gate!.diffBytes).toBeGreaterThan(0);
@@ -250,6 +250,21 @@ describe("a repeat", () => {
     expect(await codeOf(publish(d, tools))).toBe("push-failed");
     expect(await codeOf(publish(d, tools))).toBe("ok");
     publishedOnce();
+  });
+  test.each([["left the branch", false], ["deleted the branch", true]])("after a publish tool that was cut off, when somebody closed the pull request and %s, opens no other", async (_name, isGone) => {
+    once("publishTool", (usual) => async (args) => { await usual(args); return { code: null, stdout: "" }; });
+    expect(await codeOf(publish(d, tools))).toBe("publish-failed");
+    tools.findPull = async () => { throw new SandboxRefusal("unknown-pr"); };
+    if (isGone) git(far, "update-ref", "-d", `refs/heads/${BRANCH}`);
+    expect(await codeOf(publish(d, tools))).toBe("unknown-pr");
+    expect(times("checks")).toBe(1); expect(times("push")).toBe(1); expect(times("publishTool")).toBe(1);
+  });
+  test("after a refusal before the push runs the gate and the checks again, because nothing is public yet", async () => {
+    once("token", () => () => { throw new SandboxError("publish-failed", "gh gave no token"); });
+    expect(await codeOf(publish(d, tools))).toBe("error: publish-failed");
+    tools.checks = async () => { throw new SandboxRefusal("term"); };   // listed since then
+    expect(await codeOf(publish(d, tools))).toBe("term");
+    expect(run()).toMatchObject({ state: "failed", code: "term" }); expect(headOf(BRANCH)).toBeNull();
   });
   test("after a crash before the commit was on file", async () => {
     once("checks", (usual) => async (input) => { calls.pop(); await usual(input); calls.pop(); throw new Error("the process died"); });
@@ -378,6 +393,11 @@ describe("a later round", () => {
 
 describe("a clone that moves in between", () => {
   const logged = () => readFileSync(join(d.runDir(ID), "runner.log"), "utf8").split(LF).slice(0, -1).map((line) => line.slice(line.indexOf(" ") + 1));
+  test("a git that is set to push elsewhere in between refuses while nothing is public and the token is not read", async () => {
+    once("checks", (usual) => (input) => { tools.goesToGitHub = async () => false; return usual(input); });
+    expect(await codeOf(publish(d, tools))).toBe("check-setup");
+    expect(run().state).toBe("publishing"); expect(store.read().failedInARow).toBe(2); NOT_PUBLISHED();
+  });
   test("before the push refuses while nothing is public and the token is not read", async () => {
     once("checks", (usual) => (input) => { revision = "a".repeat(40); return usual(input); });
     expect(await codeOf(publish(d, tools))).toBe("tool-moved");
@@ -415,9 +435,9 @@ describe("the body", () => {
   test("of a change without README.md", () => {
     expect(buildBody(task, gate({ "docs/a.md": false, "docs/README.md": false, "docs/new.md": true }), "fail")).toBe([
       "It was missing.", "", "**Changed**", "- 2 files changed, 1 new", "", "**Tested**",
-      "- `bun test ./test/example.test.ts` passed in the sandbox after the change. Before the change it failed. CI runs the suites again.", "",
+      "- `bun test ./test/example.test.ts` passed after the change, as the sandbox reports. Before the change it failed. CI runs the suites again.", "",
       "**Known gaps**", "- Written by an unattended agent. No person has read the change.", "", "Closes #123", "Closes #124", "",
-      "Docs: README still accurate: this change does not touch README, and the reviewer checks it against the diff", "",
+      "Docs: README still accurate: assumed, because this change does not touch README. Nobody has checked it", "",
     ].join(LF));
   });
   test("of a change with README.md, without an issue to close", () => {
@@ -466,7 +486,7 @@ describe("what gets out", () => {
 // The push itself, with copies of the real hooks and a made-up operator.
 describe("the push", () => {
   const home = folder();
-  writeFileSync(join(home, ".claude-account-identity.json"), JSON.stringify({ names: [NAME], emails: [] }));
+  writeFileSync(join(home, ".claude-account-identity.json"), JSON.stringify({ names: [NAME], emails: ["zq@example.invalid"] }));
   let real: PublishTools, noted: string[];
   beforeEach(() => {
     noted = [];
@@ -475,6 +495,19 @@ describe("the push", () => {
     // git starts only a hook that may be executed. In agent-harness-core this one may.
     chmodSync(join(hooks, "pre-push"), 0o755);
     real = openPublishTools(d.config, d.borrowed, (what) => void noted.push(what));
+  });
+  // Windows has no such bit, and git does not ask for it there.
+  test.skipIf(process.platform === "win32")("a pre-push that may not be executed stops the push before it starts", async () => {
+    git(clone(), "config", "remote.origin.url", `https://github.com/${REPO}.git`);
+    const hook = join(d.borrowed.toolClone, "core", "claude", "hooks", "pre-push");
+    const asked = async () => { const old = process.env.HOME; process.env.HOME = home; try { return await real.goesToGitHub(); } finally { if (old === undefined) delete process.env.HOME; else process.env.HOME = old; } };
+    expect(await asked()).toBe(true);
+    chmodSync(hook, 0o644); expect(await asked()).toBe(false); expect(noted).toEqual(["git would push without the clone's pre-push"]);
+  });
+  test("a pre-push that is not there does too", async () => {
+    git(clone(), "config", "remote.origin.url", `https://github.com/${REPO}.git`);
+    rmSync(join(d.borrowed.toolClone, "core", "claude", "hooks", "pre-push"));
+    expect(await real.goesToGitHub()).toBe(false); expect(noted).toEqual(["git would push without the clone's pre-push"]);
   });
   // The hook looks for the names in the home folder, which must not be the one of whoever runs the tests.
   async function push(id: string, isNew = true): Promise<boolean> {
@@ -533,7 +566,7 @@ describe("the push", () => {
 // Everything but GitHub and the publish tool for real.
 test("with the real checks, a clean change goes out and one with a listed term does not", async () => {
   const home = folder(), hooks = join(d.borrowed.toolClone, "core", "claude", "hooks");
-  writeFileSync(join(home, ".claude-account-identity.json"), JSON.stringify({ names: [NAME], emails: [] }));
+  writeFileSync(join(home, ".claude-account-identity.json"), JSON.stringify({ names: [NAME], emails: ["zq@example.invalid"] }));
   writeFileSync(d.borrowed.termsFile, JSON.stringify({ terms: [TERM] }));
   cpSync(join(import.meta.dir, "fixtures", "hooks"), hooks, { recursive: true });
   tools.checks = (input) => runChecks({ ...input, identityHome: home });

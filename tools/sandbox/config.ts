@@ -2,6 +2,7 @@
 // refuses with the same code. What is wrong with which key is not said, because a value can be a private name.
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { isDevice } from "./broker/probe";
 import { RULES } from "./broker/rules";
 import { SandboxRefusal } from "./errors";
 import { hasHiddenCharacter } from "./gate/gate";
@@ -13,7 +14,10 @@ export type CredentialKind = (typeof CREDENTIAL_KINDS)[number];
 
 const REPO = "Cringely/agent-harness-core";
 const MAX_FILE_BYTES = 65_536;
-const INSTALL_AND_PATCH_SECONDS = 1200;
+// What a job may need beside the agent and the check: unpacking, installing, taking the patch and putting back the check files.
+export const INSTALL_AND_PATCH_SECONDS = 1200;
+// From "claude --help" of 2.1.358, the version in image/pins.env. The client only warns about another word and takes its default.
+const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 const SHORTEST_AGENT_SECONDS = 300;
 
 type Check<T> = (value: unknown) => T;
@@ -38,8 +42,9 @@ const list = <T>(check: Check<T>): Check<T[]> => (value) => (Array.isArray(value
 
 const path = text((value) => isAbsolute(value) && !value.includes('"'));
 // These go between quotes into the ssh config that remote.ts writes. ssh replaces % and ${...} in them, and on Linux it
-// hands the program and the state folder to a shell, which replaces $ and ` too.
-const sshPath = text((value) => isAbsolute(value) && !/["%$`]/.test(value));
+// hands the program and the state folder to a shell, which replaces $ and ` too. A backslash can be an escape for both, so
+// only Windows may have one, where remote.ts writes a slash for it.
+const sshPath = text((value) => isAbsolute(value) && !/["%$`]/.test(value) && (process.platform === "win32" || !value.includes("\\")));
 // A name or an address. It may not begin with a hyphen, which ssh would read as an option.
 const host = matching(/^[A-Za-z0-9][A-Za-z0-9.:-]*$/);
 // Only https, a host and a port. The Proxmox token is sent there, and a login part would hide the real host.
@@ -49,7 +54,7 @@ const parseShape = object({
   version: oneOf(1 as const),
   repo: oneOf(REPO),
   credentialKind: oneOf<CredentialKind>(...CREDENTIAL_KINDS),
-  agent: object({ model: text((value) => Object.hasOwn(RULES.models, value)), effort: matching(/^[a-z]+$/), maxTurns: whole(1, Number.MAX_SAFE_INTEGER) }),
+  agent: object({ model: text((value) => Object.hasOwn(RULES.models, value)), effort: oneOf(...EFFORTS), maxTurns: whole(1, Number.MAX_SAFE_INTEGER) }),
   proxmox: object({
     url: address,
     node: matching(/^[A-Za-z0-9][A-Za-z0-9-]*$/),
@@ -60,7 +65,7 @@ const parseShape = object({
     secretCommand: list(text()),
   }),
   ssh: object({ program: sshPath, gateway: host, worker: host, keyFile: sshPath, knownHostsFile: sshPath }),
-  probe: object({ host, port: whole(1, 65_535) }),
+  probe: object({ host: text(isDevice), port: whole(1, 65_535) }),
   // The first four are the lease, and broker/lease.ts holds the same limits for them.
   limits: object({
     leaseMinutes: whole(1, 1440),

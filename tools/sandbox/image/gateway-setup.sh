@@ -49,6 +49,23 @@ broker_config() {
 }
 probe_config() { printf '{"host":"%s","port":%s}\n' "$PROBE_HOST" "$PROBE_PORT"; }
 
+# need_probe_in_home: the probe shows the firewall only when nothing else could stop the call. A router on the way could,
+# so the device has to stand in the home network. ../host/render.ts has the same check.
+need_probe_in_home() {
+  local size=$((1 << (32 - HOME_PREFIX))) probe home place
+  probe=$(address_number "$PROBE_HOST") home=$(address_number "$GATEWAY_HOME_IP")
+  place=$((probe % size))   # the first address of a network is its own, and the last one is everybody's
+  if [ $((probe / size)) != $((home / size)) ] || [ "$place" = 0 ] || [ "$place" = $((size - 1)) ] ||
+    [ "$PROBE_HOST" = "$GATEWAY_HOME_IP" ] || [ "$PROBE_HOST" = "$WORKSTATION" ]; then
+    stop "PROBE_HOST in gateway.env is not another device in the home network"
+  fi
+}
+address_number() {
+  local a b c d
+  IFS=. read -r a b c d <<< "$1"
+  echo $(((a << 24) + (b << 16) + (c << 8) + d))
+}
+
 sshd_file() {
   local text name
   text=$(< "$here/sshd-gate.conf")
@@ -140,6 +157,7 @@ main() {
   fi
   read_pins
   read_env gateway.env "${gateway_names[@]}"
+  need_probe_in_home
   need_files admin.pub runner.pub sshd-gate.conf broker.service ../broker/main.ts ../broker/gatectl.ts ../json.ts
   need_one_key admin.pub
   need_one_key runner.pub

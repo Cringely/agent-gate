@@ -318,7 +318,7 @@ describe("a whole second round", () => {
     git(clone, "init", "-q", "-b", "master");
     base = commit(clone, { "docs/a.md": `one${LF}`, "test/example.test.ts": `check${LF}` });
     git(dir, "clone", "-q", "--bare", clone, far);
-    writeFileSync(join(home, ".claude-account-identity.json"), JSON.stringify({ names: [OWNER], emails: [] }));
+    writeFileSync(join(home, ".claude-account-identity.json"), JSON.stringify({ names: [OWNER], emails: ["zq@example.invalid"] }));
     writeFileSync(join(dir, "terms.json"), JSON.stringify({ terms: ["moonflower annex"] }));
 
     store = Store.open(state); sent = new Map(); made = []; bodies = []; opened = 0; checkBefore = 1;
@@ -341,7 +341,7 @@ describe("a whole second round", () => {
       },
     };
     d = { config, borrowed, store, remote, repo: openRepo(state, far), runDir: (run) => join(state, "runs", run), homeProbe: async () => "answered",
-      proxmox: { rollback: async () => {}, start: async () => {}, stop: async () => {} } as Deps["proxmox"], feedback: (pr, head) => readFeedback(REPO, pr, head, BOT, github.read) };
+      proxmox: { needUnlocked: async () => {}, rollback: async () => {}, start: async () => {}, stop: async () => {} } as Deps["proxmox"], feedback: (pr, head) => readFeedback(REPO, pr, head, BOT, github.read) };
 
     const real = openPublishTools(config, borrowed, (what) => log(d, store.read().run, what)), branch = () => store.read().run!.branch;
     tools = {

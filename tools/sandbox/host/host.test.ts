@@ -62,6 +62,25 @@ test.each(["0.0.0.0", "0.0.0.0/0", "192.0.2.0/24", "192.0.2.256", "example", "::
 test.each(["", "0", "x", "9 02", "-1", "902:"])("render refuses %p where a number belongs", (value) => {
   for (const name of ["WORKER_ID", "BROKER_PORT", "SBX_PREFIX", "VLAN_TAG", "WORKER_DISK_GB"]) expect(() => render(`@${name}@`, { [name]: value })).toThrow(`${name} has a value that is not allowed`);
 });
+test.each(["nic0", "enp2s0f1np1", "eno1.30", ""])("render takes %p for the router's card", (value) => expect(render("@ROUTER_CARD@", { ROUTER_CARD: value })).toBe(value));
+test.each(["nic0 nic1", "nic0,nic1", "*", "-nic0", "x".repeat(16), "nic0/1"])("render refuses %p for the router's card", (value) => expect(() => render("@ROUTER_CARD@", { ROUTER_CARD: value })).toThrow("ROUTER_CARD has a value that is not allowed"));
+test.each(["router.example", "0.0.0.0", "127.0.0.1", "224.0.0.1", "255.255.255.255", "2001:db8::9"])("render refuses %s for the device to probe, although no template holds it", (value) =>
+  expect(() => renderAll({ ...VALUES, PROBE_HOST: value })).toThrow("PROBE_HOST has a value that is not allowed"));
+// The home network of the example is 192.0.2.0/24. A router between the gateway and the device could be what drops the call.
+const NOT_THERE = "PROBE_HOST is not another device in the home network";
+test.each<[string, Record<string, string>]>([
+  ["in another network", { PROBE_HOST: "198.51.100.9" }], ["just past the network", { PROBE_HOST: "192.0.3.1" }], ["just past a smaller network", { HOME_PREFIX: "28", PROBE_HOST: "192.0.2.17" }],
+  ["that is the network", { PROBE_HOST: "192.0.2.0" }], ["that is everybody in the network", { PROBE_HOST: "192.0.2.255" }], ["that is everybody in a smaller one", { HOME_PREFIX: "28", PROBE_HOST: "192.0.2.15" }],
+  ["that is the gateway", { PROBE_HOST: VALUES.GATEWAY_HOME_IP! }], ["that is the worker while it is built", { PROBE_HOST: VALUES.BUILD_IP! }], ["that is the workstation", { PROBE_HOST: VALUES.WORKSTATION! }],
+  ["in a network without room for one", { HOME_PREFIX: "31" }], ["in a network of a length that no network has", { HOME_PREFIX: "33" }],
+])("render refuses a device to probe %s", (_what, change) => expect(() => renderAll({ ...VALUES, ...change })).toThrow(NOT_THERE));
+test("render takes the first and the last device of the network, and one in a wide network", () => {
+  for (const change of [{ PROBE_HOST: "192.0.2.1" }, { PROBE_HOST: "192.0.2.254" }, { HOME_PREFIX: "28", PROBE_HOST: "192.0.2.14" }, { HOME_PREFIX: "16", PROBE_HOST: "192.0.200.0" }]) expect(() => renderAll({ ...VALUES, ...change })).not.toThrow();
+});
+test.each(["PROBE_HOST", "HOME_PREFIX", "GATEWAY_HOME_IP", "BUILD_IP", "WORKSTATION"])("render refuses a host.env without %s", (name) => {
+  const { [name]: _, ...rest } = VALUES;
+  expect(() => renderAll(rest as Record<string, string>)).toThrow(`${name} has no value`);
+});
 test("host.env may have comments and Windows line ends, but no name twice", () => {
   expect(readValues("# x\r\nA=1 # one\r\n\r\nB=2\r\n")).toEqual({ A: "1", B: "2" });
   expect(() => readValues("A=1\nB=2\nA=3\n")).toThrow("A is there twice");
@@ -74,7 +93,7 @@ test.each([...templates, ...scripts])("%s renders with host.env.example", (name)
 test("host.env.example has the names of the plan and only documentation addresses", () => {
   expect(Object.keys(VALUES).sort()).toEqual(["HOME_BRIDGE", "SBX_BRIDGE", "VLAN_TAG", "NODE", "STORAGE", "SNIPPETS", "MACHINE", "NIC_MODEL", "GATEWAY_ID", "WORKER_ID",
     "GATEWAY_HOME_IP", "BUILD_IP", "HOME_PREFIX", "ROUTER", "GATEWAY_SBX_IP", "WORKER_IP", "SBX_PREFIX", "WORKSTATION", "RESOLVER", "BROKER_PORT",
-    "WORKER_DISK_GB", "PROBE_HOST", "PROBE_PORT", "RUNNER_USER", "RUNNER_TOKEN_NAME"].sort());
+    "WORKER_DISK_GB", "ROUTER_CARD", "PROBE_HOST", "PROBE_PORT", "RUNNER_USER", "RUNNER_TOKEN_NAME"].sort());
   for (const address of read("host.env.example").match(/\d+\.\d+\.\d+\.\d+/g)!) expect(address).toMatch(/^(192\.0\.2|198\.51\.100|203\.0\.113)\./);
 });
 test("a run of render.ts writes a new folder and never into an old one", () => {
@@ -263,13 +282,20 @@ const FINE = `auto lo\n${state("iface lo inet loopback", "pass")}\nauto br0\n${s
 const held = (address: string, flags: string) => `2: nic0    inet6 ${address} scope global ${flags} \\       valid_lft 86000sec preferred_lft 14000sec\n`;
 const A = "2001:db8::5/64", B = "2001:db8:1::5/64";
 const ROUTED = { drift: FINE + card("nic0", "fail", A), nic0: held(A, "dynamic mngtmpaddr noprefixroute") + held("fe80::5/64", "proto kernel_ll"), nic1: held(B, "dynamic") };
+const WITH_CARD = { ...VALUES, ROUTER_CARD: "nic0" };
+const NAMED = held(A, "dynamic mngtmpaddr proto kernel_ra"), DRIFT = "STOP the network is not what its files say";
+test("an address whose maker is named needs no card in host.env", () => expect(stops(preflight({ drift: "return 1" }, { ...ROUTED, nic0: NAMED }))).toEqual([]));
+test.each([["no card", ""], ["another card", "nic1"], ["a card whose name begins the same", "nic"]])("an address that nobody can tell the maker of stops when host.env names %s, and the reason names the key", (_what, ROUTER_CARD) =>
+  expect(stops(preflight({ drift: "return 1" }, ROUTED, { ...VALUES, ROUTER_CARD }))).toEqual([`${DRIFT}: ip does not say who made an address, see ROUTER_CARD in host.env`]));
+test("the card in host.env does not speak for another one", () =>
+  expect(stops(preflight({ drift: "return 1" }, { ...ROUTED, drift: card("nic0", "fail", A) + card("nic1", "fail", B) + FINE }, WITH_CARD))).toHaveLength(1));
 test.each([
-  ["an address from a router", {}],
+  ["an address on the card that host.env names, although nothing says who made it", {}],
   ["an address whose maker is named", { nic0: held(A, "dynamic mngtmpaddr proto kernel_ra") }],
   ["two of them on one card", { drift: card("nic0", "fail", A, B) + FINE, nic0: held(A, "dynamic") + held(B, "temporary dynamic") }],
-  ["one on each of two cards", { drift: card("nic0", "fail", A) + card("nic1", "fail", B) + FINE }],
+  ["one on each of two cards", { drift: card("nic0", "fail", A) + card("nic1", "fail", B) + FINE, nic1: held(B, "dynamic proto kernel_ra") }],
 ])("preflight takes %s for no drift", (_what, files) => {
-  const run = preflight({ drift: "return 1" }, { ...ROUTED, ...files });
+  const run = preflight({ drift: "return 1" }, { ...ROUTED, ...files }, WITH_CARD);
   expect(stops(run)).toEqual([]);
   expect(run.out).not.toMatch(/2001:db8|nic0/);
 });
@@ -301,7 +327,8 @@ test.each<[string, Record<string, string>, Record<string, string>?]>([
   ["a check that was cut off", {}, { drift: "return 137" }],
   ["addresses that cannot be read", {}, { drift: "return 1", ip: "return 1" }],
 ])("preflight calls it drift with %s", (_what, files, o = { drift: "return 1" }) => {
-  expect(stops(preflight(o, { ...ROUTED, ...files }))).toEqual(["STOP the network is not what its files say"]);
+  // With the card named, so that each case fails for its own reason.
+  expect(stops(preflight(o, { ...ROUTED, ...files }, WITH_CARD))).toEqual([DRIFT]);
 });
 test("with the other card the two version checks do not stop, but a guest on an older QEMU does", () => {
   const files = { "boot/vmlinuz-6.8.12-40-pve": "" }, old = { pve: "8.4.16", qemu: "9.2.0-8", running: "9.2.0" };

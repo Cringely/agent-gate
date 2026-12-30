@@ -8,6 +8,7 @@ set -uo pipefail
 export LC_ALL=C
 proc=/proc boot=/boot network=/etc/network storage=/etc/pve/storage.cfg
 NIC_MODEL=@NIC_MODEL@ STORAGE=@STORAGE@ SNIPPETS=@SNIPPETS@ WORKER_DISK_GB=@WORKER_DISK_GB@
+ROUTER_CARD=@ROUTER_CARD@
 GATEWAY_DISK_GB=8 BOTH_MEMORY_GB=17
 # What the snapshot "clean" holds. An estimate, meant to be too high: the image, three runtimes and a checkout.
 CLEAN_GB=10
@@ -52,13 +53,19 @@ kernel() {
 }
 
 # from_router <card> <address>: the address has a lifetime, as the kernel gives to each one from a router's announcement,
-# and where ip says who made it, that was the kernel.
+# and ip says that the kernel made it so. An ip that does not say who made an address cannot tell it from one that somebody
+# set by hand with a lifetime. That passes only on the card for which the operator has said so in host.env.
 from_router() {
-  ip -6 -o addr show dev "$1" < /dev/null | awk -v address="$2" '
+  local vouched=0
+  [ "$1" != "$ROUTER_CARD" ] || vouched=1
+  ip -6 -o addr show dev "$1" < /dev/null | awk -v address="$2" -v vouched="$vouched" '
     $3 == "inet6" && $4 == address {
-      for (i = 5; i <= NF; i++) { if ($i == "dynamic") found = 1; if ($i == "proto" && $(i + 1) != "kernel_ra") other = 1 }
+      for (i = 5; i <= NF; i++) { if ($i == "dynamic") found = 1; if ($i == "proto") { named = 1; if ($(i + 1) != "kernel_ra") other = 1 } }
     }
-    END { exit !found || other }'
+    END {
+      if (found && !named && !vouched) print "ip does not say who made an address, see ROUTER_CARD in host.env"
+      exit !(found && !other && (named || vouched))
+    }'
 }
 
 # ifquery also fails a card that is set to "manual" and took an IPv6 address from a router by itself. That alone is no

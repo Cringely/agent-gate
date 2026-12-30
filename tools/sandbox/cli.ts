@@ -2,7 +2,7 @@
 //   bun --cwd <empty folder> <absolute path>/tools/sandbox/cli.ts <start --task <id> [--pr <n>] | status [--pr <n>] | collect | publish | abandon | clear-failures> --config <absolute path>
 // It prints one JSON line (line.ts) and nothing else. Exit codes: 0 done, 2 refused, which includes a collected run that
 // failed, 1 anything else. The detail of an error goes to runner.log in the run's folder.
-import { existsSync, readFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -62,7 +62,7 @@ function openProxmox({ proxmox, paths }: SandboxConfig): Deps["proxmox"] {
   }
   let connected: Promise<Proxmox> | undefined;
   const client = () => (connected ??= connect());
-  return { rollback: async () => (await client()).rollback(), start: async () => (await client()).start(), stop: async () => (await client()).stop() };
+  return { needUnlocked: async () => (await client()).needUnlocked(), rollback: async () => (await client()).rollback(), start: async () => (await client()).start(), stop: async () => (await client()).stop() };
 }
 
 export function openDeps(config: SandboxConfig, borrowed: Borrowed, store: Store): Deps {
@@ -123,11 +123,13 @@ export function openPublishTools(config: SandboxConfig, borrowed: Borrowed, note
   const { repo, paths: { stateDir, publishHome } } = config, { owner, toolClone } = borrowed;
   const run = (cmd: string[], timeoutMs: number, extra: Record<string, string> = {}, cwd = stateDir) =>
     runBounded(cmd, { cwd, env: childEnv(process.env, extra), timeoutMs, maxBytes: MAX_ANSWER_BYTES });
-  // The user's own settings of git stay in force, because a proxy or a certificate of the network stands there. The first two behind
-  // the helper may not: an unchecked certificate, and a header that logs in as somebody else. The third keeps git here when GitHub
-  // leads the address of a repository that was renamed or given away to another one.
+  // The user's own settings of git stay in force, because a proxy or a certificate of the network stands there. These may not: another
+  // helper, an unchecked certificate, a header that logs in as somebody else, and following GitHub from the address of a repository
+  // that was renamed or given away to another one. Of the settings for an address git takes the one with the longest address that
+  // fits, so they name the whole one.
+  const address = `https://github.com/${repo}.git`;
   const git = (settings: string[]) =>
-    ["git", "--git-dir", join(stateDir, "repo.git"), ...["credential.helper=", "http.https://github.com/.sslVerify=true", "http.https://github.com/.extraHeader=", "http.https://github.com/.followRedirects=false", ...settings].flatMap((setting) => ["-c", setting])];
+    ["git", "--git-dir", join(stateDir, "repo.git"), ...["credential.helper=", ...["sslVerify=true", "extraHeader=", "followRedirects=false"].map((setting) => `http.${address}.${setting}`), ...settings].flatMap((setting) => ["-c", setting])];
   const failed = (what: string, end: { code: number | null; failure?: string | null }) => new SandboxError("publish-failed", `${what}: ${end.failure ?? `exit ${end.code}`}`);
   const token = () => ghToken(config, borrowed);
   return {
@@ -142,8 +144,13 @@ export function openPublishTools(config: SandboxConfig, borrowed: Borrowed, note
       // As the settings of the clone and of the user make them. A push can have addresses of its own, and more than one.
       for (const push of [[], ["--push"]]) {
         const end = await run([...git([]), "remote", "get-url", ...push, "--all", "origin"], GIT_LIMIT_MS);
-        if (end.code === 0 && new TextDecoder().decode(end.stdout) === `https://github.com/${repo}.git\n`) continue;
-        note("the clone or the user's git sends origin to another address");
+        if (end.code === 0 && new TextDecoder().decode(end.stdout) === `${address}\n`) continue;
+        note(end.code === 0 ? "the clone or the user's git sends origin to another address" : "git does not say where origin leads");
+        return false;
+      }
+      // git leaves out a hook that is not there, and on Linux one that may not be executed, and pushes all the same.
+      try { accessSync(join(hooksOf(toolClone), "pre-push"), process.platform === "win32" ? constants.F_OK : constants.X_OK); } catch {
+        note("git would push without the clone's pre-push");
         return false;
       }
       return true;
@@ -172,17 +179,21 @@ export function openPublishTools(config: SandboxConfig, borrowed: Borrowed, note
     },
     async findPull(branch) {
       // The head is asked for with its owner, so a branch of the same name in a fork is not found.
-      const end = await run(["gh", "api", "--method", "GET", `repos/${repo}/pulls`, "-f", `head=${repo.split("/")[0]}:${branch}`, "-f", `base=${DEFAULT_BRANCH}`, "-f", "state=open", "--jq", ".[] | {number, head: .head.sha} | @json"],
+      const end = await run(["gh", "api", "--method", "GET", `repos/${repo}/pulls`, "-f", `head=${repo.split("/")[0]}:${branch}`, "-f", "state=all", "--jq", ".[] | {number, state, base: .base.ref, head: .head.sha} | @json"],
         GH_LIMIT_MS, { GH_TOKEN: token(), GH_PROMPT_DISABLED: "1" });
       if (end.code !== 0) throw failed("gh api pulls", end);
       const text = new TextDecoder().decode(end.stdout).trim();
       if (text === "") return null;
-      try {
-        // Two pull requests are two documents, which do not parse as one.
-        const pull = parseStrict(new TextEncoder().encode(text));
-        if (hasShape(pull, { number: (value) => isWhole(value) && value !== 0, head: (value) => typeof value === "string" && /^[0-9a-f]{40}$/.test(value) })) return pull as { number: number; head: string };
-      } catch {}
-      throw new SandboxError("publish-failed", "gh api pulls: not the answer expected");
+      let pull: unknown = null;
+      // Two pull requests are two documents, which do not parse as one.
+      try { pull = parseStrict(new TextEncoder().encode(text)); } catch {}
+      const isText = (value: unknown) => typeof value === "string";
+      if (!hasShape(pull, { number: (value) => isWhole(value) && value !== 0, state: isText, base: isText, head: (value) => typeof value === "string" && /^[0-9a-f]{40}$/.test(value) }))
+        throw new SandboxError("publish-failed", "gh api pulls: not the answer expected");
+      const { number, state, base, head } = pull as { number: number; state: string; base: string; head: string };
+      // The branch's name holds the run's id, so this is the run's own. Closed, merged or turned to another branch, it gets nothing more.
+      if (state !== "open" || base !== DEFAULT_BRANCH) throw new SandboxRefusal("unknown-pr");
+      return { number, head };
     },
     // It asks gh for a token itself. The folder is the only one it agrees to run in.
     publishTool: (args) => run([process.execPath, "--cwd", join(publishHome, "work"), join(toolClone, "tools", "publish", "cli.ts"), ...args], PUBLISH_LIMIT_MS, {}, join(publishHome, "work"))

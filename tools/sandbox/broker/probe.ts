@@ -32,6 +32,16 @@ export async function tcpProbe(host: string, port: number, timeoutMs = 3000): Pr
   });
 }
 
+// Whether host is an address that one device can have, so that the runner and the gateway mean the same one. A name could
+// lead each of them to another device. An IPv6 address is not taken, because the gateway has IPv6 off and would only ever
+// read "refused". image/worker-setup.sh has the same rule for PROBE_HOST. Whether an address ends a network and so calls
+// all of it depends on the network's length, which nobody knows here. The control then gets no answer.
+export function isDevice(host: unknown): host is string {
+  if (typeof host !== "string" || isIP(host) !== 4) return false;
+  const first = Number(host.split(".")[0]);
+  return first !== 0 && first !== 127 && first < 224;   // no address, this machine itself, and groups up to everybody
+}
+
 if (import.meta.main) {
   const [host, port] = process.argv.slice(2);
   try {

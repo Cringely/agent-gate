@@ -195,6 +195,7 @@ describe("the lease", () => {
     ["a count below zero", { succeeded: -1 }], ["half a refusal", { refused: 0.5 }], ["a count as text", { errors: "0" }], ["a spend below zero", { spentMicroUsd: -1 }],
     ["no spend", { spentMicroUsd: null }], ["half a minute", { minutesLeft: 0.5 }], ["a build in the future", { gatewayAgeDays: -1 }], ["another credential kind", { kind: "both" }],
     ["no hash of its files", { files: null }], ["a hash of its files that is too short", { files: FILES.slice(1) }], ["no pair to probe", { probe: null }], ["a probed address that is no text", { probe: { ...PROBE, host: 1 } }], ["a probed address with other characters", { probe: { ...PROBE, host: "a b" } }],
+    ["a name to probe", { probe: { ...PROBE, host: "router.example" } }], ["a probed address of the gateway itself", { probe: { ...PROBE, host: "127.0.0.1" } }],
     ["a probed port of 0", { probe: { ...PROBE, port: 0 } }], ["a probed port over the range", { probe: { ...PROBE, port: 65_536 } }], ["more than a pair to probe", { probe: { ...PROBE, extra: 1 } }],
   ])("%s counts as unreachable", (_name, change) => expectBroke(always(says({ ...STATUS, ...change })).leaseStatus(), "gateway-down"));
   test("a good answer with a bad exit code, a repeated key, a number too large or no JSON counts as unreachable", async () => {
@@ -270,6 +271,12 @@ describe("waitForWorker", () => {
     expect(performance.now() - before).toBeLessThan(10_000);
     expect(calls.length).toBeGreaterThan(1);
     for (const { options } of calls) expect(options.timeoutMs).toBeLessThanOrEqual(1500);
+  });
+  // A snapshot that holds a finished job would hand its result to this run.
+  test("a worker that says a job is done before any was started is not reset", async () => {
+    const { r, calls } = remote(() => ended(0, `yes${LF}`));
+    await expectBroke(r.waitForWorker(60_000), "reset-failed");
+    expect(calls).toHaveLength(1);
   });
   test("one try gets no more than 15 seconds of a long wait", async () => {
     const { r, calls } = remote(() => ended(0, `no${LF}`));

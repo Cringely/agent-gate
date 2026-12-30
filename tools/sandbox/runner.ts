@@ -7,7 +7,7 @@ import { join, posix } from "node:path";
 import type { LeaseStatus } from "./broker/lease";
 import type { ProbeWord } from "./broker/probe";
 import type { Code } from "./codes";
-import { agentSeconds, type Borrowed, type SandboxConfig } from "./config";
+import { INSTALL_AND_PATCH_SECONDS, agentSeconds, type Borrowed, type SandboxConfig } from "./config";
 import { SandboxError, SandboxRefusal } from "./errors";
 import { checkCommit, hasHiddenCharacter, stripHidden } from "./gate/gate";
 import { filesHash } from "./files";
@@ -24,7 +24,7 @@ import { parseJobStatus, verdict } from "./verdict";
 export interface Task { id: string; title: string; why: string; prompt: string; check: { command: string[]; files: string[] }; closes: number[] }
 export interface Export { gitDir: string; base: string; onto: string; tar: Uint8Array; files: string[] }
 export interface RepoSource { export(branch: string | null): Promise<Export> }   // null: the default branch
-export interface Deps { config: SandboxConfig; borrowed: Borrowed; store: Store; proxmox: Pick<Proxmox, "rollback" | "start" | "stop">; remote: Remote; repo: RepoSource; homeProbe: () => Promise<ProbeWord>; feedback: (pr: number, head: string) => Promise<Uint8Array>; runDir: (run: string) => string }
+export interface Deps { config: SandboxConfig; borrowed: Borrowed; store: Store; proxmox: Pick<Proxmox, "needUnlocked" | "rollback" | "start" | "stop">; remote: Remote; repo: RepoSource; homeProbe: () => Promise<ProbeWord>; feedback: (pr: number, head: string) => Promise<Uint8Array>; runDir: (run: string) => string }
 
 const MAX_GATEWAY_AGE_DAYS = 35;
 const WORKER_START_LIMIT_MS = 180_000;
@@ -262,7 +262,9 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
     log(d, data.run, "the patch gate would stop at the commit itself", error);
     throw new SandboxRefusal("check-setup");
   }
-  await needHomeDevice(d);   // here a device that is off costs no run
+  // Here a device that is off or a locked worker costs no run. rollback looks at the lock again.
+  await needHomeDevice(d);
+  await d.proxmox.needUnlocked();
   const run = newRun(task, pr, pull, source);
   // First of all, because a folder of a run without a store reads as a store that was deleted.
   d.store.write(data);
@@ -287,6 +289,7 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
     await d.remote.put("task.json", jobFile(d.config, task));
     if (feedback !== null) await d.remote.put("feedback.txt", feedback);
     opened = await d.remote.openLease({ run: run.id, minutes: limits.leaseMinutes, budgetUsd: limits.budgetUsd, maxInFlight: limits.maxInFlight, maxFailures: limits.maxFailures });
+    if (opened.state !== "open" || opened.run !== run.id) throw new SandboxError("gateway-down", "after the open the gateway names no open lease of this run");
     await d.remote.startJob();
   } catch (error) {
     await giveUp(d, run, error);
@@ -303,12 +306,16 @@ async function giveUp(d: Deps, run: RunRecord, error: unknown): Promise<void> {
   saveFailed(d, { ...run, resetOk: false, lease: numbersOf(run, lease) }, codeOf(error));
 }
 
-// Whether the final check of a job can still be running after its lease has ended. The gateway does not say when that was, so the
-// check's time limit counts from the first collect that saw it, which is on file because every collect is a process of its own.
+// Whether a job can still be at its patch and final check after its lease has ended. The gateway does not say when that was, so the
+// time for both counts from the first collect that saw it, which is on file because every collect is a process of its own.
 function mayStillCheck(d: Deps, run: RunRecord): boolean {
-  const file = join(d.runDir(run.id), "budget-end-seen.txt");
-  try { writeFileSync(file, new Date().toISOString(), { flag: "wx" }); } catch {}   // there already
-  return Date.now() - Date.parse(readFileSync(file, "utf8")) < d.config.limits.checkSeconds * 1000;
+  const file = join(d.runDir(run.id), "budget-end-seen.txt"), now = Date.now(), time = new Date(now).toISOString();
+  try { writeFileSync(file, time, { flag: "wx" }); } catch {}   // there already
+  const seen = Date.parse(readFileSync(file, "utf8"));
+  if (seen <= now) return now - seen < (d.config.limits.checkSeconds + INSTALL_AND_PATCH_SECONDS) * 1000;
+  // No time, after a crash between the two steps of the write, or one to come, after a change of the clock.
+  writeFileSync(file, time);
+  return true;
 }
 
 export async function collect(d: Deps): Promise<CoordinatorLine> {
@@ -316,10 +323,10 @@ export async function collect(d: Deps): Promise<CoordinatorLine> {
   const view = await d.remote.leaseStatus().catch(() => null);
   const answer = decide(run?.state ?? "none", view?.state ?? "unreachable", "collect");
   if (answer !== "go") throw new SandboxRefusal(answer);
-  // The agent's last answer can use up the budget, and then only the patch and the final check are left to do, for which the job needs no
-  // lease. If the agent did want more, its next request was turned away and cutOff says so.
-  const isSpentWhole = view!.run === run.id && view!.reason === "budget" && !view!.cutOff;
-  if ((view!.state === "open" || (isSpentWhole && mayStillCheck(d, run))) && !(await d.remote.jobDone())) throw new SandboxRefusal("still-running");
+  // The agent's last answer can use up the budget or come right before the deadline, and then only the patch and the final check are left
+  // to do, for which the job needs no lease. If the agent did want more, its next request was turned away and cutOff says so.
+  const endedWhole = view!.run === run.id && (view!.reason === "budget" || view!.reason === "deadline") && !view!.cutOff;
+  if ((view!.state === "open" || (endedWhole && mayStillCheck(d, run))) && !(await d.remote.jobDone())) throw new SandboxRefusal("still-running");
 
   save(d, { ...run, state: "collecting" });
   const closed = await d.remote.closeLease();
@@ -374,8 +381,9 @@ export async function abandon(d: Deps): Promise<CoordinatorLine> {
     else if (run.state === "failed") save(d, { ...next, code: "abandoned" });   // counted when it failed
     else saveFailed(d, next, "abandoned");
   }
-  // The run is given up, but the worker may still hold it, and the caller has to know.
+  // The run is given up, but the worker may still hold it or the lease may still be open, and the caller has to know.
   if (failure !== null) throw failure.error;
+  if (lease?.state !== "closed") throw new SandboxError("gateway-down", "nothing shows that the lease is closed");
   return lineOf(d, lease);
 }
 

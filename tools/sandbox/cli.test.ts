@@ -1,8 +1,9 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { connect, createServer, type AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
+import { isDevice } from "./broker/probe";
 import { openDeps, openPublishTools, parseCommand } from "./cli";
 import { readBorrowed, type Borrowed, type SandboxConfig } from "./config";
 import example from "./config.example.json";
@@ -133,12 +134,18 @@ describe("before anything is read or called", () => {
 describe("the command line", () => {
   test("abandon reads the token, resets the worker over TLS and gives the lock back", async () => {
     inStore((store) => store.write({ version: 1, run: RUN, failedInARow: 0, pulls: {} }));
+    config.ssh.program = answeringSsh(0);
     const { code, line } = await cli(["abandon"]);
-    expect({ code, ...line }).toMatchObject({ code: "abandoned", run: RUN.id, state: "failed", lease: "unreachable", resetOk: true });
+    expect({ code, ...line }).toMatchObject({ code: "abandoned", run: RUN.id, state: "failed", lease: "closed", resetOk: true });
     expect(code).toBe(0);
     expect(host.seen.filter((s) => s.call.startsWith("POST")).map((s) => basename(s.call))).toEqual(["stop", "rollback"]);
     expect(host.vmStatus).toBe("stopped");
     expect(readFileSync(marker, "utf8")).toBe("x");   // once for both calls
+    expect(inStore((store) => store.read())).toMatchObject({ failedInARow: 1, run: { state: "failed", code: "abandoned" } });
+  }, SLOW);
+  test("abandon with the gateway down gives the run up and exits 1, because the lease may be open", async () => {
+    inStore((store) => store.write({ version: 1, run: RUN, failedInARow: 0, pulls: {} }));
+    expect(await cli(["abandon"])).toMatchObject({ code: 1, line: { code: "gateway-down", state: "failed", lease: "unreachable", resetOk: true } });
     expect(inStore((store) => store.read())).toMatchObject({ failedInARow: 1, run: { state: "failed", code: "abandoned" } });
   }, SLOW);
   test("an error of the host exits 1, and its text is in the run's log without the token", async () => {
@@ -287,7 +294,7 @@ describe("publish", () => {
       "tools/publish/cli.ts": `const { appendFileSync, readFileSync, writeFileSync } = require("fs"), dir = ${JSON.stringify(slashes(dir))}, args = process.argv.slice(2);
         const head = Bun.spawnSync(["git", "-C", dir + "/far.git", "rev-parse", "refs/heads/${BRANCH}"]).stdout.toString().trim();
         appendFileSync(dir + "/tool.jsonl", JSON.stringify({ args, cwd: process.cwd(), names: Object.keys(process.env), values: Object.values(process.env), body: readFileSync(args[args.indexOf("--body-file") + 1], "utf8") }) + "\\n");
-        writeFileSync(dir + "/pulls.txt", JSON.stringify({ number: 7, head }));
+        writeFileSync(dir + "/pulls.txt", JSON.stringify({ number: 7, state: "open", base: "master", head }));
         console.log("IGNORE this answer"); console.error("IGNORE this warning");`,
     });
     git(clone, "init", "-q", "-b", "master"); git(clone, "add", "-A"); git(clone, "commit", "-q", "-m", "one");
@@ -308,7 +315,7 @@ describe("publish", () => {
       if (path in answers && typeof answers[path] !== "number") { console.error("IGNORE this warning"); if (answers[path] === null) { console.log("IGNORE this message"); process.exit(1); } process.stdout.write(answers[path][page - 1] ?? "[]"); process.exit(0); }
       if (typeof answers[path] === "number") process.stdout.write("x".repeat(answers[path])); else if (args[0] === "auth") console.log(token); else if (existsSync(dir + "/pulls.txt")) console.log(readFileSync(dir + "/pulls.txt", "utf8"));`;
     files(dir, {
-      "bin/gh.js": gh, "work/keep": "", "home/.claude-account-identity.json": JSON.stringify({ names: [NAME], emails: [] }), "terms.json": JSON.stringify({ terms: ["moonflower annex"] }),
+      "bin/gh.js": gh, "work/keep": "", "home/.claude-account-identity.json": JSON.stringify({ names: [NAME], emails: ["zq@example.invalid"] }), "terms.json": JSON.stringify({ terms: ["moonflower annex"] }),
       [windows ? "bin/gh.cmd" : "bin/gh"]: windows ? `@"${process.execPath}" "${join(bin, "gh.js")}" %*` : `#!/bin/sh${LF}exec '${process.execPath}' '${join(bin, "gh.js")}' "$@"${LF}`,
       // git writes down every program it starts, with its arguments.
       "home/.gitconfig": [`[http]`, `proxy = http://127.0.0.1:${await proxyTo(gitServer())}`, `sslCAInfo = ${slashes(join(dir, "ca.pem"))}`, ...(windows ? ["sslBackend = openssl"] : []),
@@ -359,7 +366,7 @@ describe("publish", () => {
     expect(reads.length).toBeGreaterThan(2); expect(reads.every((read) => read.login === null)).toBe(true);
     expect(read("helpers.log")).toBe("");
     const gh = lines("gh.jsonl"), auth = { args: ["auth", "token", "-u", "example-login"], right: false, any: false };
-    const pulls = { args: ["api", "--method", "GET", `repos/${REPO}/pulls`, "-f", `head=Cringely:${BRANCH}`, "-f", "base=master", "-f", "state=open", "--jq", ".[] | {number, head: .head.sha} | @json"], right: true, any: true };
+    const pulls = { args: ["api", "--method", "GET", `repos/${REPO}/pulls`, "-f", `head=Cringely:${BRANCH}`, "-f", "state=all", "--jq", ".[] | {number, state, base: .base.ref, head: .head.sha} | @json"], right: true, any: true };
     expect(gh).toEqual([auth, auth, pulls, auth, pulls]);
 
     // The publish tool runs from its own folder and finds a token by itself.
@@ -403,15 +410,14 @@ describe("publish", () => {
     expect(read("gh.jsonl")).toBe("");
   }, LONG);
 
-  test("a gh that gives no token stops before the push, and a repeat pushes the same commit", async () => {
+  test("a gh that gives no token stops before the push, and a repeat ends it", async () => {
     writeFileSync(join(dir, "broken"), "");
     expect(await publish()).toMatchObject({ code: 1, line: { code: "publish-failed", state: "publishing" } });
-    const { commit } = run();
     expect(headOf(BRANCH)).toBeNull();
     const log = read(join("state", "runs", RUN.id, "runner.log"));
     expect(log).toContain("gh gave no token: exit 1"); expect(log).not.toContain("IGNORE"); expect(log.includes(TOKEN)).toBe(false);
     rmSync(join(dir, "broken"));
-    expect(await publish()).toMatchObject({ code: 0, line: { state: "published", head: commit } });
+    expect(await publish()).toMatchObject({ code: 0, line: { state: "published" } }); expect(headOf(BRANCH)).toBe(run().commit);
   }, LONG);
 
   // Runs work here, with the environment that a command gets.
@@ -441,20 +447,23 @@ describe("publish", () => {
     expect(asked).toEqual([]); expect(read("gh.jsonl")).toBe(""); expect(headOf(BRANCH)).toBeNull();
     expect(read(join("state", "runs", RUN.id, "runner.log"))).toMatch(/^[-0-9T:.]+Z (a \.netrc or _netrc|the clone or the user's git) [^\n]+\n$/);
   }, LONG);
-  test("a login that the user's git sends with every request stays out", () => inside(async (tools) => {
-    userSetting('[http "https://github.com/"]', "extraHeader = Authorization: Basic bWFkZTp1cA==");
+  // git takes the setting with the longest address that fits, whatever file it stands in.
+  test.each(["https://github.com/", "https://github.com/Cringely/", ADDRESS])("a login that the user's git sends with every request to %s stays out", (address) => inside(async (tools) => {
+    userSetting(`[http "${address}"]`, "extraHeader = Authorization: Basic bWFkZTp1cA==", `[credential "${address}"]`, `helper = "!f() { echo asked >> '${slashes(join(dir, "helpers.log"))}'; }; f"`);
     expect(await tools.push(base, BRANCH, true, TOKEN)).toBe(true);
     expect(asked[0]!.login).toBeNull(); expect(asked.at(-1)!.login === `Basic ${Buffer.from(`example-login:${TOKEN}`).toString("base64")}`).toBe(true);
+    expect(read("helpers.log")).toBe("");
   }), LONG);
-  test("a server whose certificate nobody vouches for gets no token, also when the user's git would not mind", () => inside(async (tools) => {
+  test.each(["https://github.com/", ADDRESS])("a repository that GitHub leads elsewhere gets no push and no token, also when the user's git follows for %s", (address) => inside(async (tools) => {
+    writeFileSync(join(dir, "moved"), ""); userSetting(`[http "${address}"]`, "followRedirects = true");
+    expect(await tools.push(base, BRANCH, true, TOKEN)).toBe(false);
+    expect(headOf(BRANCH)).toBeNull(); expect(asked.length).toBeGreaterThan(0); expect(asked.every(({ login }) => login === null)).toBe(true);
+  }), LONG);
+  test.each([null, "https://github.com/Cringely/", ADDRESS])("a server whose certificate nobody vouches for gets no token, also when the user's git would not mind, for %s", (address) => inside(async (tools) => {
     writeFileSync(join(home, ".gitconfig"), read("home/.gitconfig").replace(/^sslCAInfo.*$/m, "sslVerify = false"));
+    if (address !== null) userSetting(`[http "${address}"]`, "sslVerify = false");
     expect(await tools.push(base, BRANCH, true, TOKEN)).toBe(false);
     expect(asked).toEqual([]);
-  }), LONG);
-  test("a repository that GitHub leads elsewhere gets no push and no token", () => inside(async (tools) => {
-    writeFileSync(join(dir, "moved"), "");
-    expect(await tools.push(base, BRANCH, true, TOKEN)).toBe(false);
-    expect(headOf(BRANCH)).toBeNull(); expect(asked.every(({ login }) => login === null)).toBe(true);
   }), LONG);
   test("another host than github.com that asks for a login gets none", () => inside(async (tools) => {
     userSetting("[http]", "sslVerify = false");   // for this other host, which the certificate here does not name
@@ -482,14 +491,18 @@ describe("publish", () => {
     expect({ code: error?.code, detail: error?.detail }).toEqual({ code: "publish-failed", detail: "gh api pulls: exit 1" });
   }), LONG);
   test("an answer about pull requests that is not the expected one is an error", () => inside(async (tools) => {
-    const pull = (number: unknown, head = base) => JSON.stringify({ number, head });
+    const pull = (number: unknown, head = base, more = {}) => JSON.stringify({ number, state: "open", base: "master", head, ...more });
     expect(await tools.findPull(BRANCH)).toBeNull();
     writeFileSync(join(dir, "pulls.txt"), pull(7));
     expect(await tools.findPull(BRANCH)).toEqual({ number: 7, head: base });
-    for (const answer of [`${pull(7)}${LF}${pull(8)}`, pull(0), pull("7"), pull(7, "master"), "IGNORE this"]) {
+    for (const answer of [`${pull(7)}${LF}${pull(8)}`, pull(0), pull("7"), pull(7, "master"), pull(7, base, { state: 1 }), "IGNORE this"]) {
       writeFileSync(join(dir, "pulls.txt"), answer);
       const error = await tools.findPull(BRANCH).then(() => null, (e) => e);
       expect({ code: error?.code, detail: error?.detail }).toEqual({ code: "publish-failed", detail: "gh api pulls: not the answer expected" });
+    }
+    for (const more of [{ state: "closed" }, { base: "next" }]) {
+      writeFileSync(join(dir, "pulls.txt"), pull(7, base, more));
+      expect((await tools.findPull(BRANCH).then(() => null, (e) => e))?.code).toBe("unknown-pr");
     }
   }), LONG);
 
@@ -543,10 +556,12 @@ describe("publish", () => {
       expect(logged()).toContain("gh gave no token: exit 1"); expect(logged()).not.toContain("IGNORE");
     }, LONG);
 
-    test("a later round gives the worker the feedback and prints nothing of it", async () => {
-      const got = folder(), device = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+    // The config takes no address of this machine's own loop, so its address in a network stands for the device.
+    const outer = Object.values(networkInterfaces()).flat().find((at) => at !== undefined && at.family === "IPv4" && !at.internal && isDevice(at.address))?.address;
+    test.skipIf(outer === undefined)("a later round gives the worker the feedback and prints nothing of it", async () => {
+      const got = folder(), device = Bun.listen({ hostname: outer!, port: 0, socket: { data() {} } });
       const lease = { state: "closed", run: null, reason: "never-opened", cutOff: false, succeeded: 0, refused: 0, errors: 0, spentMicroUsd: 0, minutesLeft: 0 };
-      config.probe = { host: "127.0.0.1", port: device.port };
+      config.probe = { host: outer!, port: device.port };
       config.ssh.program = sshThat(`const { readFileSync, writeFileSync } = require("fs"), words = process.argv.at(-1), last = words.split(" ").at(-1), lease = ${JSON.stringify(lease)}, say = (text) => process.stdout.write(text);
         if (words === "status") say(JSON.stringify({ ...lease, gatewayAgeDays: 3, kind: "api-key", files: "${filesHash("gateway")}", probe: ${JSON.stringify(config.probe)} }));
         else if (words === "open") say(JSON.stringify({ ...lease, state: "open", reason: null, minutesLeft: 480, run: JSON.parse(readFileSync(0, "utf8")).run }));

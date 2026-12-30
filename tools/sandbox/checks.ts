@@ -16,7 +16,7 @@ import { runBounded } from "./proc";
 // the commit the new one stands on. In a later round that is the pull request's head.
 export interface CheckInput { hooks: string; gitDir: string; tree: string; base: string; parent: string; paths: string[]; branch: string; title: string; body: string; owner: Borrowed["owner"]; termsFile: string; identityHome: string }
 
-const ASK_LIMIT_MS = 10_000, GIT_LIMIT_MS = 60_000, HOOK_LIMIT_MS = 600_000, MAX_OUTPUT = 1_048_576;
+const ASK_LIMIT_MS = 10_000, GIT_LIMIT_MS = 60_000, HOOK_LIMIT_MS = 600_000, MAX_OUTPUT = 1_048_576, MAX_FILE = 16_777_216;
 const TERMS_KEY = "harness.personalTermsFile";
 const bytes = (text: string) => new TextEncoder().encode(text);
 
@@ -36,13 +36,15 @@ const CLOSING_KEYWORD_RE =
 
 const setup = () => new SandboxRefusal("check-setup");
 
-// The names the hooks look for. A file that names nobody is refused, although the hooks take one with only an email.
-function listedNames(home: string): string[] {
+// The first name and the first email the hooks look for. A file that lacks either is refused, although the hooks take one with only
+// one of the two, because a misspelt key would then look like a clean change.
+function firstListed(home: string): { name: string; email: string } {
   try {
     const file: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(join(home, ".claude-account-identity.json"))));
-    if (isRecord(file) && Array.isArray(file.names)) {
-      const names = file.names.filter((name): name is string => typeof name === "string" && name.trim() !== "");
-      if (names.length > 0) return names;
+    const first = (list: unknown) => (Array.isArray(list) ? list.find((entry): entry is string => typeof entry === "string" && entry.trim() !== "") : undefined);
+    if (isRecord(file)) {
+      const name = first(file.names), email = first(file.emails);
+      if (name !== undefined && email !== undefined) return { name, email };
     }
   } catch {}
   throw setup();
@@ -71,7 +73,7 @@ async function hookTools(): Promise<{ git: string; sh: string; path: string }> {
 }
 
 export async function runChecks(i: CheckInput): Promise<{ commit: string }> {
-  const [name] = listedNames(i.identityHome), list = loadTerms(i.termsFile);
+  const { name, email } = firstListed(i.identityHome), list = loadTerms(i.termsFile);
   if (!list.ok) throw setup();
   // The hooks search for a term letter by letter, so a blank around it or a hidden character would hide the bare word
   // from them, and so would two blanks in it. They get a list of their own without those. It lies in the clone, because the push
@@ -92,8 +94,8 @@ export async function runChecks(i: CheckInput): Promise<{ commit: string }> {
     GIT_AUTHOR_NAME: i.owner.gitName, GIT_AUTHOR_EMAIL: i.owner.gitEmail, GIT_COMMITTER_NAME: i.owner.gitName, GIT_COMMITTER_EMAIL: i.owner.gitEmail,
   });
   type Env = ReturnType<typeof envFor>;
-  async function git(env: Env, args: string[], stdin?: string): Promise<string> {
-    const end = await runBounded([tools.git, ...args], { cwd: dir, env, stdin: stdin === undefined ? undefined : bytes(stdin), timeoutMs: GIT_LIMIT_MS, maxBytes: MAX_OUTPUT });
+  async function git(env: Env, args: string[], stdin?: string, maxBytes = MAX_OUTPUT): Promise<string> {
+    const end = await runBounded([tools.git, ...args], { cwd: dir, env, stdin: stdin === undefined ? undefined : bytes(stdin), timeoutMs: GIT_LIMIT_MS, maxBytes });
     if (end.failure !== null || end.code !== 0) throw setup();
     return new TextDecoder().decode(end.stdout).replace(/\n$/, "");
   }
@@ -143,7 +145,8 @@ export async function runChecks(i: CheckInput): Promise<{ commit: string }> {
     const asMessage = async (text: string) => prePush(main, "canary", await git(main, ["commit-tree", "-p", base, empty], `${text}\n`), base);
     const planted: [Code, Promise<Said>][] = [
       ["secret", staged("token.index", ["gh", "p_", "0aZ9".repeat(9)].join(""))],
-      ["identity", staged("name.index", name!)],
+      ["identity", staged("name.index", name)],
+      ["identity", staged("email.index", email)],
       ["term", plantTerm()],
       ["attribution", commitMsg(main, "canary-message", `docs: canary\n\nClaude-Session: ${"0".repeat(8)}`)],
       ["identity", asMessage(`canary ${name}`)],
@@ -177,14 +180,18 @@ export async function runChecks(i: CheckInput): Promise<{ commit: string }> {
     refuse(await commitMsg(env, "message", i.title), "attribution");
     refuse(await prePush(env, i.branch, commit, i.parent), "check-setup");
 
-    // No hook sees the body on its way out, and the hooks saw the title only as it is written. After the push it is too late to
-    // find a name in either.
-    refuse(await asMessage([i.title, i.body].flatMap(searched).join("\n")), "check-setup");
-    // The terms and tokens are looked for here without hidden characters in between. pre-commit looks for no token in a path.
-    for (const text of [i.title, i.body, i.branch, ...i.paths].flatMap(searched)) {
-      if (list.terms.flatMap(searched).some((term) => containsTerm(text, term))) throw new SandboxRefusal("term");
-      if (holdsToken(text)) throw new SandboxRefusal("secret");
-    }
+    // No hook sees the body on its way out, and the hooks saw the rest only as it is written, line by line. After the push it is too
+    // late to find a name. A branch and a path hold no blanks, so a name of two words stands there with another sign between them.
+    const named = [i.branch, ...i.paths], texts = [i.title, i.body, ...named, ...named.map((text) => text.replace(/[-_./]+/g, " "))].flatMap(searched);
+    const files: string[] = [];
+    for (const path of (await git(env, ["diff", "--cached", "--name-only", "--no-renames", "--diff-filter=d", "-z"])).split("\0").filter((path) => path !== ""))
+      files.push(...searched(await git(env, ["cat-file", "blob", `${i.tree}:${path}`], undefined, MAX_FILE)));
+    refuse(await asMessage([...texts, ...files].join("\n")), "check-setup");
+    // The terms and tokens are looked for here without hidden characters in between. pre-commit looks for no token in a path, and
+    // for the ones in a file its word is enough, because it lets one example key through.
+    const listed = list.terms.flatMap(searched);
+    if ([...texts, ...files].some((text) => listed.some((term) => containsTerm(text, term)))) throw new SandboxRefusal("term");
+    if (texts.some(holdsToken)) throw new SandboxRefusal("secret");
     if (CLOSING_KEYWORD_RE.test(i.title)) throw new SandboxRefusal("closing-keyword");
     return { commit };
   } finally {

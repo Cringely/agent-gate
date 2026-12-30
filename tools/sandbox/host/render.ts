@@ -4,22 +4,39 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { isIPv4 } from "node:net";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
+import { isDevice } from "../broker/probe";
 
 // The end of a name says what its value has to look like. A whole network in place of the workstation's address, or
-// 0.0.0.0, would open a rule to everybody. PROBE_HOST may be a name.
+// 0.0.0.0, would open a rule to everybody.
 function allowed(name: string, value: string): boolean {
   if (/_IP$|^(ROUTER|WORKSTATION|RESOLVER)$/.test(name)) return isIPv4(value) && value !== "0.0.0.0";
+  if (name === "PROBE_HOST") return isDevice(value);
+  // Empty, or one card, whose name has 15 characters at most.
+  if (name === "ROUTER_CARD") return /^([A-Za-z0-9][A-Za-z0-9._-]{0,14})?$/.test(value);
   if (/_(ID|PORT|PREFIX|TAG|GB)$/.test(name)) return /^[1-9][0-9]{0,8}$/.test(value);
   return /^[A-Za-z0-9._:/-]{1,64}$/.test(value);
 }
 
 export function render(template: string, values: Record<string, string>): string {
-  return template.replace(/@([A-Z][A-Z0-9_]*)@/g, (_, name: string) => {
-    if (!Object.hasOwn(values, name)) throw new Error(`${name} has no value`);
-    // The value stays out of the message, because it can be an address.
-    if (!allowed(name, values[name]!)) throw new Error(`${name} has a value that is not allowed`);
-    return values[name]!;
-  });
+  return template.replace(/@([A-Z][A-Z0-9_]*)@/g, (_, name: string) => valueOf(values, name));
+}
+function valueOf(values: Record<string, string>, name: string): string {
+  if (!Object.hasOwn(values, name)) throw new Error(`${name} has no value`);
+  // The value stays out of the message, because it can be an address.
+  if (!allowed(name, values[name]!)) throw new Error(`${name} has a value that is not allowed`);
+  return values[name]!;
+}
+
+// The gateway's probe shows its own firewall only when nothing else could stop the call. A router on the way could, so the
+// device has to stand in the home network, and it may be none of the machines that the firewall files name.
+// ../image/gateway-setup.sh has the same check, without BUILD_IP, which gateway.env does not hold.
+function needProbeInHome(values: Record<string, string>): void {
+  const [probe, gateway, build, workstation] = ["PROBE_HOST", "GATEWAY_HOME_IP", "BUILD_IP", "WORKSTATION"].map((name) => valueOf(values, name)) as [string, string, string, string];
+  const number = (address: string) => address.split(".").reduce((sum, part) => sum * 256 + Number(part), 0);
+  // The first address of a network is its own, and the last one is everybody's.
+  const size = 2 ** (32 - Number(valueOf(values, "HOME_PREFIX"))), place = number(probe) % size;
+  if (Math.floor(number(probe) / size) === Math.floor(number(gateway) / size) && place !== 0 && place !== size - 1 && ![gateway, build, workstation].includes(probe)) return;
+  throw new Error("PROBE_HOST is not another device in the home network");
 }
 
 export function readValues(text: string): Record<string, string> {
@@ -31,6 +48,9 @@ export function readValues(text: string): Record<string, string> {
 
 // Everything the host gets, by file name. The two machines are built at different addresses.
 export function renderAll(values: Record<string, string>): Record<string, string> {
+  // Also the ones that no file holds. PROBE_HOST is only here to be copied into gateway.env.
+  for (const name of Object.keys(values)) valueOf(values, name);
+  needProbeInHome(values);
   const read = (name: string) => readFileSync(join(import.meta.dir, name), "utf8");
   const files: Record<string, string> = { "pins.env": read("../image/pins.env") };
   for (const name of readdirSync(import.meta.dir)) {
