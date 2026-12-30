@@ -60,7 +60,7 @@ async function hookTools(): Promise<{ git: string; sh: string; path: string }> {
   let sh = which("sh"), folders = [dirname(git), "/usr/bin", "/bin"];
   if (process.platform === "win32") {
     const end = await runBounded([git, "--exec-path"], { cwd: tmpdir(), env: childEnv(process.env), timeoutMs: ASK_LIMIT_MS, maxBytes: MAX_OUTPUT });
-    if (end.failure !== null || end.code !== 0) throw setup();
+    if (end.code !== 0) throw setup();
     const core = new TextDecoder().decode(end.stdout).trim();
     const root = core.replace(/[\\/](?:mingw\d*|usr|clang\d*)[\\/]libexec[\\/]git-core[\\/]?$/i, "");
     sh = join(root, "usr", "bin", "sh.exe");
@@ -109,21 +109,19 @@ async function judge(i: HookInput, change: CheckInput | null, plainTexts: string
   type Env = ReturnType<typeof envFor>;
   async function git(env: Env, args: string[], stdin?: string, maxBytes = MAX_OUTPUT): Promise<string> {
     const end = await runBounded([tools.git, ...args], { cwd: dir, env, stdin: stdin === undefined ? undefined : bytes(stdin), timeoutMs: GIT_LIMIT_MS, maxBytes });
-    if (end.failure !== null || end.code !== 0) throw setup();
+    if (end.code !== 0) throw setup();
     return new TextDecoder().decode(end.stdout).replace(/\n$/, "");
   }
   async function hook(env: Env, name: string, args: string[] = [], stdin?: string): Promise<Said> {
     const end = await runBounded([tools.sh, `${i.hooks.replaceAll("\\", "/")}/${name}`, ...args], { cwd: dir, env, stdin: stdin === undefined ? undefined : bytes(stdin), timeoutMs: HOOK_LIMIT_MS, maxBytes: MAX_OUTPUT });
-    if (end.failure !== null || (end.code !== 0 && end.code !== 1)) throw setup();
+    // One that was cut off or never started has no code.
+    if (end.code !== 0 && end.code !== 1) throw setup();
     if (end.code === 0) return "ok";
     const text = new TextDecoder().decode(end.stderr);
     return WORDS.find(([words]) => text.includes(words))?.[1] ?? "unexplained";
   }
   // Without the key, the hooks skip the terms in silence.
-  async function setTerms(env: Env): Promise<void> {
-    await git(env, ["config", "--local", TERMS_KEY, termsFile]);
-    if ((await git(env, ["config", "--local", "--type=path", "--get", TERMS_KEY])) !== termsFile) throw setup();
-  }
+  const setTerms = (env: Env) => git(env, ["config", "--local", TERMS_KEY, termsFile]);
   // commit-msg skips lines that start with "#" or two spaces, and git keeps them here, so it reads the message again without.
   async function commitMsg(env: Env, file: string, message: string): Promise<Said> {
     writeFileSync(join(dir, file), `${message}\n${message.replace(/^[#\s]+/, "")}\n`);
@@ -163,6 +161,7 @@ async function judge(i: HookInput, change: CheckInput | null, plainTexts: string
       ["term", plantTerm()],
       ["attribution", commitMsg(main, "canary-message", `docs: canary\n\nClaude-Session: ${"0".repeat(8)}`)],
       ["identity", asMessage(`canary ${name}`)],
+      ["identity", asMessage(`canary ${email}`)],
     ];
     // All of them end before the folder is removed.
     const caught = await Promise.allSettled(planted.map(([, said]) => said));
