@@ -24,7 +24,7 @@ import { parseJobStatus, verdict } from "./verdict";
 export interface Task { id: string; title: string; why: string; prompt: string; check: { command: string[]; files: string[] }; closes: number[] }
 export interface Export { gitDir: string; base: string; onto: string; tar: Uint8Array; files: string[] }
 export interface RepoSource { export(branch: string | null): Promise<Export> }   // null: the default branch
-export interface Deps { config: SandboxConfig; borrowed: Borrowed; store: Store; proxmox: Pick<Proxmox, "rollback" | "start" | "stop">; remote: Remote; repo: RepoSource; homeProbe: () => Promise<ProbeWord>; feedback: (pr: number, head: string) => Promise<Uint8Array>; runDir: (run: string) => string }
+export interface Deps { config: SandboxConfig; borrowed: Borrowed; store: Store; proxmox: Pick<Proxmox, "needUnlocked" | "rollback" | "start" | "stop">; remote: Remote; repo: RepoSource; homeProbe: () => Promise<ProbeWord>; feedback: (pr: number, head: string) => Promise<Uint8Array>; runDir: (run: string) => string }
 
 const MAX_GATEWAY_AGE_DAYS = 35;
 const WORKER_START_LIMIT_MS = 180_000;
@@ -236,7 +236,9 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
     log(d, data.run, "the patch gate would stop at the commit itself", error);
     throw new SandboxRefusal("check-setup");
   }
-  await needHomeDevice(d);   // here a device that is off costs no run
+  // Here a device that is off or a locked worker costs no run. rollback looks at the lock again.
+  await needHomeDevice(d);
+  await d.proxmox.needUnlocked();
   const run = newRun(task, pr, pull, source);
   // First of all, because a folder of a run without a store reads as a store that was deleted.
   d.store.write(data);

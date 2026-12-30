@@ -68,6 +68,12 @@ describe("rollback", () => {
     expect(error).toBeInstanceOf(SandboxRefusal); expect(error.code).toBe("worker-locked");
     expect(posts()).toEqual([]);
   });
+  test("the look at the lock alone changes nothing, and passes on an unlocked machine", async () => {
+    await client().needUnlocked();
+    host.lock = "backup";
+    expect((await errorOf(client().needUnlocked())).code).toBe("worker-locked");
+    expect(posts()).toEqual([]);
+  });
   test("a second rollback after a failed one meets the lock it left", async () => {
     host.exit = "failed";
     await expectBroke(client().rollback(), "reset-failed");

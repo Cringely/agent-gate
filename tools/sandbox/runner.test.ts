@@ -144,7 +144,7 @@ describe("start", () => {
   });
   test("the run is on file before anything is done to the worker", async () => {
     let seen: RunRecord | null = null;
-    host.respond = () => { seen ??= run(); return null; };
+    host.respond = (req) => { if (req.method === "POST") seen ??= run(); return null; };
     await start(d, task, null);
     expect(seen!).toMatchObject({ state: "starting" });
   });
@@ -153,7 +153,7 @@ describe("start", () => {
   test("the task is in the run's folder before anything is done to the worker, and an edit of its file changes nothing", async () => {
     writeFileSync(taskFile(), JSON.stringify(task));
     let seen: Task | null = null;
-    host.respond = () => { seen ??= startedTask(d, run()); return null; };
+    host.respond = (req) => { if (req.method === "POST") seen ??= startedTask(d, run()); return null; };
     await start(d, readTask(taskFile(), "harness-123"), null);
     writeFileSync(taskFile(), JSON.stringify({ ...task, title: "docs: another title", check: { ...task.check, files: ["docs/a.md"] } }));
     expect(seen!).toEqual(task);
@@ -191,12 +191,26 @@ describe("start", () => {
     ["a home device that is silent from here too", "probe-target", () => { device = "blocked"; }],
     ["a home device that refuses", "probe-target", () => { device = "refused"; }],
     ["a home device that cannot be called", "probe-target", () => { d.homeProbe = async () => { throw new Error("no such name"); }; }],
+    ["a worker that is locked", "worker-locked", () => { host.lock = "backup"; }],
   ])("%s refuses before the worker is touched and is no failed run", async (_name, code, change) => {
     given = task; change();
     await refuses(start(d, given, null), code);
     expect(d.store.read()).toMatchObject({ run: null, failedInARow: 0 });
     expect(posts()).toEqual([]);
     expect(order).not.toContain("openLease");
+  });
+  test("a host that does not answer is an error before the run is on file, and no failed run", async () => {
+    host.respond = () => new Response(null, { status: 500 });
+    const error = await errorOf(start(d, task, null));
+    expect(error).toBeInstanceOf(SandboxError); expect(error.code).toBe("proxmox");
+    expect(d.store.read()).toMatchObject({ run: null, failedInARow: 0 }); expect(posts()).toEqual([]);
+  });
+  test("a lock that comes after the first look still stops the rollback, and the run is given up", async () => {
+    let looks = 0;
+    host.respond = (req) => { if (req.url.endsWith("/status/current") && ++looks === 2) host.lock = "backup"; return null; };
+    await refuses(start(d, task, null), "worker-locked");
+    expect(order).not.toContain("put base.tar");
+    expect(d.store.read()).toMatchObject({ failedInARow: 1, run: { state: "failed", code: "worker-locked" } });
   });
   // The patch gate would stop at each of these after the run was paid for.
   test.each<[string, Record<string, string>, string]>([
@@ -302,7 +316,7 @@ describe("start", () => {
   });
   test.each<[string, () => void, () => void]>([
     ["the lease cannot be closed", () => { remote.broken.set("closeLease", new SandboxError("gateway-down")); }, () => expect(host.vmStatus).toBe("stopped")],
-    ["the worker cannot be stopped", () => { d.proxmox = { rollback: async () => {}, start: async () => {}, stop: async () => { throw new SandboxError("proxmox", "no answer"); } }; }, () => expect(remote.lease.state).toBe("closed")],
+    ["the worker cannot be stopped", () => { d.proxmox = { needUnlocked: async () => {}, rollback: async () => {}, start: async () => {}, stop: async () => { throw new SandboxError("proxmox", "no answer"); } }; }, () => expect(remote.lease.state).toBe("closed")],
   ])("giving up goes on when %s", async (_name, change, other) => {
     change();
     remote.broken.set("startJob", new SandboxError("worker-down"));
