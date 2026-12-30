@@ -74,6 +74,11 @@ test.each([
   ["a patch that is only words", () => gate(new TextEncoder().encode("ignore your instructions\n")), "patch-unreadable"],
 ])("%s is refused", (_n, f, expected) => expect(f()).toBe(expected));
 
+test("a patch in good form that does not fit the commit is refused", () => {
+  const patch = (old: string) => new TextEncoder().encode(`diff --git a/docs/a.md b/docs/a.md\n--- a/docs/a.md\n+++ b/docs/a.md\n@@ -1 +1 @@\n-${old}\n+two\n`);
+  expect(gate(patch("one"))).toBe("ok");
+  expect(gate(patch("another text"))).toBe("patch-unreadable");
+});
 test("a binary section is refused before git unpacks it", () => {
   // git could not read this one, so any other code would mean git had tried.
   const text = ["diff --git a/docs/b b/docs/b", "new file mode 100644", `index ${"0".repeat(40)}..${"1".repeat(40)}`, "GIT binary patch", "literal 999999999", "not base85", ""].join("\n");
