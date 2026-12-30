@@ -1,12 +1,12 @@
 {
-  "segments": ["head", "copilot-instructions.md", "claude.md", "claude.local.md", "agents.md",
+  "segments": ["head", "copilot-instructions.md", "claude.md", "claude.local.md", "agent.md", "agents.md",
     "agents.override.md", "gemini.md", "codex.md", "bunfig.toml", "package.json",
     "package-lock.json", "npm-shrinkwrap.json", "bun.lock", "bun.lockb", "yarn.lock",
     "pnpm-lock.yaml", "tsconfig.json", "jsconfig.json", "node_modules"],
   "prefixes": ["."],
   "suffixes": [".code-workspace"],
   "trees": ["tools/sandbox", "tools/publish", "tools/pr-review", "account/claude",
-    "core/claude", "packs", "test/preload-allowlist.ts"],
+    "core/claude", "packs", "install/install-harness.ps1", "install/deps.ps1", "test/preload-allowlist.ts"],
   "settings": { "package.json": ["name", "private", "scripts."], "bunfig.toml": ["preload", "test.preload"], "tsconfig.json": [], "jsconfig.json": [] },
   "maxFiles": 100
 }
