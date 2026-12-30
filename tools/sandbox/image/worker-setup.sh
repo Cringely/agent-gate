@@ -160,7 +160,7 @@ install_job() {
   for file in claude.args preamble.txt ../broker/probe.ts; do install -m 644 "$here/$file" "$opt/"; done
   echo "$GATEWAY_SBX_IP 22" > "$opt/probe.target"
   # Nothing listens on port 1 here, so a refusal comes back. Shows that Bun runs and probe.ts stands on its own.
-  [ "$(cd "$opt" && bun "$opt/probe.ts" 127.0.0.1 1)" = answered ] || stop "probe.ts does not work"
+  [ "$(cd "$opt" && bun "$opt/probe.ts" 127.0.0.1 1)" = refused ] || stop "probe.ts does not work"
 }
 
 # The harness and its account layer. Its look at the tools is skipped: it would start Claude Code here, on a network

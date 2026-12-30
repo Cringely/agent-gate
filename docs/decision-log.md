@@ -41,7 +41,7 @@ One entry per consequential choice, written when the choice is made. Entries nam
 
 ## 2026-12-29: a request body may have 4 MiB (agent-harness-core #236)
 
-- Choice: `maxBodyBytes` goes from 32 MiB to 4 MiB, and the broker collects memory before it checks each body.
+- Choice: `maxBodyBytes` is 4 MiB. The plan had 32 MiB, which was never the value on `master`. The broker also collects memory before it checks each body.
 - Why: a body of empty objects needs up to about 60 times its size once it is parsed. The gateway gives the broker 700 MB, and a broker that is killed loses the lease and what was spent.
 - Measured: `main.ts` on Linux under that limit without swap, with an open lease and eight hostile bodies of the full size at once, in several rounds and shapes. With 8 MiB it was killed, also with the collection. With 6 MiB it was killed without the collection. With it one run each of three shapes survived, at up to 666 MiB. With 4 MiB and the collection it survived and answered in all 33 runs, each with a new broker. The highest peak was 584 MiB, and 627 MiB with 16 more bodies of the full size held by running requests. With 4 MiB and no collection it survived too, but peaked at 696 MiB.
 - Accepted: some 70 MiB of room is not much, and the gateway itself has not been tried.
@@ -57,6 +57,32 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Accepted: a tool input or a tool schema with a whole number as a key is refused, and each such request counts as a failure of the run. None of the 34 captured bodies has one. Such a key inside file text is not affected, because its quotes are escaped there.
 - Rejected: a smaller body limit, which would have to be under about 800 KB. A limit on the number of values, because 90,000 of these are enough. The same pattern without a limit on the digits, because it gives up on a string of three million digits and then misses the keys behind it.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: no pictures and no documents (agent-harness-core #236)
+
+- Choice: `image` and `document` leave the content blocks that `tools/sandbox/broker/rules.json` allows. This narrows the entry above about what the capture saw.
+- Why: no capture sent one. The broker expects a cost from a body's size, and a small file of pages can cost many times that, so several such requests at once could pass the budget by far more than one request.
+- Accepted: a task that makes the agent read a picture or a PDF ends in a refusal.
+- Accepted: for text the expected cost is a guess by size too, and nobody has confirmed it as the most a request can cost. So the requests that run at once can still pass the budget together, and not only by one of them.
+- Rejected: holding the price of a full context for each such block, a new estimate that nothing here could confirm.
+- Choice: the kinds of sources and the code that checks them stay, although no block on the lists can carry one now. The day pictures are let in again, an address must not come in with them.
+- Choice: only a successful messages request sets the count of failures in a row back. A successful `count_tokens` is free, so a hostile worker could use one after each failure and never reach the limit.
+- Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: the firewall probe has three words (agent-harness-core #236)
+
+- Choice: `broker/probe.ts` says `answered` only for a connection that was made, `refused` for one that failed and `blocked` for silence. A check of a firewall accepts only `blocked`, and the control that shows the device is on accepts only `answered`.
+- Why: Bun 1.3.14 reports a missing route as a refused connection. When a refusal counted as an answer, a control that could not reach the device passed, and the silence of a device that was off then looked like a firewall.
+- Rejected: counting a refusal as `blocked`, because an open way to a device that refuses would then pass for a firewall. A parameter that says who asks, because the caller can compare a word just as well.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: an upload that never finishes loses its connection (agent-harness-core #236)
+
+- Choice: when a body has not arrived in time, the broker also sets a one-second idle limit on that one connection. Bun 1.3.14 then ends it a few seconds after the answer, also while bytes still trickle in.
+- Measured: on Linux over real sockets, 160 stalled uploads of nearly 4 MiB in 20 rounds of 8, with a read limit of half a second. Without the limit the memory in use did not grow, so the bodies are freed, but all 160 connections were still open 15 seconds after the last round. With it none was. Uploads in chunks gave the same result.
+- Rejected: an idle limit for the whole server, because it also ends a streamed answer that is silent for longer. The header `connection: close`, because Bun sends it and leaves the connection open.
+- Accepted: a connection without a request, or one that was answered before its body was read, still has no limit.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
 
 ## 2026-12-29: the gateway's cards are matched by slot, not by full name (agent-harness-core #236)
 

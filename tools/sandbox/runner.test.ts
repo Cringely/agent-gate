@@ -54,7 +54,7 @@ class FakeRemote implements Remote {
   age = 3;
   kind: GatewayStatus["kind"] = "api-key";
   done = true;
-  probes: Record<"gateway" | "worker", "answered" | "blocked"> = { gateway: "blocked", worker: "blocked" };
+  probes: Record<"gateway" | "worker", "answered" | "refused" | "blocked"> = { gateway: "blocked", worker: "blocked" };
   files: Partial<Record<WorkerFile, Uint8Array>> = { "status.json": bytes(JSON.stringify(JOB)), "patch.diff": bytes("a patch"), "report.txt": bytes("a report"), "check.log": bytes("a log") };
   readonly broken = new Map<string, Error>();
   readonly sent = new Map<string, Uint8Array>();
@@ -81,7 +81,7 @@ class FakeRemote implements Remote {
   get = (name: WorkerFile, maxBytes: number) => this.#call(`get ${name}`, () => { const file = this.files[name]; return file === undefined || file.length > maxBytes ? null : file; });
 }
 
-let host: FakeProxmox, remote: FakeRemote, order: string[], d: Deps, device: "answered" | "blocked", stores: Store[];
+let host: FakeProxmox, remote: FakeRemote, order: string[], d: Deps, device: "answered" | "refused" | "blocked", stores: Store[];
 beforeEach(() => {
   order = []; device = "answered"; stores = [];
   host = new FakeProxmox();
@@ -173,6 +173,7 @@ describe("start", () => {
     ["a check folder that the commit does not have", "task-invalid", () => { given = { ...task, check: { ...task.check, files: ["tes/"] } }; }],
     ["a check file that is only the start of a file's name", "task-invalid", () => { given = { ...task, check: { ...task.check, files: ["test/example"] } }; }],
     ["a home device that is silent from here too", "probe-target", () => { device = "blocked"; }],
+    ["a home device that refuses", "probe-target", () => { device = "refused"; }],
     ["a home device that cannot be called", "probe-target", () => { d.homeProbe = async () => { throw new Error("no such name"); }; }],
   ])("%s refuses before the worker is touched and is no failed run", async (_name, code, change) => {
     given = task; change();
@@ -194,8 +195,8 @@ describe("start", () => {
     expect(run()).toMatchObject({ state: "failed", code: "reset-failed" });
     expect(d.store.read().failedInARow).toBe(1);
   });
-  test.each([["the worker's", "worker"], ["the gateway's", "gateway"]] as const)("%s probe that is answered stops the start before the lease", async (_name, which) => {
-    remote.probes[which] = "answered";
+  test.each([["the worker's", "answered", "worker"], ["the gateway's", "answered", "gateway"], ["the worker's", "refused", "worker"], ["the gateway's", "refused", "gateway"]] as const)("%s probe that says %s stops the start before the lease", async (_name, word, which) => {
+    remote.probes[which] = word;
     await refuses(start(d, task, null), "probe-answered");
     expect(order).not.toContain("openLease"); expect(order).not.toContain("put base.tar");
     expect(host.vmStatus).toBe("stopped");

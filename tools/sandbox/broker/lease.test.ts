@@ -59,6 +59,13 @@ test("counting tokens is not a model call", () => {
   const { lease } = make(); lease.open(ARGS); const t = lease.admit("count", 0); if (typeof t === "string") throw new Error(t);
   lease.settle(t, 0, true); expect(lease.status().succeeded).toBe(0);
 });
+test("counting tokens does not set the failures back to zero, and a count that fails still adds one", () => {
+  const { lease } = make(); lease.open(ARGS);
+  const count = (ok: boolean) => { const t = lease.admit("count", 0); if (typeof t === "string") throw new Error(t); lease.settle(t, 0, ok); };
+  lease.refused(); count(true); lease.settle(ticket(lease), 0, false); count(true);
+  expect(lease.status().state).toBe("open");
+  count(false); expect(lease.status()).toMatchObject({ state: "closed", reason: "failures", refused: 1, errors: 2 });
+});
 test("close ends it, and a second close keeps the first reason", () => {
   const { lease } = make(); lease.open({ ...ARGS, maxFailures: 1 }); lease.refused();
   expect(lease.close()).toMatchObject({ state: "closed", reason: "failures", run: ARGS.run });

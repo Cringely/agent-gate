@@ -441,8 +441,8 @@ describe("the words of a command", () => {
   test("no config refuses", () => expect(() => parseCommand(["status"])).toThrow("usage"));
 });
 
-// Every connect that fails reads as an answer, and for a device that is off the system gives up by itself, on Linux after
-// about 3.1 seconds. So a call with a longer limit would take a device that is off for one that answers.
+// For a device that is off the system gives up by itself, on Linux after about 3.1 seconds, and a longer limit would then
+// read "refused" in place of "blocked".
 test("the home device gets the probe's own 3 seconds and no more", async () => {
   const store = Store.open(state), listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   try {

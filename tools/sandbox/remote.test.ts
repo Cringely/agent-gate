@@ -205,8 +205,8 @@ test("a probe that could not be sent is an error, never blocked", async () => {
   for (const end of [says({ error: "probe" }, 1), says({ probe: "blocked" }, 1), says({ probe: "blocked", error: "probe" }), says({ probe: "" }), ended(0)]) await expectBroke(always(end).probeGateway(), "gateway-down");
   for (const end of [ended(1), ended(1, `blocked${LF}`), ended(0), ended(0, `blocked${LF}blocked${LF}`), ended(0, "blocked, or so")]) await expectBroke(always(end).probeWorker(), "worker-down");
 });
-test("both probes tell answered from blocked", async () => {
-  for (const word of ["answered", "blocked"] as const) {
+test("both probes pass on each of the three words", async () => {
+  for (const word of ["answered", "refused", "blocked"] as const) {
     expect(await always(says({ probe: word })).probeGateway()).toBe(word);
     expect(await always(ended(0, word + LF)).probeWorker()).toBe(word);
   }

@@ -64,7 +64,7 @@ export function openDeps(config: SandboxConfig, borrowed: Borrowed, store: Store
   const { stateDir } = config.paths;
   return {
     config, borrowed, store, proxmox: openProxmox(config), remote: openRemote(config), repo: openRepo(stateDir, `https://github.com/${config.repo}.git`),
-    // Never with a longer limit. A device that is off would then read as one that answers, see broker/probe.ts.
+    // Never with a longer limit. A device that is off would then read as refused and not as blocked, see broker/probe.ts.
     homeProbe: () => tcpProbe(config.probe.host, config.probe.port),
     // So a start with --pr fails here and counts as a failed run.
     feedback: async () => { throw new SandboxError("internal", "nothing reads the feedback of a pull request yet"); },
