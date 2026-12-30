@@ -10,6 +10,7 @@ import type { Code } from "./codes";
 import { agentSeconds, type Borrowed, type SandboxConfig } from "./config";
 import { SandboxError, SandboxRefusal } from "./errors";
 import { hasHiddenCharacter, stripHidden } from "./gate/gate";
+import { filesHash } from "./files";
 import { childEnv } from "./guard";
 import { hasRepeatedKey, hasShape, type Test } from "./json";
 import type { CoordinatorLine } from "./line";
@@ -176,7 +177,8 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
   // homeProbe shows below that the config's device is on. That says something about the gateway's silence only when the
   // gateway calls the same one. The address is private, so the refusal does not say which part differs.
   if (lease!.probe.host !== probe.host || lease!.probe.port !== probe.port) throw new SandboxRefusal("config-invalid");
-  if (lease!.gatewayAgeDays > MAX_GATEWAY_AGE_DAYS) throw new SandboxRefusal("gateway-stale");
+  // Neither machine changes when this checkout moves on, so a fix to the broker or to the job's script would not be in force.
+  if (lease!.gatewayAgeDays > MAX_GATEWAY_AGE_DAYS || lease!.files !== filesHash("gateway")) throw new SandboxRefusal("gateway-stale");
   if (data.failedInARow >= limits.maxFailedRuns) throw new SandboxRefusal("too-many-failures");
   const pull = pr === null ? null : data.pulls[String(pr)];
   if (pull === undefined) throw new SandboxRefusal("unknown-pr");
@@ -197,6 +199,10 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
     await d.proxmox.rollback();
     await d.proxmox.start();
     await d.remote.waitForWorker(WORKER_START_LIMIT_MS);
+    if ((await d.remote.workerFiles()) !== filesHash("worker")) {
+      log(d, run, "the worker was built from other files than this checkout holds, so build it again");
+      throw new SandboxRefusal("tool-stale");
+    }
     if ((await d.remote.probeWorker()) !== "blocked" || (await d.remote.probeGateway()) !== "blocked") throw new SandboxRefusal("probe-answered");
     await d.remote.put("base.tar", source.tar);
     await d.remote.put("task.json", jobFile(d.config, task));

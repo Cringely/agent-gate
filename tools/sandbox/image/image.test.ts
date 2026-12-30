@@ -4,6 +4,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { posixBash } from "../../../test/posix-sh";
+import { filesHash, filesOf } from "../files";
 
 // Most tests start a shell, which can take many seconds on a busy Windows machine.
 setDefaultTimeout(60_000);
@@ -140,8 +141,9 @@ test("the job's files are put in place, and a probe that does not work stops the
   folders.push(dir);
   const job = (setup = "") => call(`opt='${dir}/sandbox' GATEWAY_SBX_IP=192.0.2.1; ${setup} install_job; echo done`);
   expect(job()).toEqual({ code: 0, out: "done\n", err: "" });
-  expect(readdirSync(`${dir}/sandbox`).sort()).toEqual(["claude.args", "preamble.txt", "probe.target", "probe.ts", "sbx"]);
+  expect(readdirSync(`${dir}/sandbox`).sort()).toEqual(["claude.args", "files.sha256", "preamble.txt", "probe.target", "probe.ts", "sbx"]);
   expect(readFileSync(`${dir}/sandbox/probe.target`, "utf8")).toBe("192.0.2.1 22\n");
+  expect(readFileSync(`${dir}/sandbox/files.sha256`, "utf8")).toBe(`${filesHash("worker")}\n`);
   expect(job("bun() { echo answered; };")).toEqual({ code: 1, out: "", err: "STOP probe.ts does not work\n" });
 });
 
@@ -169,6 +171,52 @@ test.skipIf(Bun.which("jq") === null)("managed settings carry claude.env, the br
     allowedProviders: ["customEndpoint"],
     skipWebFetchPreflight: true,
   });
+});
+// One list for each machine, which the build and the runner both read. What is on no list can change unnoticed.
+const MACHINES = ["gateway", "worker"] as const;
+const sandbox = join(import.meta.dir, "..");
+const shipped = (dir: string) => readdirSync(join(sandbox, dir)).filter((f) => !f.endsWith(".test.ts") && !f.endsWith(".files")).map((f) => `${dir}/${f}`);
+test("every file of the images and the broker is on a list, and the gateway's holds the whole broker", () => {
+  const [gateway, worker] = MACHINES.map((machine) => filesOf(machine));
+  expect(shipped("image").filter((f) => !gateway!.includes(f) && !worker!.includes(f))).toEqual([]);
+  expect(shipped("broker").filter((f) => !gateway!.includes(f))).toEqual([]);
+});
+test.each(MACHINES)("the %s's list holds each file of the repository that its build asks for", (machine) => {
+  const asked = read(`${machine}-setup.sh`).match(/^  need_files ([a-z].*)$/m)![1]!.split(" ").map((f) => (f.startsWith("../") ? f.slice(3) : `image/${f}`));
+  const ours = asked.filter((f) => existsSync(join(sandbox, f)));
+  expect(ours.length).toBeGreaterThan(3);
+  expect(filesOf(machine)).toEqual(expect.arrayContaining([...ours, `image/${machine}-setup.sh`, "image/worker-setup.sh", "image/pins.env"]));
+});
+// A copy of what the two lists name, so that a test can change it.
+function sandboxCopy(change: (text: string, name: string) => string): string {
+  const dir = mkdtempSync(join(tmpdir(), "files-"));
+  folders.push(dir);
+  for (const name of new Set(MACHINES.flatMap((machine) => [`image/${machine}.files`, ...filesOf(machine)]))) {
+    mkdirSync(join(dir, name, ".."), { recursive: true });
+    writeFileSync(join(dir, name), change(readFileSync(join(sandbox, name), "utf8"), name));
+  }
+  return dir;
+}
+const builtHash = (machine: string, dir = sandbox) => call(`here='${dir.replaceAll("\\", "/")}/image'; files_hash ${machine}`);
+test.each(MACHINES)("the %s's build and the runner get the same hash, whatever the line ends", (machine) => {
+  const hash = filesHash(machine);
+  expect(hash).toMatch(/^[0-9a-f]{64}$/);
+  expect(builtHash(machine)).toEqual({ code: 0, out: `${hash}\n`, err: "" });
+  const windows = sandboxCopy((text) => text.replaceAll("\n", "\r\n"));
+  expect(filesHash(machine, windows)).toBe(hash);
+  expect(builtHash(machine, windows).out).toBe(`${hash}\n`);
+});
+test.each(MACHINES)("a change to any one file of the %s changes its hash", (machine) => {
+  const seen = filesOf(machine).map((changed) => filesHash(machine, sandboxCopy((text, name) => (name === changed ? `${text}#` : text))));
+  expect(new Set([filesHash(machine), ...seen]).size).toBe(filesOf(machine).length + 1);
+  const copy = sandboxCopy((text, name) => (name === filesOf(machine)[0] ? `${text}#` : text));
+  expect(builtHash(machine, copy).out).toBe(`${seen[0]}\n`);
+});
+test.each(MACHINES)("the build of the %s stops when a file on its list is missing", (machine) => {
+  const copy = sandboxCopy((text) => text), name = filesOf(machine)[1]!;
+  rmSync(join(copy, name));
+  expect(builtHash(machine, copy)).toEqual({ code: 1, out: "", err: `STOP ../${name} is missing\n` });
+  expect(() => filesHash(machine, copy)).toThrow();
 });
 test.skipIf(Bun.which("jq") === null)("the payload is quieted and otherwise kept", () => {
   const dir = mkdtempSync(join(tmpdir(), "settings-"));
@@ -347,8 +395,8 @@ test.each([["ens18", ["home"]], ["enp2s18", ["home"]], ["ens19", ["sandbox"]], [
   expect(Object.keys(cards).filter((side) => new Bun.Glob(cards[side]!.match?.name ?? side).match(name))).toEqual(sides);
 });
 test.each(["api-key", "subscription"])("the broker listens on the sandbox side and knows the kind %s", (kind) => {
-  const { builtAt, ...config } = JSON.parse(gate(`broker_config ${kind}`).out);
-  expect(config).toEqual({ listen: "198.51.100.1", port: 8787, kind });
+  const { builtAt, ...config } = JSON.parse(gate(`broker_config ${kind} ${"0a".repeat(32)}`).out);
+  expect(config).toEqual({ listen: "198.51.100.1", port: 8787, kind, files: "0a".repeat(32) });
   expect(builtAt).toEndWith("Z");
   expect(Math.abs(Date.parse(builtAt) - Date.now())).toBeLessThan(60_000);
 });
@@ -375,7 +423,7 @@ test("the build puts the broker in place without its tests, and stops when its c
   const broker = readdirSync(join(import.meta.dir, "../broker"));
   expect(readdirSync(`${dir}/opt/broker`).sort()).toEqual(broker.filter((f) => !f.endsWith(".test.ts")).sort());
   expect(readdirSync(`${dir}/opt`).sort()).toEqual(["broker", "json.ts"]);
-  expect(JSON.parse(readFileSync(`${dir}/etc/config.json`, "utf8"))).toMatchObject({ listen: "198.51.100.1", kind: "api-key" });
+  expect(JSON.parse(readFileSync(`${dir}/etc/config.json`, "utf8"))).toMatchObject({ listen: "198.51.100.1", kind: "api-key", files: filesHash("gateway") });
   expect(JSON.parse(readFileSync(`${dir}/etc/probe.json`, "utf8"))).toEqual({ host: "192.0.2.9", port: 443 });
   expect(readdirSync(`${dir}/units`)).toEqual(["broker.service"]);
   expect(build("")).toMatchObject({ code: 1, out: "", err: "STOP gatectl.ts does not work\n" });

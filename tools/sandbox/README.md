@@ -16,6 +16,7 @@ What is here now:
 - `states.ts`, `store.ts`, `verdict.ts` and `line.ts` hold what the runner decides, remembers and prints. See "The runner's store".
 - `proxmox.ts` rolls the worker's machine back, starts it and stops it. See "The Proxmox client".
 - `remote.ts` sends the gateway and the worker their commands over SSH. See "SSH to the machines".
+- `files.ts` tells whether a machine was built from the files that this checkout holds. See "Rebuild after a change".
 - `codes.ts`, `errors.ts` and `json.ts` are shared by the later parts.
 - `fakes.ts` holds local stand-ins for outside services, for tests.
 
@@ -23,7 +24,7 @@ What is here now:
 
 `worker-setup.sh <api-key | subscription>` turns a fresh Ubuntu 24.04 machine into the worker and shuts it down. Its first lines say which three files to put beside it. Make `harness.tar` on the workstation from a clean clone of agent-harness-core with `git archive --output=harness.tar <full commit id>`, run `sha256sum harness.tar` there and put the hash into `worker.env` as `HARNESS_SHA256`. The build stops when the file on the machine has another one. It checks every download against `pins.env`, and stops when the processor offers virtualization or lacks AVX2. The pinned git is the one the pinned Ubuntu image holds, so a new image can need a new git pin.
 
-`sbx` is the only thing the runner calls on the worker: `put`, `start`, `done`, `get` and `probe`. A job runs the task's check on the untouched files, installs the harness, runs the agent as one user, takes the patch, puts the check files back and runs the check as another user.
+`sbx` is the only thing the runner calls on the worker: `put`, `start`, `done`, `get`, `probe` and `files`. A job runs the task's check on the untouched files, installs the harness, runs the agent as one user, takes the patch, puts the check files back and runs the check as another user.
 
 `image/job.test.ts` runs whole jobs with a stand-in for Claude Code. It adds users and writes to system folders, so it runs only on a GitHub runner, or as root with `SANDBOX_JOB_TEST=1` on a Linux machine you can throw away.
 
@@ -42,6 +43,17 @@ op read --no-newline <reference> | ssh -o StrictHostKeyChecking=yes -o UserKnown
 ```
 
 A read that gave nothing makes the line fail, and the credential that was there stays in use. Afterward wait a few seconds and check that `systemctl is-active broker` on the gateway says `active`. The line succeeds even when the value is wrong.
+
+## Rebuild after a change
+
+A machine keeps the files it was built from, also when this repository moves on. So each setup script records one hash over them, `status` on the gateway and `sbx files` on the worker report it, and `start` compares it with the same hash over the checkout it runs from. `image/gateway.files` and `image/worker.files` list the files. Line ends do not matter.
+
+- `gateway-stale` means that the gateway is over 35 days old or was built from other files.
+- `tool-stale` from a `start` whose line says `"state":"failed"` means that the worker was. `runner.log` says so too. The worker has to run to be asked, so this counts as a failed run. With any other state, `tool-stale` is about a checkout.
+
+The fix for both is a rebuild of that machine. Do not change its files by hand. After a merge that touches a file on one of the lists, build that machine again before the next `start`. `image/pins.env` and `image/worker-setup.sh` are on both.
+
+What is not from this repository is not in the hash: the files put beside the setup scripts. `harness.tar` among them has a hash of its own in `worker.env`. Neither are the scripts and firewall files in `host/`.
 
 ## Run a task
 
@@ -200,7 +212,7 @@ The worker holds its dummy in `ANTHROPIC_AUTH_TOKEN` for both kinds of credentia
 `broker/main.ts` runs the broker on the gateway. No gateway has been built on a real host yet, and the broker has only answered local stand-ins.
 
 - `broker/server.ts` takes model requests on a network port and lease commands on a local socket. It puts the gateway's credential in place of the client's and reads the cost out of each answer as it passes.
-- `broker/gatectl.ts` is the one command the runner's SSH key can start: `open`, `close`, `status` or `probe`. `status` also names the address and port that `probe` calls. It prints one line of JSON and exits 0 when done, 2 when refused, 1 when something broke.
+- `broker/gatectl.ts` is the one command the runner's SSH key can start: `open`, `close`, `status` or `probe`. `status` also names the address and port that `probe` calls and the hash of the files the gateway was built from. It prints one line of JSON and exits 0 when done, 2 when refused, 1 when something broke.
 - `broker/probe.ts` calls one address and port and says `answered` for a connection that was made, `refused` for one that failed, and `blocked` for silence until the limit. `blocked` alone cannot tell a firewall from a device that is off. It counts for a firewall only when a control, a call to the same address and port from a place that no firewall cuts off, was `answered`. `refused` counts for neither. The file imports nothing of ours, so it can be copied to the worker alone.
 
 ## Patch gate

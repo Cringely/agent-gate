@@ -270,3 +270,12 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: sending the runner's pair to the gateway for each probe, because the runner's key could then make the gateway call any address it likes.
 - Accepted: the status answer holds a private address. It reaches the runner's memory and nothing that the runner prints or logs.
 - Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: a machine says which files it was built from (agent-harness-core #236)
+
+- Choice: each setup script records one hash over the repository's files it uses, the machine reports it, and `start` refuses when the checkout gives another. The lists are data, `image/gateway.files` and `image/worker.files`, and both the build and the runner read them. Without that, a merged fix to the broker's rules or the job's script was silently not in force.
+- Choice: the setup scripts and `pins.env` are in the hash as well. A fix can be a setting that a script writes or a version it installs.
+- Choice: another gateway refuses with `gateway-stale` and another worker with `tool-stale`, because the list of codes is fixed and has none for a worker. `sbx` gets one more word, `files`.
+- Accepted: a change to a file on both lists means two rebuilds, also when it matters to one machine only. A stale worker is found only after its reset, so it counts as a failed run.
+- Rejected: one hash for both machines, because a change to the job's script would then ask for a new gateway, and that one needs the credential again. Only a rule in the README, because nothing would notice when it is forgotten. The commit id in place of the hash, because every merge would then ask for a rebuild.
+- Drafted by: coordinator. Decided by: coordinator for the comparison, worker agent for its form and the codes, as reversible defaults the operator may overturn.

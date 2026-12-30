@@ -43,8 +43,9 @@ network:
 END
 }
 
+# broker_config <credential kind> <hash of the files this machine is built from>
 broker_config() {
-  printf '{"listen":"%s","port":%s,"kind":"%s","builtAt":"%s"}\n' "$GATEWAY_SBX_IP" "$BROKER_PORT" "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf '{"listen":"%s","port":%s,"kind":"%s","builtAt":"%s","files":"%s"}\n' "$GATEWAY_SBX_IP" "$BROKER_PORT" "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2"
 }
 probe_config() { printf '{"host":"%s","port":%s}\n' "$PROBE_HOST" "$PROBE_PORT"; }
 
@@ -79,7 +80,8 @@ check_broker() {
 }
 
 install_broker() {
-  local file dir
+  local file dir hash
+  hash=$(files_hash gateway)
   dir=$(mktemp -d -p /var/tmp)
   install_bun "$dir"
   install -d "$opt" "$etc"
@@ -87,7 +89,7 @@ install_broker() {
     case "$file" in *.test.ts) ;; *) install -m 644 "$file" "$opt/" ;; esac
   done
   install -m 644 "$here/../json.ts" "$opt/../json.ts"
-  broker_config "$1" > "$etc/config.json"
+  broker_config "$1" "$hash" > "$etc/config.json"
   probe_config > "$etc/probe.json"
   check_broker "$dir/built"
   rm -rf "$dir"

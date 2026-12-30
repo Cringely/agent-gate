@@ -1,0 +1,7 @@
+broker/probe.ts
+image/claude.args
+image/claude.env
+image/pins.env
+image/preamble.txt
+image/sbx
+image/worker-setup.sh

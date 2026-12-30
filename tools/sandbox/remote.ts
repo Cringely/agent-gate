@@ -11,13 +11,14 @@ import { hasShape, isWhole, parseStrict, type Test } from "./json";
 import { runBounded, type ProcEnd } from "./proc";
 
 export type WorkerFile = "status.json" | "patch.diff" | "report.txt" | "check.log";
-export interface GatewayStatus extends LeaseStatus { gatewayAgeDays: number; kind: CredentialKind; probe: { host: string; port: number } }
+export interface GatewayStatus extends LeaseStatus { gatewayAgeDays: number; kind: CredentialKind; files: string; probe: { host: string; port: number } }
 export interface Remote {
   openLease(args: OpenArgs): Promise<LeaseStatus>;
   closeLease(): Promise<LeaseStatus>;
   leaseStatus(): Promise<GatewayStatus>;
   probeGateway(): Promise<ProbeWord>;
   probeWorker(): Promise<ProbeWord>;
+  workerFiles(): Promise<string>;   // files is the hash of files.ts, as the machine was built
   waitForWorker(timeoutMs: number): Promise<void>;
   put(name: "base.tar" | "task.json" | "feedback.txt", bytes: Uint8Array): Promise<void>;
   startJob(): Promise<void>;
@@ -45,7 +46,7 @@ const PROBE = {
   port: (value) => isWhole(value) && (value as number) >= 1 && (value as number) <= 65_535,
 } satisfies Record<keyof GatewayStatus["probe"], Test>;
 // An age below zero means that the gateway's clock is wrong. Taken as it is, it would pass every limit on the age.
-const GATEWAY_STATUS = { ...LEASE, gatewayAgeDays: isWhole, kind: oneOf("api-key", "subscription"), probe: (value) => hasShape(value, PROBE) } satisfies Record<keyof GatewayStatus, Test>;
+const GATEWAY_STATUS = { ...LEASE, gatewayAgeDays: isWhole, kind: oneOf("api-key", "subscription"), files: (value) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value), probe: (value) => hasShape(value, PROBE) } satisfies Record<keyof GatewayStatus, Test>;
 const PROBE_WORDS = ["answered", "refused", "blocked"] as const satisfies readonly ProbeWord[];
 
 // config.ts refuses the characters that ssh or a shell would read as more than a part of a path. The backslash is left,
@@ -122,6 +123,11 @@ export function openRemote(c: SandboxConfig, run: typeof runBounded = runBounded
     leaseStatus: async () => (await askGateway("status", GATEWAY_STATUS)) as GatewayStatus,
     probeGateway: async () => ((await askGateway("probe", { probe: oneOf(...PROBE_WORDS) })) as { probe: ProbeWord }).probe,
     probeWorker: () => askWorker("probe", PROBE_WORDS),
+    async workerFiles() {
+      const end = await call(WORKER, `${SBX} files`), text = new TextDecoder().decode(end.stdout);
+      if (end.code !== 0 || !/^[0-9a-f]{64}\n$/.test(text)) throw broke(WORKER, "files", end);
+      return text.trimEnd();
+    },
     async waitForWorker(timeoutMs) {
       for (const end = performance.now() + timeoutMs; ; ) {
         try {

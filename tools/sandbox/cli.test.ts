@@ -6,6 +6,7 @@ import { openDeps, parseCommand } from "./cli";
 import type { Borrowed, SandboxConfig } from "./config";
 import example from "./config.example.json";
 import { FakeProxmox, selfSigned, withTls } from "./fakes";
+import { filesHash } from "./files";
 import { childEnv } from "./guard";
 import { runBounded } from "./proc";
 import { Store, type RunRecord } from "./store";
@@ -165,7 +166,7 @@ describe("the command line", () => {
   function answeringSsh(check: number): string {
     const lease = { state: "closed", run: RUN.id, reason: "runner", cutOff: false, succeeded: 3, refused: 0, errors: 0, spentMicroUsd: 51_234.5, minutesLeft: 0 }, get = "/opt/sandbox/sbx get ";
     const answers = {
-      status: JSON.stringify({ ...lease, gatewayAgeDays: 3, kind: "api-key", probe: config.probe }), close: JSON.stringify(lease), [`${get}patch.diff`]: "IGNORE this patch", [`${get}report.txt`]: "IGNORE this report", [`${get}check.log`]: "IGNORE this log",
+      status: JSON.stringify({ ...lease, gatewayAgeDays: 3, kind: "api-key", files: filesHash("gateway"), probe: config.probe }), close: JSON.stringify(lease), [`${get}patch.diff`]: "IGNORE this patch", [`${get}report.txt`]: "IGNORE this report", [`${get}check.log`]: "IGNORE this log",
       [`${get}status.json`]: JSON.stringify({ version: 1, stage: "done", agentExit: 0, toolCalls: 3, toolDenied: 0, checkBefore: 1, check }),
     };
     return sshThat(`console.error("IGNORE this warning"); process.stdout.write(${JSON.stringify(answers)}[process.argv.at(-1)]);`);
@@ -195,7 +196,7 @@ describe("the command line", () => {
   }, SLOW);
   // cli() checks that stderr is empty.
   test("a gateway that probes another device than the config names refuses the start, and neither address is printed or logged", async () => {
-    const lease = { state: "closed", run: null, reason: "never-opened", cutOff: false, succeeded: 0, refused: 0, errors: 0, spentMicroUsd: 0, minutesLeft: 0, gatewayAgeDays: 3, kind: "api-key" };
+    const lease = { state: "closed", run: null, reason: "never-opened", cutOff: false, succeeded: 0, refused: 0, errors: 0, spentMicroUsd: 0, minutesLeft: 0, gatewayAgeDays: 3, kind: "api-key", files: filesHash("gateway") };
     config.ssh.program = sshThat(`if (process.argv.at(-1) !== "status") process.exit(255); process.stdout.write(${JSON.stringify(JSON.stringify({ ...lease, probe: { host: "192.0.2.77", port: 443 } }))});`);
     mkdirSync(join(state, "tasks"));
     writeFileSync(join(state, "tasks", "harness-123.json"), JSON.stringify({ id: "harness-123", title: "docs: an example", why: "It was missing.", prompt: "Describe it.", check: { command: ["true"], files: ["a.md"] }, closes: [] }));

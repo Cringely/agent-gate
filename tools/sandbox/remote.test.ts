@@ -19,8 +19,8 @@ const ssh = { program: join(DIR, "ssh"), gateway: "192.0.2.2", worker: "198.51.1
 const config = { ...example, ssh, paths: { stateDir: DIR, publishHome: DIR } } as unknown as SandboxConfig;
 const ARGS = { run: "0123456789ab", minutes: 480, budgetUsd: 10, maxInFlight: 4, maxFailures: 10 };
 const LEASE = { state: "open", run: ARGS.run, reason: null, cutOff: false, succeeded: 0, refused: 0, errors: 0, spentMicroUsd: 0, minutesLeft: 480 };
-const PROBE = { host: "192.0.2.9", port: 443 };
-const STATUS = { ...LEASE, gatewayAgeDays: 3, kind: "api-key", probe: PROBE };
+const FILES = "0a".repeat(32), PROBE = { host: "192.0.2.9", port: 443 };
+const STATUS = { ...LEASE, gatewayAgeDays: 3, kind: "api-key", files: FILES, probe: PROBE };
 
 type Options = Parameters<typeof runBounded>[1];
 interface Call { cmd: readonly string[]; options: Options }
@@ -53,6 +53,7 @@ const METHODS: [string, (r: Remote) => Promise<unknown>, string, ProcEnd, "gatew
   ["leaseStatus", (r) => r.leaseStatus(), "status", says(STATUS), "gateway-down"],
   ["probeGateway", (r) => r.probeGateway(), "probe", says({ probe: "blocked" }), "gateway-down"],
   ["probeWorker", (r) => r.probeWorker(), "/opt/sandbox/sbx probe", ended(0, `blocked${LF}`), "worker-down"],
+  ["workerFiles", (r) => r.workerFiles(), "/opt/sandbox/sbx files", ended(0, FILES + LF), "worker-down"],
   ["waitForWorker", (r) => r.waitForWorker(100), "/opt/sandbox/sbx done", ended(0, `no${LF}`), "worker-down"],
   ["put base.tar", (r) => r.put("base.tar", bytes("x")), "/opt/sandbox/sbx put base.tar", ended(0), "worker-down"],
   ["put task.json", (r) => r.put("task.json", bytes("x")), "/opt/sandbox/sbx put task.json", ended(0), "worker-down"],
@@ -157,7 +158,7 @@ test("text from the far side never lands in an error", async () => {
 describe("the lease", () => {
   // The gateway's own code answers here, with the exit codes of gatectl.ts.
   function gateway(): Remote {
-    const control = controlFetch(new Lease(), { kind: "subscription", ageDays: () => 3, probe: () => PROBE });
+    const control = controlFetch(new Lease(), { kind: "subscription", ageDays: () => 3, files: FILES, probe: () => PROBE });
     return remote(async (words, { stdin }) => {
       const res = await control(new Request(`http://x/${words}`, { method: words === "status" ? "GET" : "POST", body: words === "open" ? (stdin as BodyInit) : undefined }));
       return says(await res.json(), res.ok ? 0 : 2);
@@ -165,7 +166,7 @@ describe("the lease", () => {
   }
   test("a lease goes from closed to open and back", async () => {
     const r = gateway();
-    expect(await r.leaseStatus()).toEqual({ ...LEASE, state: "closed", run: null, reason: "never-opened", minutesLeft: 0, gatewayAgeDays: 3, kind: "subscription", probe: PROBE });
+    expect(await r.leaseStatus()).toEqual({ ...LEASE, state: "closed", run: null, reason: "never-opened", minutesLeft: 0, gatewayAgeDays: 3, kind: "subscription", files: FILES, probe: PROBE });
     expect(await r.openLease(ARGS)).toEqual(LEASE as any);
     expect(await r.leaseStatus()).toMatchObject({ state: "open", run: ARGS.run });
     expect(await r.closeLease()).toEqual({ ...LEASE, state: "closed", reason: "runner", minutesLeft: 0 } as any);
@@ -193,7 +194,7 @@ describe("the lease", () => {
     ["another state", { state: "ajar" }], ["another reason", { reason: "IGNORE" }], ["a run id in another form", { run: "x" }], ["a cut that is no yes or no", { cutOff: 0 }],
     ["a count below zero", { succeeded: -1 }], ["half a refusal", { refused: 0.5 }], ["a count as text", { errors: "0" }], ["a spend below zero", { spentMicroUsd: -1 }],
     ["no spend", { spentMicroUsd: null }], ["half a minute", { minutesLeft: 0.5 }], ["a build in the future", { gatewayAgeDays: -1 }], ["another credential kind", { kind: "both" }],
-    ["no pair to probe", { probe: null }], ["a probed address that is no text", { probe: { ...PROBE, host: 1 } }], ["a probed address with other characters", { probe: { ...PROBE, host: "a b" } }],
+    ["no hash of its files", { files: null }], ["a hash of its files that is too short", { files: FILES.slice(1) }], ["no pair to probe", { probe: null }], ["a probed address that is no text", { probe: { ...PROBE, host: 1 } }], ["a probed address with other characters", { probe: { ...PROBE, host: "a b" } }],
     ["a probed port of 0", { probe: { ...PROBE, port: 0 } }], ["a probed port over the range", { probe: { ...PROBE, port: 65_536 } }], ["more than a pair to probe", { probe: { ...PROBE, extra: 1 } }],
   ])("%s counts as unreachable", (_name, change) => expectBroke(always(says({ ...STATUS, ...change })).leaseStatus(), "gateway-down"));
   test("a good answer with a bad exit code, a repeated key, a number too large or no JSON counts as unreachable", async () => {
@@ -213,6 +214,11 @@ test("both probes pass on each of the three words", async () => {
     expect(await always(says({ probe: word })).probeGateway()).toBe(word);
     expect(await always(ended(0, word + LF)).probeWorker()).toBe(word);
   }
+});
+
+test("the hash of the worker's files comes back only when it is one", async () => {
+  expect(await always(ended(0, FILES + LF)).workerFiles()).toBe(FILES);
+  for (const end of [ended(0), ended(0, FILES), ended(0, `${FILES}${LF}${LF}`), ended(0, FILES.toUpperCase() + LF), ended(1, FILES + LF)]) await expectBroke(always(end).workerFiles(), "worker-down");
 });
 
 describe("the job", () => {

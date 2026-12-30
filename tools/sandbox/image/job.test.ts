@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout, t
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { filesHash } from "../files";
 
 const enabled = process.platform === "linux" && (process.env.GITHUB_ACTIONS === "true" || process.env.SANDBOX_JOB_TEST === "1");
 setDefaultTimeout(60_000);
@@ -77,6 +78,7 @@ describe.skipIf(!enabled)("a job", () => {
     must(["install", "-d", "/opt/sandbox"]);
     for (const [name, mode] of [["sbx", "755"], ["claude.args", "644"], ["preamble.txt", "644"]] as const)
       must(["install", "-m", mode, join(import.meta.dir, name), "/opt/sandbox/"]);
+    must(["bash", "-c", '. "$1"; record_files', "bash", join(import.meta.dir, "worker-setup.sh")]);
     must(["install", "-m", "755", "/dev/stdin", "/usr/local/bin/claude"], CLAUDE);
   });
   beforeEach(() => {
@@ -84,6 +86,10 @@ describe.skipIf(!enabled)("a job", () => {
     must(["rm", "-rf", "/srv/run", "/srv/check", "/work"]);
   });
   afterAll(() => { if (dir !== "") rmSync(dir, { recursive: true, force: true }); });
+
+  test("is told apart by the files its worker was built from", () => {
+    expect(must([SBX, "files"])).toBe(`${filesHash("worker")}\n`);
+  });
 
   test("comes back with the agent's change, and the check runs on the files it was given", async () => {
     const { status, get } = await job({

@@ -52,6 +52,20 @@ need_files() {
   for file in "$@"; do [ -s "$here/$file" ] || stop "$file is missing"; done
 }
 
+# files_hash <gateway | worker>: one hash over the repository's files that this machine is built from, which are on
+# <machine>.files. The machine keeps it, and the runner compares it with its own checkout. ../files.ts has the same
+# steps. Without the carriage returns, so that a checkout with Windows line ends gives the same.
+files_hash() {
+  local names name sum
+  need_files "$1.files"
+  mapfile -t names < <(tr -d '\r' < "$here/$1.files")
+  need_files "${names[@]/#/../}"
+  for name in "${names[@]}"; do
+    sum=$(tr -d '\r' < "$here/../$name" | sha256sum)
+    echo "${sum%% *} $name"
+  done | sha256sum | cut -d ' ' -f 1
+}
+
 # The comment behind a key may name a person or a machine, so it stays out of the image. A tab can stand before it.
 key_only() { tr '\t' ' ' < "$here/$1" | cut -d ' ' -f 1,2; }
 
@@ -155,12 +169,15 @@ add_users() {
   done
 }
 
+record_files() { files_hash worker > "$opt/files.sha256"; }
+
 install_job() {
   local file
   install -d "$opt"
   install -m 755 "$here/sbx" "$opt/"
   for file in claude.args preamble.txt ../broker/probe.ts; do install -m 644 "$here/$file" "$opt/"; done
   echo "$GATEWAY_SBX_IP 22" > "$opt/probe.target"
+  record_files
   # Nothing listens on port 1 here, so a refusal comes back. Shows that Bun runs and probe.ts stands on its own.
   [ "$(cd "$opt" && bun "$opt/probe.ts" 127.0.0.1 1)" = refused ] || stop "probe.ts does not work"
 }

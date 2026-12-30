@@ -7,6 +7,7 @@ import { agentSeconds, type Borrowed, type SandboxConfig } from "./config";
 import example from "./config.example.json";
 import { SandboxError, SandboxRefusal } from "./errors";
 import { FakeProxmox } from "./fakes";
+import { filesHash } from "./files";
 import { childEnv } from "./guard";
 import { formatLine } from "./line";
 import { Proxmox } from "./proxmox";
@@ -54,6 +55,7 @@ class FakeRemote implements Remote {
   age = 3;
   kind: GatewayStatus["kind"] = "api-key";
   probe = { ...config.probe };
+  filesOf = { gateway: filesHash("gateway"), worker: filesHash("worker") };
   done = true;
   probes: Record<"gateway" | "worker", "answered" | "refused" | "blocked"> = { gateway: "blocked", worker: "blocked" };
   files: Partial<Record<WorkerFile, Uint8Array>> = { "status.json": bytes(JSON.stringify(JOB)), "patch.diff": bytes("a patch"), "report.txt": bytes("a report"), "check.log": bytes("a log") };
@@ -67,7 +69,8 @@ class FakeRemote implements Remote {
     if (error !== undefined) throw error;
     return work();
   }
-  leaseStatus = () => this.#call("leaseStatus", () => ({ ...this.lease, gatewayAgeDays: this.age, kind: this.kind, probe: this.probe }));
+  leaseStatus = () => this.#call("leaseStatus", () => ({ ...this.lease, gatewayAgeDays: this.age, kind: this.kind, files: this.filesOf.gateway, probe: this.probe }));
+  workerFiles = () => this.#call("workerFiles", () => this.filesOf.worker);
   openLease = (args: OpenArgs) => this.#call("openLease", () => { this.opened = args; return (this.lease = { ...OPEN, run: args.run }); });
   closeLease = () => this.#call("closeLease", () => {
     if (this.lease.state === "open") this.lease = { ...this.lease, state: "closed", reason: "runner", minutesLeft: 0 };
@@ -113,7 +116,7 @@ const set = (change: Partial<StoreData>) => d.store.write({ ...d.store.read(), .
 const inRunFolder = (name: string) => join(d.runDir(run().id), name);
 const posts = () => order.filter((name) => ["rollback", "start", "stop"].includes(name));
 
-const RESET = ["rollback", "start", "waitForWorker", "probeWorker", "probeGateway"];
+const RESET = ["rollback", "start", "waitForWorker", "workerFiles", "probeWorker", "probeGateway"];
 
 describe("start", () => {
   test("a whole start calls everything in order and leaves a run that is on", async () => {
@@ -169,6 +172,7 @@ describe("start", () => {
     ["a lease that is open", "lease-open", () => { remote.lease = { ...OPEN, run: "0".repeat(12) }; }],
     ["a gateway that does not answer", "gateway-down", () => { remote.broken.set("leaseStatus", new SandboxError("gateway-down")); }],
     ["a gateway 36 days old", "gateway-stale", () => { remote.age = 36; }],
+    ["a gateway built from other files", "gateway-stale", () => { remote.filesOf.gateway = remote.filesOf.worker; }],
     ["a gateway with the other credential kind", "config-invalid", () => { remote.kind = "subscription"; }],
     ["a gateway that probes another device", "config-invalid", () => { remote.probe.host = "192.0.2.77"; }],
     ["a gateway that probes another port", "config-invalid", () => { remote.probe.port = 80; }],
@@ -197,6 +201,14 @@ describe("start", () => {
     for (const name of ["start", "put base.tar", "openLease", "startJob"]) expect(order).not.toContain(name);
     expect(run()).toMatchObject({ state: "failed", code: "reset-failed" });
     expect(d.store.read().failedInARow).toBe(1);
+  });
+  test("a worker built from other files stops the start before it gets anything, and the log says what to do", async () => {
+    remote.filesOf.worker = remote.filesOf.gateway;
+    await refuses(start(d, task, null), "tool-stale");
+    expect(order).not.toContain("openLease"); expect(order).not.toContain("put base.tar");
+    expect(host.vmStatus).toBe("stopped");
+    expect(run()).toMatchObject({ state: "failed", code: "tool-stale" });
+    expect(readFileSync(inRunFolder("runner.log"), "utf8")).toContain("the worker was built from other files than this checkout holds, so build it again");
   });
   test.each([["the worker's", "answered", "worker"], ["the gateway's", "answered", "gateway"], ["the worker's", "refused", "worker"], ["the gateway's", "refused", "gateway"]] as const)("%s probe that says %s stops the start before the lease", async (_name, word, which) => {
     remote.probes[which] = word;
