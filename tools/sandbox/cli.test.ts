@@ -362,7 +362,7 @@ describe("publish", () => {
     expect(read("helpers.log")).toBe("");
     const gh = lines("gh.jsonl"), auth = { args: ["auth", "token", "-u", "example-login"], right: false, any: false };
     const pulls = { args: ["api", "--method", "GET", `repos/${REPO}/pulls`, "-f", `head=Cringely:${BRANCH}`, "-f", "state=all", "--jq", ".[] | {number, state, base: .base.ref, head: .head.sha} | @json"], right: true, any: true };
-    expect(gh).toEqual([auth, auth, pulls, auth, pulls]);
+    expect(gh).toEqual([auth, pulls, auth, auth, pulls, auth, pulls]);
 
     // The publish tool runs from its own folder and finds a token by itself.
     const [tool, ...more] = lines("tool.jsonl"), body = join(state, "runs", RUN.id, "body.md");
