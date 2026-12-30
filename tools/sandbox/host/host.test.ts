@@ -601,6 +601,12 @@ test.each([
   expect(run).toMatchObject({ code: 1, out: "" });
   expect(run.has("token")).toBe(false);
 });
+test.each([["role", "role add"], ["user", "user add"]])("api-token makes no token when the %s cannot be made", (_what, verb) => {
+  const run = play("api-token.sh", "", `${PVEUM}eval "$(declare -f pveum | sed '1s/pveum/real_pveum/')"; pveum() { real_pveum "$@"; [ "$1 $2" != "${verb}" ]; }`, { "user.cfg": "" });
+  expect(run).toMatchObject({ code: 1, out: "", err: expect.stringContaining("could not be") });
+  expect(run.calls.filter((c) => c.includes("token") || c.includes("acl"))).toEqual([]);
+  expect(run.has("token")).toBe(false);
+});
 test("api-token --forget deletes the value and nothing else", () => {
   const run = play("api-token.sh", "--forget", PVEUM, { token: "x", other: "x" });
   expect(run).toMatchObject({ code: 0, err: "", calls: [] });
