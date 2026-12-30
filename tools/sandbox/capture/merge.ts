@@ -60,7 +60,8 @@ if (!loaded.ok) fail(loaded.reason);
 const shapes = paths.map((path, i) => shapeAt(path, i + 1));
 const merged = (Object.keys(FIELDS) as (keyof Shape)[]).map((field): [string, Names] => [field, mergeField(shapes.map((shape) => shape[field]))]);
 const strings = merged.flatMap(([field, value]) => [field, ...stringsIn(value)]);
-// The matcher misses a term in fullwidth letters or split by a hidden character that it does not strip.
+// No name that the client sends needs anything else. searched() below reads wide letters and hidden characters, but not a letter
+// of another alphabet that looks the same.
 const odd = strings.filter((text) => !/^[ -~]*$/.test(text));
 if (odd.length > 0) fail(`${odd.length} string(s) of the merged shape are not printable ASCII`);
 const terms = loaded.terms.flatMap(searched);
