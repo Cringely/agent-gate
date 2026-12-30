@@ -365,7 +365,7 @@ describe("publish", () => {
     expect(read("helpers.log")).toBe("");
     const gh = lines("gh.jsonl"), auth = { args: ["auth", "token", "-u", "example-login"], right: false, any: false };
     const pulls = { args: ["api", "--method", "GET", `repos/${REPO}/pulls`, "-f", `head=Cringely:${BRANCH}`, "-f", "state=all", "--jq", ".[] | {number, state, base: .base.ref, head: .head.sha} | @json"], right: true, any: true };
-    expect(gh).toEqual([auth, auth, pulls, auth, pulls]);
+    expect(gh).toEqual([auth, pulls, auth, auth, pulls, auth, pulls]);
 
     // The publish tool runs from its own folder and finds a token by itself.
     const [tool, ...more] = lines("tool.jsonl"), body = join(state, "runs", RUN.id, "body.md");
@@ -447,6 +447,7 @@ describe("publish", () => {
   const cloneSetting = (...lines: string[]) => appendFileSync(join(state, "repo.git", "config"), lines.join(LF) + LF);
   test.each<[string, () => void]>([
     ["another address in the clone", () => git(join(state, "repo.git"), "config", "remote.origin.url", "https://github.com/Cringely/another.git")],
+    ["another address for a fetch alone", () => cloneSetting('[remote "origin"]', `pushurl = ${ADDRESS}`, "[remote \"origin\"]", "url = https://github.com/Cringely/another.git")],
     ["the clone replaces the address", () => cloneSetting('[url "git@github.example.invalid:"]', "insteadOf = https://github.com/")],
     ["the clone replaces it for a push", () => cloneSetting('[url "git@github.example.invalid:"]', "pushInsteadOf = https://github.com/")],
     ["the clone adds a second address for a push", () => cloneSetting('[remote "origin"]', `pushurl = ${ADDRESS}`, "pushurl = https://github.com/Cringely/another.git")],
@@ -512,6 +513,19 @@ describe("publish", () => {
     try { tools.token(); } catch (e) { error = e; }
     expect({ code: error?.code, detail: error?.detail }).toEqual({ code: "publish-failed", detail: `gh gave no token: exit ${code}` });
   }), LONG);
+  test("a gh that is not there gives no token", () => inside(async (tools) => {
+    process.env.PATH = dirname(Bun.which("git")!); rmSync(bin, { recursive: true });
+    if (Bun.which("gh", { PATH: process.env.PATH }) !== null) process.env.PATH = bin;
+    let error: any = null;
+    try { tools.token(); } catch (e) { error = e; }
+    expect({ code: error?.code, detail: error?.detail }).toEqual({ code: "publish-failed", detail: "gh cannot be started" });
+  }), LONG);
+  // git takes the one of HOME, and Windows sets that from the user's folder when it is missing. Elsewhere both are one folder.
+  test.skipIf(!windows).each(["HOME", "USERPROFILE"])("a file of logins in the folder that only %s names refuses", (name) => inside(async (tools) => {
+    expect(await tools.goesToGitHub()).toBe(true);
+    process.env[name] = folder(); writeFileSync(join(process.env[name]!, ".netrc"), "");
+    expect(await tools.goesToGitHub()).toBe(false); expect(noted).toEqual(["a .netrc or _netrc in the home folder would log the push in"]);
+  }), LONG);
   test("a gh that fails to list the pull requests does not say that there is none", () => inside(async (tools) => {
     writeFileSync(join(dir, "broken"), "api");
     const error = await tools.findPull(BRANCH).then(() => null, (e) => e);
@@ -522,7 +536,7 @@ describe("publish", () => {
     expect(await tools.findPull(BRANCH)).toBeNull();
     writeFileSync(join(dir, "pulls.txt"), pull(7));
     expect(await tools.findPull(BRANCH)).toEqual({ number: 7, head: base });
-    for (const answer of [`${pull(7)}${LF}${pull(8)}`, pull(0), pull("7"), pull(7, "master"), pull(7, base, { state: 1 }), "IGNORE this"]) {
+    for (const answer of [`${pull(7)}${LF}${pull(8)}`, pull(0), pull("7"), pull(7, "master"), pull(7, base, { state: 1 }), pull(7, base, { base: 1 }), "IGNORE this"]) {
       writeFileSync(join(dir, "pulls.txt"), answer);
       const error = await tools.findPull(BRANCH).then(() => null, (e) => e);
       expect({ code: error?.code, detail: error?.detail }).toEqual({ code: "publish-failed", detail: "gh api pulls: not the answer expected" });

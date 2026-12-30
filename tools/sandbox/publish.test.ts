@@ -133,7 +133,7 @@ const NOT_PUBLISHED = () => { expect(times("token")).toBe(0); expect(times("push
 describe("publish", () => {
   test("a whole one calls everything in order and leaves a published run", async () => {
     const line = await publish(d, tools);
-    expect(calls).toEqual(["toolState", "remoteHead master", "remoteHead branch", "gate", "checks", "toolState", "token", "push new", "remoteHead branch", "findPull", "toolState", "publishTool create", "findPull", "toolState"]);
+    expect(calls).toEqual(["toolState", "remoteHead master", "remoteHead branch", "gate", "checks", "findPull", "toolState", "token", "push new", "remoteHead branch", "findPull", "toolState", "publishTool create", "findPull", "toolState"]);
     const { commit, tree } = run();
     expect(run()).toMatchObject({ state: "published", code: "ok", pr: 7, gate: { changed: 1, added: 1, paths: ["docs/a.md"] } });
     expect(run().gate!.diffBytes).toBeGreaterThan(0);
@@ -200,6 +200,13 @@ describe("a refusal", () => {
     expect(times("checks")).toBe(0); NOT_PUBLISHED();
     expect(await codeOf(publish(d, tools))).toBe("run-failed");
   });
+  test("by a gate that broke or ran out of time is no failed run and can be repeated", async () => {
+    once("gate", () => async () => ({ ok: false, code: "patch-unreadable" }));
+    expect(await codeOf(publish(d, tools))).toBe("patch-unreadable");
+    expect(run()).toMatchObject({ state: "publishing", commit: null });
+    expect(store.read().failedInARow).toBe(2); expect(times("checks")).toBe(0); NOT_PUBLISHED();
+    expect(await codeOf(publish(d, tools))).toBe("ok");
+  });
   test("by the gate for a check file, which only the kept task names", async () => {
     returned({ "test/example.test.ts": `no check${LF}` });
     expect(await codeOf(publish(d, tools))).toBe("check-file-changed");
@@ -238,7 +245,7 @@ describe("a repeat", () => {
     expect(times("checks")).toBe(1); expect(times("push")).toBe(1); expect(times("publishTool create")).toBe(1); expect(pulls).toHaveLength(1);
   };
   test("after a crash behind the push makes one push and one pull request", async () => {
-    once("findPull", () => async () => { throw new Error("the process died"); });
+    once("push", (usual) => async (...args) => { const done = await usual(...args); once("findPull", () => async () => { throw new Error("the process died"); }); return done; });
     expect(await codeOf(publish(d, tools))).toBe("error: the process died");
     expect(run().state).toBe("publishing");
     const { commit } = run();
@@ -259,7 +266,18 @@ describe("a repeat", () => {
     tools.findPull = async () => { throw new SandboxRefusal("unknown-pr"); };
     if (isGone) git(far, "update-ref", "-d", `refs/heads/${BRANCH}`);
     expect(await codeOf(publish(d, tools))).toBe("unknown-pr");
-    expect(times("checks")).toBe(1); expect(times("push")).toBe(1); expect(times("publishTool")).toBe(1);
+    expect(times("push")).toBe(1); expect(times("publishTool")).toBe(1);
+  });
+  // gh gets the token with each question.
+  test("asks for the pull request only after the gate and the checks, also when a crash took the commit off the file", async () => {
+    once("token", () => () => { throw new SandboxError("publish-failed", "gh gave no token"); });
+    expect(await codeOf(publish(d, tools))).toBe("error: publish-failed");
+    for (const commit of [run().commit, null]) {
+      change({ commit }); calls.length = 0;
+      once("findPull", () => async () => { calls.push("findPull"); throw new SandboxRefusal("unknown-pr"); });
+      expect(await codeOf(publish(d, tools))).toBe("unknown-pr");
+      expect(calls).toEqual(["toolState", "remoteHead master", "remoteHead branch", "gate", "checks", "findPull"]);
+    }
   });
   test("after a refusal before the push runs the gate and the checks again, because nothing is public yet", async () => {
     once("token", () => () => { throw new SandboxError("publish-failed", "gh gave no token"); });
@@ -510,6 +528,10 @@ describe("the push", () => {
     git(clone(), "config", "remote.origin.url", `https://github.com/${REPO}.git`);
     rmSync(join(d.borrowed.toolClone, "core", "claude", "hooks", "pre-push"));
     expect(await real.goesToGitHub()).toBe(false); expect(noted).toEqual(["git would push without the clone's pre-push"]);
+  });
+  test("a clone that has no origin does as well", async () => {
+    git(clone(), "config", "--remove-section", "remote.origin");
+    expect(await real.goesToGitHub()).toBe(false); expect(noted).toEqual(["git does not say where origin leads"]);
   });
   // The hook looks for the names in the home folder, which must not be the one of whoever runs the tests.
   async function push(id: string, isNew = true): Promise<boolean> {

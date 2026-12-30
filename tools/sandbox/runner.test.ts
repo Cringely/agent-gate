@@ -295,7 +295,7 @@ describe("start", () => {
     const logged = readFileSync(join(d.config.paths.stateDir, "runner.log"), "utf8");
     expect(logged).toEndWith(`Z the task holds a listed name or email${LF}`); expect(`${logged}${error.stack}`).not.toMatch(/zebulon|quince/i);
   }, 60_000);
-  test.each([["identity", "task-invalid", "the task holds a listed name or email"], ["term", "task-invalid", "the task holds a listed term"], ["canary-missed", "canary-missed", "the hooks could not search the task: canary-missed"], ["check-setup", "check-setup", "the hooks could not search the task: check-setup"]] as const)(
+  test.each([["identity", "task-invalid", "the task holds a listed name or email"], ["term", "task-invalid", "the task holds a listed term"], ["secret", "task-invalid", "the task holds a listed token"], ["canary-missed", "canary-missed", "the hooks could not search the task: canary-missed"], ["check-setup", "check-setup", "the hooks could not search the task: check-setup"]] as const)(
     "a search of the task that ends with %s refuses with %s before anything is fetched or saved", async (said, code, words) => {
       d.checkTexts = async () => { throw new SandboxRefusal(said); }; let isFetched = false;
       d.repo = { export: async () => { isFetched = true; throw new Error("fetched"); } };
@@ -528,7 +528,7 @@ describe("the repository a run starts from", () => {
   test("git gets no token from the environment and may not prompt", async () => {
     // An address of this form has git start a command that sees its environment. The clone's file names one, and the user's one must not count.
     const at = folder(), home = folder(), script = join(home, "ssh.sh"), seen = join(home, "env.txt"), slashes = (path: string) => path.replaceAll("\\", "/");
-    writeFileSync(script, `env > '${slashes(seen)}'${LF}exec git upload-pack '${slashes(shared.dir)}'${LF}`);
+    writeFileSync(script, `[ "$1" = git@example.invalid ] || exit 1${LF}env > '${slashes(seen)}'${LF}exec git upload-pack '${slashes(shared.dir)}'${LF}`);
     writeFileSync(join(home, ".gitconfig"), `[core]${LF}sshCommand = false${LF}[url "nowhere.invalid:"]${LF}insteadOf = git@example.invalid:${LF}`);
     expect(Bun.spawnSync(["git", "init", "-q", "--bare", join(at, "repo.git")], { env: childEnv(process.env) }).exitCode).toBe(0);
     appendFileSync(join(at, "repo.git", "config"), `[core]${LF}sshCommand = sh '${slashes(script)}'${LF}[ssh]${LF}variant = simple${LF}`);
@@ -814,7 +814,6 @@ describe("a task file", () => {
     ["a title that closes an issue", (t) => { t.title = "docs: fix #12"; }], ["a title that closes one elsewhere", (t) => { t.title = "Resolves owner/example#3"; }], ["a reason that closes an issue", (t) => { t.why = "This closed https://github.com/owner/example/issues/4"; }],
     // GitHub and the publish tool read these as well, and the body holds the command.
     ["a reason that closes an issue over two lines", (t) => { t.why = `This fixes${LF}#12`; }], ["a title that closes an issue in the old form", (t) => { t.title = "docs: fix GH-12"; }], ["a reason with a wide number sign", (t) => { t.why = `Fixes ${String.fromCharCode(0xff03)}12`; }],
-    ["a command that closes an issue", (t) => { t.check.command = ["bun", "test", "-t", "fixes #12"]; }], ["a command that closes one with two words", (t) => { t.check.command = ["echo", "fixes", "#12"]; }],
     // The title is the message of the pushed commit, so an address in it would be public before the publish tool looks.
     ...[["an email address", "someone@example.org"], ["an address in brackets", "<someone@example.org>"], ["an address without a dot", "root@example"], ["an address in quotes", '"some one"@example.org'],
       ["a wide sign in an address", `someone${String.fromCharCode(0xff20)}example.org`], ["a small sign in an address", `someone${String.fromCharCode(0xfe6b)}example.org`],
@@ -826,10 +825,10 @@ describe("a task file", () => {
     ["a reason with an attribution line", (t) => { t.why = `Missing.${LF}> co-authored-by : Someone`; }], ["a reason with a session line", (t) => { t.why = `Missing.${LF}Claude-Session: 1`; }],
     ["a reason with a generator line", (t) => { t.why = `Missing.${LF}* Generated with a tool`; }], ["a reason with a generator line in wide letters", (t) => { t.why = `${String.fromCharCode(0xff27)}enerated with a tool`; }],
     ["a reason with a generator line that ends in an accent", (t) => { t.why = `Generated with${String.fromCharCode(0x308)}`; }],
-    ["a reason with a session link", (t) => { t.why = "See https://claude.ai/code/session_1 for more."; }], ["a reason with a session link in capitals", (t) => { t.why = "See HTTPS://CLAUDE.AI/CODE/SESSION_1 for more."; }], ["a command with a session link", (t) => { t.check.command = ["echo", "claude.ai/code/session_1"]; }], ["a command that names a generator", (t) => { t.check.command = ["generated", "with", "x"]; }],
+    ["a reason with a session link", (t) => { t.why = "See https://claude.ai/code/session_1 for more."; }], ["a reason with a session link in capitals", (t) => { t.why = "See HTTPS://CLAUDE.AI/CODE/SESSION_1 for more."; }],
     ...[["the replacement character", 0xfffd], ["half a character", 0xd800]].flatMap(([what, code]): [string, (t: any) => void][] => {
       const text = `a${String.fromCharCode(code as number)}b`;
-      return [[`a title with ${what}`, (t) => { t.title = text; }], [`a reason with ${what}`, (t) => { t.why = text; }], [`a command with ${what}`, (t) => { t.check.command = [text]; }]];
+      return [[`a title with ${what}`, (t) => { t.title = text; }], [`a reason with ${what}`, (t) => { t.why = text; }]];
     }),
     ["a reason of 601 characters", (t) => { t.why = "x".repeat(601); }], ["a reason with a hidden character", (t) => { t.why = `a${String.fromCharCode(0x200b)}b`; }], ["no reason", (t) => { t.why = " "; }], ["no prompt", (t) => { t.prompt = ""; }], ["a prompt that is no text", (t) => { t.prompt = 1; }],
     ["no command", (t) => { t.check.command = []; }], ["a command word with a line break", (t) => { t.check.command = ["bun", `a${LF}b`]; }], ["a command that is one text", (t) => { t.check.command = "bun test"; }],
@@ -842,6 +841,17 @@ describe("a task file", () => {
     ["bun", "test", "./tests/unit/"], ["bun", "test", "./tests/unit/deep/"],
     ["sh", "./test/run.sh"], ["bash", "./test/run.sh", "--fast", "name=1", "./test/a.test.ts"], ["bun", "./test/a.test.ts"], ["pwsh", "-NoProfile", "-File", "./tests/unit/x.ps1"],
   ].map((command) => [command.join(" "), command] as const))("with the command %s is taken", (_words, command) => expect(checked(command)).not.toThrow());
+  // Each starts only listed files, so it is the words that refuse. A line that names its generator or its author cannot stand in a
+  // command, because that is one line and begins with a program.
+  test.each([
+    ["an issue to close in a file's name", "./test/fixes #12.sh", "./test/fixes 12.sh"], ["a session link", "./claude.ai/code/session_1.sh", "./claude.ai/code/session-1.sh"],
+    ["the replacement character", `./test/a${String.fromCharCode(0xfffd)}b.sh`, "./test/ab.sh"], ["half a character", `./test/a${String.fromCharCode(0xd800)}b.sh`, "./test/ab.sh"],
+  ])("with %s in its command refuses, and is taken without", (_what, word, clean) => {
+    expect(checked(["sh", word], [word.slice(2)])).toThrow("task-invalid"); expect(checked(["sh", clean], [clean.slice(2)])).not.toThrow();
+  });
+  test("with a command that closes an issue in two words refuses, and is taken without", () => {
+    expect(checked(["sh", "./test/run.sh", "fixes", "GH-12"])).toThrow("task-invalid"); expect(checked(["sh", "./test/run.sh", "fixes", "GH12"])).not.toThrow();
+  });
   // Each of these runs, or could run, a file that the worker may have written.
   test.each([
     ["bun test, which runs every test", ["bun", "test"]], ["bun test with options only", ["bun", "test", "--bail"]], ["a name without ./, which is a filter", ["bun", "test", "test/a.test.ts"]],
