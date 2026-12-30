@@ -306,8 +306,8 @@ test("the worker takes only the runner's key, and sshd takes nothing but keys", 
   const script = copy(undefined, { "runner.pub": RUNNER });
   const lock = (sshd: string) => bash("-c", `. '${script}'; install() { echo "install $*" | sed 's|${dir}|DIR|'; mkdir -p "\${!#}"; }; sshd() { echo "sshd $*"; ${sshd}; }; lock_ssh '${dir}/sshd.conf' '${dir}/ssh' '${dir}/run'; echo locked`);
   expect(lock("true")).toEqual({ code: 0, out: "install -d -m 700 DIR/ssh\ninstall -d DIR/run\nsshd -t\nlocked\n", err: "" });
-  if (process.platform !== "win32") expect(statSync(`${dir}/ssh/authorized_keys`).mode & 0o777).toBe(0o600);
   expect(readFileSync(`${dir}/ssh/authorized_keys`, "utf8")).toBe(`${key(2)}\n`);
+  if (process.platform !== "win32") expect(statSync(`${dir}/ssh/authorized_keys`).mode & 0o777).toBe(0o600);
   expect(readFileSync(`${dir}/sshd.conf`, "utf8").trim().split("\n")).toEqual(["PasswordAuthentication no", "KbdInteractiveAuthentication no", "PermitRootLogin prohibit-password",
     "AllowUsers root", "AllowAgentForwarding no", "AllowTcpForwarding no", "X11Forwarding no"]);
   expect(lock("false")).toMatchObject({ code: 1, out: expect.stringMatching(/sshd -t\n$/) });
@@ -386,8 +386,9 @@ function switchSsh(journal: string, sshd = "true") {
   const dir = mkdtempSync(join(tmpdir(), "switch-"));
   folders.push(dir);
   const at = dir.replaceAll("\\", "/");
+  writeFileSync(join(dir, "journalctl"), "");
   const run = gate(`sleep() { :; }; sshd() { ${sshd}; }; systemctl() { echo "$*" >> '${at}/systemctl'; }; journalctl() { echo "$*" >> '${at}/journalctl'; local head='Jan 01 00:00:00 h sshd[1]: '; [[ "$*" != *"--output=cat"* ]] || head=; ${journal}; }; switch_ssh '${at}/sshd.conf' '${at}/keys' '${at}/run'; echo switched`);
-  return { ...run, kept: existsSync(join(dir, "sshd.conf")), systemctl: readFileSync(join(dir, "systemctl"), "utf8"), journalctl: existsSync(join(dir, "journalctl")) ? readFileSync(join(dir, "journalctl"), "utf8") : "" };
+  return { ...run, kept: existsSync(join(dir, "sshd.conf")), systemctl: readFileSync(join(dir, "systemctl"), "utf8"), journalctl: readFileSync(join(dir, "journalctl"), "utf8") };
 }
 // ssh.socket reads the new address only after both steps before its start. Without them sshd stays on every address.
 const RESTART = "daemon-reload\nstop ssh.socket ssh.service\nstart ssh.socket\n";
