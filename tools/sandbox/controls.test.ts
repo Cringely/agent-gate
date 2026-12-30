@@ -38,10 +38,17 @@ test("the register has one row for each control", () => expect(rows.map(({ cells
 
 // GitHub goes by the last line that fits, so a later or deeper one could take the owner away again. The publish tool refuses a
 // pattern that does not begin with a slash or that holds a wildcard, so such a line counts as one that fits.
+const entries = lines(".github/CODEOWNERS").filter((line) => !line.startsWith("#")).map((line) => line.trim().split(/\s+/));
 test("the sandbox's own folder has a code owner, and no other line speaks about it", () => {
-  const entries = lines(".github/CODEOWNERS").filter((line) => !line.startsWith("#")).map((line) => line.trim().split(/\s+/));
   const own = "/tools/sandbox/";
   expect(entries.filter(([pattern]) => !/^\/[A-Za-z0-9._/-]+$/.test(pattern!) || own.startsWith(pattern!) || pattern!.startsWith(own))).toEqual([[own, "@Cringely"]]);
+});
+
+// So that a control cannot move to a place where the reviewer App's approval is enough.
+test("every file in the register has a code owner", () => {
+  const isOwned = (path: string) => entries.some(([pattern, owner]) => owner === "@Cringely" && (pattern!.endsWith("/") ? `/${path}`.startsWith(pattern!) : `/${path}` === pattern));
+  expect(isOwned("elsewhere/gate.ts")).toBe(false);
+  expect(rows.flatMap(({ cells }) => [...paths(cells[2]!), ...paths(cells[3]!)]).filter((path) => !isOwned(path))).toEqual([]);
 });
 
 // An agent that coordinates reads this before it destroys a machine, so the text may not claim an OK that nobody gave.
