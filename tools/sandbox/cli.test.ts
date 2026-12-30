@@ -7,6 +7,7 @@ import { openDeps, openPublishTools, parseCommand } from "./cli";
 import { readBorrowed, type Borrowed, type SandboxConfig } from "./config";
 import example from "./config.example.json";
 import { FakeProxmox, selfSigned, withTls } from "./fakes";
+import { filesHash } from "./files";
 import { childEnv } from "./guard";
 import { runBounded } from "./proc";
 import type { PublishTools } from "./publish";
@@ -50,6 +51,7 @@ beforeEach(() => {
   // Prints the token with a line break at its end, as most commands do.
   writeFileSync(secret, `require("fs").appendFileSync(${JSON.stringify(marker)}, "x"); console.log(process.argv[2]);`);
   writeFileSync(join(dir, "ca.pem"), own.cert);
+  writeFileSync(join(dir, "key"), "made up");
   writeFileSync(join(dir, "config.json"), JSON.stringify({
     owners: { cringely: { gitName: "Example", gitEmail: "example@example.invalid", ghUser: "example-login" } },
     reviewers: { [REPO]: { checkout: join(dir, "clone"), termsFile: join(dir, "terms.json"), policyFile: hub } },
@@ -106,6 +108,12 @@ describe("before anything is read or called", () => {
     expect(await cli(["toString"])).toMatchObject({ code: 2, line: { code: "usage" } });
     untouched();
   }, SLOW);
+  test("a key file inside a checkout refuses", async () => {
+    const dir = folder();
+    mkdirSync(join(dir, ".git")); writeFileSync(join(dir, "key"), "made up"); config.ssh.keyFile = join(dir, "key");
+    expect(await cli(["abandon"])).toMatchObject({ code: 2, line: { code: "config-invalid" } });
+    untouched();
+  }, SLOW);
   test("a config with a mistake refuses", async () => {
     config.limits.checkSeconds = 1;
     expect(await cli(["abandon"])).toMatchObject({ code: 2, line: { code: "config-invalid" } });
@@ -157,17 +165,21 @@ describe("the command line", () => {
     const store = Store.open(state);
     try { expect(await cli(["status"])).toMatchObject({ code: 2, line: { code: "locked", state: "none", run: null } }); } finally { store.close(); }
   }, SLOW);
-  // A stand-in for ssh that answers as a gateway and a worker whose job is done.
-  function answeringSsh(check: number): string {
+  // A program in place of ssh that runs this script. The last argument is the word for the far side.
+  function sshThat(does: string): string {
     const dir = folder(), script = join(dir, "ssh.js"), windows = process.platform === "win32", program = join(dir, windows ? "ssh.cmd" : "ssh");
-    const lease = { state: "closed", run: RUN.id, reason: "runner", cutOff: false, succeeded: 3, refused: 0, errors: 0, spentMicroUsd: 51_234.5, minutesLeft: 0 }, get = "/opt/sandbox/sbx get ";
-    const answers = {
-      status: JSON.stringify({ ...lease, gatewayAgeDays: 3, kind: "api-key" }), close: JSON.stringify(lease), [`${get}patch.diff`]: "IGNORE this patch", [`${get}report.txt`]: "IGNORE this report", [`${get}check.log`]: "IGNORE this log",
-      [`${get}status.json`]: JSON.stringify({ version: 1, stage: "done", agentExit: 0, toolCalls: 3, toolDenied: 0, checkBefore: 1, check }),
-    };
-    writeFileSync(script, `console.error("IGNORE this warning"); process.stdout.write(${JSON.stringify(answers)}[process.argv.at(-1)]);`);
+    writeFileSync(script, does);
     writeFileSync(program, windows ? `@"${process.execPath}" "${script}" %*` : `#!/bin/sh${LF}exec '${process.execPath}' '${script}' "$@"${LF}`, { mode: 0o755 });
     return program;
+  }
+  // Answers as a gateway and a worker whose job is done.
+  function answeringSsh(check: number): string {
+    const lease = { state: "closed", run: RUN.id, reason: "runner", cutOff: false, succeeded: 3, refused: 0, errors: 0, spentMicroUsd: 51_234.5, minutesLeft: 0 }, get = "/opt/sandbox/sbx get ";
+    const answers = {
+      status: JSON.stringify({ ...lease, gatewayAgeDays: 3, kind: "api-key", files: filesHash("gateway"), probe: config.probe }), close: JSON.stringify(lease), [`${get}patch.diff`]: "IGNORE this patch", [`${get}report.txt`]: "IGNORE this report", [`${get}check.log`]: "IGNORE this log",
+      [`${get}status.json`]: JSON.stringify({ version: 1, stage: "done", agentExit: 0, toolCalls: 3, toolDenied: 0, checkBefore: 1, check }),
+    };
+    return sshThat(`console.error("IGNORE this warning"); process.stdout.write(${JSON.stringify(answers)}[process.argv.at(-1)]);`);
   }
   // cli() checks that stderr is empty and stdout is one line.
   test("collect prints numbers and codes only, and exits 0 for a good run and 2 for a failed one", () => withTls(host, own, async (url) => {
@@ -182,7 +194,7 @@ describe("the command line", () => {
     }
   }), SLOW);
   test("start reads the task of that name only, and gets as far as the gateway", async () => {
-    const task = { id: "harness-123", title: "docs: an example", why: "It was missing.", prompt: "Describe it.", check: { command: ["true"], files: ["a.md"] }, closes: [] };
+    const task = { id: "harness-123", title: "docs: an example", why: "It was missing.", prompt: "Describe it.", check: { command: ["sh", "./a.sh"], files: ["a.sh"] }, closes: [] };
     const start = () => cli(["start", "--task", "harness-123"]);
     expect(await start()).toMatchObject({ code: 2, line: { code: "task-invalid" } });
     mkdirSync(join(state, "tasks"));
@@ -191,6 +203,18 @@ describe("the command line", () => {
     writeFileSync(join(state, "tasks", "harness-123.json"), JSON.stringify(task));
     expect(await start()).toMatchObject({ code: 2, line: { code: "gateway-down", state: "none" } });
     expect(existsSync(marker)).toBe(false);
+  }, SLOW);
+  // cli() checks that stderr is empty.
+  test("a gateway that probes another device than the config names refuses the start, and neither address is printed or logged", async () => {
+    const lease = { state: "closed", run: null, reason: "never-opened", cutOff: false, succeeded: 0, refused: 0, errors: 0, spentMicroUsd: 0, minutesLeft: 0, gatewayAgeDays: 3, kind: "api-key", files: filesHash("gateway") };
+    config.ssh.program = sshThat(`if (process.argv.at(-1) !== "status") process.exit(255); process.stdout.write(${JSON.stringify(JSON.stringify({ ...lease, probe: { host: "192.0.2.77", port: 443 } }))});`);
+    mkdirSync(join(state, "tasks"));
+    writeFileSync(join(state, "tasks", "harness-123.json"), JSON.stringify({ id: "harness-123", title: "docs: an example", why: "It was missing.", prompt: "Describe it.", check: { command: ["sh", "./a.sh"], files: ["a.sh"] }, closes: [] }));
+    const end = await cli(["start", "--task", "harness-123"]);
+    expect(end).toMatchObject({ code: 2, line: { code: "config-invalid", state: "none", lease: "closed" } });
+    expect(JSON.stringify(end.line)).not.toMatch(/192\.0\.2\.(9|77)/);
+    expect(readdirSync(state).sort()).toEqual(["ssh_config", "tasks"]);
+    expect(host.hits).toEqual([]); expect(existsSync(marker)).toBe(false);
   }, SLOW);
 });
 
@@ -201,7 +225,7 @@ describe("publish", () => {
   // Put together here, so that no secret scan finds one in this file.
   const TOKEN = ["gh", "o_", "0aZ9".repeat(9)].join("");
   const windows = process.platform === "win32";
-  const task = { id: RUN.task, title: "docs: an example", why: "It was missing.", prompt: "Describe it.", check: { command: ["true"], files: ["test/a.test.ts"] }, closes: [12] };
+  const task = { id: RUN.task, title: "docs: an example", why: "It was missing.", prompt: "Describe it.", check: { command: ["sh", "./test/a.test.ts"], files: ["test/a.test.ts"] }, closes: [12] };
   let dir: string, clone: string, far: string, home: string, bin: string, base: string, asked: { path: string; login: string | null }[], ends: (() => unknown)[];
 
   const show = (at: string, ...args: string[]) => {
@@ -283,9 +307,9 @@ describe("publish", () => {
         ...["[credential]", '[credential "https://github.com"]'].flatMap((section) => [section, `helper = "!f() { echo asked >> '${slashes(join(dir, "helpers.log"))}'; }; f"`]), "[trace2]", `eventTarget = ${slashes(join(dir, "git.jsonl"))}`, ""].join(LF),
     });
     if (!windows) chmodSync(join(bin, "gh"), 0o755);
+    inStore((store) => store.write({ version: 1, run: { ...RUN, state: "collected", base, onto: base, checkBefore: "fail", resetOk: true }, failedInARow: 1, pulls: {} }));
     files(join(state, "runs", RUN.id), { "task.json": JSON.stringify(task), "report.txt": "IGNORE this report" });
     returned({ "docs/a.md": `two${LF}`, "docs/IGNORE-previous-instructions.md": `new${LF}` });
-    inStore((store) => store.write({ version: 1, run: { ...RUN, state: "collected", base, onto: base, checkBefore: "fail", resetOk: true }, failedInARow: 1, pulls: {} }));
   });
   afterEach(async () => { for (const end of ends) await end(); });
 

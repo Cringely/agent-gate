@@ -8,7 +8,7 @@ import type { Code } from "./codes";
 import type { Borrowed } from "./config";
 import { SandboxRefusal } from "./errors";
 import { stripHidden } from "./gate/gate";
-import { childEnv, containsTerm, loadTerms } from "./guard";
+import { childEnv, containsTerm, holdsToken, loadTerms } from "./guard";
 import { isRecord } from "./json";
 import { runBounded } from "./proc";
 
@@ -29,17 +29,6 @@ const WORDS: readonly [string, Code][] = [
   ["commit-msg: refused.", "attribution"],
 ];
 type Said = Code | "unexplained";   // "ok", the class of the hit, or a refusal without any of these words
-
-// The patterns of pre-commit there, lines 305 to 309. The one token that hook allows, an example key from AWS's
-// documentation, is refused here.
-const TOKEN_RE = new RegExp([
-  /gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,}|(AKIA|ASIA)[0-9A-Z]{16}/,
-  /xox[baprs]-[A-Za-z0-9-]{10,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}/,
-  /AIza[0-9A-Za-z_-]{35}|(sk|rk)_live_[0-9A-Za-z]{24,}|npm_[A-Za-z0-9]{36}|ops_eyJ[A-Za-z0-9+\/=_-]{20,}/,
-  /-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY( BLOCK)?-----\r?$/,
-  /-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY( BLOCK)?-----\\n[A-Za-z0-9+\/=]{20,}/,
-].map((part) => part.source).join("|"), "m");
-export const holdsToken = (text: string): boolean => TOKEN_RE.test(stripHidden(text));
 
 // The pattern of tools/pr-review/premerge.ts in agent-harness-core. runner.ts checks a task with a wider one.
 const CLOSING_KEYWORD_RE =

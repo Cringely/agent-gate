@@ -15,11 +15,13 @@ base() { git -C "$repo" --git-dir="$run/base.git" --work-tree="$repo" -c core.au
 # A oneshot unit, because for any other type systemd counts an end by SIGTERM, SIGHUP or SIGINT as a success.
 # RuntimeMaxSec does nothing for a oneshot, so the limit is TimeoutStartSec. Without the switch for the environment,
 # systemd would put its own values in place of every $ in the command.
-# PrivateTmp, so the agent cannot leave a file in /tmp that changes how the check runs and is not in the patch.
+# PrivateTmp, so the agent cannot leave a file in /tmp that changes how the check runs and is not in the patch. The same
+# goes for shared memory and message queues, and for the other two folders that everybody may write to. A minus means
+# that the folder may be missing.
 as() {
   local user=$1 limit=$2 dir=$3; shift 3
   systemd-run --quiet --wait --pipe --collect --service-type=oneshot --expand-environment=no --uid="$user" --gid="$user" --working-directory="$dir" \
-    -p TimeoutStartSec="$limit" -p PrivateTmp=yes -E HOME="/home/$user" -E PATH=/usr/local/bin:/usr/bin:/bin -E LANG=C.UTF-8 -- "$@"
+    -p TimeoutStartSec="$limit" -p PrivateTmp=yes -p PrivateIPC=yes -p InaccessiblePaths=-/run/lock -p InaccessiblePaths=-/var/crash -E HOME="/home/$user" -E PATH=/usr/local/bin:/usr/bin:/bin -E LANG=C.UTF-8 -- "$@"
 }
 seed() { as "$1" 300 "$2" bash -c 'git init -q -b base . && git add -A --force . && git -c user.name=sandbox -c user.email=sandbox@example.invalid commit -q --no-verify -m base'; }
 
@@ -27,6 +29,8 @@ seed() { as "$1" 300 "$2" bash -c 'git init -q -b base . && git add -A --force .
 # Apart from run_check, so that a failure here stops the job and is never read as a check result.
 prepare_check() {
   local files
+  # PrivateTmp does not cover this folder, and what the agent left there is not in the patch either.
+  find /dev/shm -mindepth 1 -delete
   rm -rf /srv/check
   install -d -o check -g check /srv/check
   base archive "$1" | tar -x -C /srv/check
@@ -104,6 +108,7 @@ case "${1:-} ${2:-}" in
   "start ") systemd-run --quiet --unit=sandbox-job --collect /opt/sandbox/sbx job ;;
   "done ") if [ -f "$out/done" ]; then echo yes; else echo no; fi ;;
   "probe ") read -r host port < /opt/sandbox/probe.target; exec /usr/local/bin/bun /opt/sandbox/probe.ts "$host" "$port" ;;
+  "files ") cat /opt/sandbox/files.sha256 ;;
   "job ") job ;;
   *) echo unknown >&2; exit 2 ;;
 esac

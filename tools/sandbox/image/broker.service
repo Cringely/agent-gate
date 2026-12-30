@@ -13,6 +13,7 @@ RuntimeDirectoryMode=0750
 Restart=always
 RestartSec=2
 MemoryMax=700M
+LimitCORE=0
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

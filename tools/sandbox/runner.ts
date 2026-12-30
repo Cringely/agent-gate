@@ -3,14 +3,15 @@
 // run's folder for the operator, and only numbers and fixed words come back from here.
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import type { LeaseStatus } from "./broker/lease";
 import type { ProbeWord } from "./broker/probe";
 import type { Code } from "./codes";
 import { agentSeconds, type Borrowed, type SandboxConfig } from "./config";
 import { SandboxError, SandboxRefusal } from "./errors";
-import { hasHiddenCharacter, stripHidden } from "./gate/gate";
-import { childEnv } from "./guard";
+import { checkCommit, hasHiddenCharacter, stripHidden } from "./gate/gate";
+import { filesHash } from "./files";
+import { childEnv, containsTerm, holdsToken, loadTerms } from "./guard";
 import { hasRepeatedKey, hasShape, type Test } from "./json";
 import type { CoordinatorLine } from "./line";
 import { runBounded } from "./proc";
@@ -21,7 +22,7 @@ import type { PullRecord, RunRecord, Store } from "./store";
 import { parseJobStatus, verdict } from "./verdict";
 
 export interface Task { id: string; title: string; why: string; prompt: string; check: { command: string[]; files: string[] }; closes: number[] }
-export interface Export { base: string; onto: string; tar: Uint8Array; files: string[] }
+export interface Export { gitDir: string; base: string; onto: string; tar: Uint8Array; files: string[] }
 export interface RepoSource { export(branch: string | null): Promise<Export> }   // null: the default branch
 export interface Deps { config: SandboxConfig; borrowed: Borrowed; store: Store; proxmox: Pick<Proxmox, "rollback" | "start" | "stop">; remote: Remote; repo: RepoSource; homeProbe: () => Promise<ProbeWord>; feedback: (pr: number, head: string) => Promise<Uint8Array>; runDir: (run: string) => string }
 
@@ -53,6 +54,29 @@ const text = (accepts: (value: string) => boolean = () => true): Test => (value)
 const isPublishable = (value: string, never = NEVER_PUBLISHED) => ![value, value.normalize("NFKC")].some((form) => never.some((refused) => refused.test(form)));
 const oneLine = (value: string) => !value.includes("\n") && !hasHiddenCharacter(value);
 const list = (test: Test, min: number): Test => (value) => Array.isArray(value) && value.length >= min && value.every(test);
+
+// A listed file, or one in a listed folder, as "./<path>". The patch gate keeps both as they were, new files in the folder included.
+function isListed(word: string, files: string[]): boolean {
+  const path = word.slice(2);
+  return word.startsWith("./") && posix.normalize(path) === path && files.some((f) => (f.endsWith("/") ? path.startsWith(f) : path === f));
+}
+// These two change no choice of files. --preload and --config would load a file that no list holds.
+const TEST_OPTION = /^--(bail(=[1-9][0-9]{0,3})?|timeout=[1-9][0-9]{0,6})$/;
+// What may stand between a program and its script.
+const SCRIPT_RUNNERS: Record<string, string[]> = { sh: [], bash: [], bun: [], pwsh: ["-NoProfile", "-File"] };
+// Whether the command starts nothing but check files. The worker may write any other file, and one more test file in the same
+// process can end the run with success. What a listed script starts by itself is not seen here.
+function startsOnlyListed({ command: [program, ...words], files }: Task["check"]): boolean {
+  if (program === "bun" && words[0] === "test") {
+    const names = words.slice(1).filter((word) => !TEST_OPTION.test(word));
+    return names.length > 0 && names.every((name) => isListed(name, files));
+  }
+  if (!Object.hasOwn(SCRIPT_RUNNERS, program!)) return false;
+  const before = SCRIPT_RUNNERS[program!]!, script = words[before.length] ?? "";
+  // A word with a dot or a slash can name a file, so it has to be a listed one.
+  return before.every((word, i) => words[i] === word) && !script.endsWith("/") && isListed(script, files) &&
+    words.slice(before.length + 1).every((word) => /^[A-Za-z0-9=,_-]+$/.test(word) || isListed(word, files));
+}
 const CHECK = { command: list(text(oneLine), 1), files: list(text(oneLine), 1) } satisfies Record<keyof Task["check"], Test>;
 const TASK = {
   id: text((value) => /^[a-z0-9-]{1,40}$/.test(value)),
@@ -60,7 +84,7 @@ const TASK = {
   // This and the command go into the pull request's body.
   why: text((value) => value.length <= 600 && !hasHiddenCharacter(value) && isPublishable(value)),
   prompt: text(),
-  check: (value) => hasShape(value, CHECK) && isPublishable((value.command as string[]).join(" ")),
+  check: (value) => hasShape(value, CHECK) && startsOnlyListed(value as unknown as Task["check"]) && isPublishable((value.command as string[]).join(" ")),
   closes: list((value) => Number.isSafeInteger(value) && (value as number) > 0 && (value as number) <= MAX_ISSUE, 0),
 } satisfies Record<keyof Task, Test>;
 
@@ -114,7 +138,7 @@ export function openRepo(stateDir: string, address: string): RepoSource {
       const [base, onto = base] = (await git(["rev-parse", ...names.map(local)])).toString().trim().split("\n") as [string, string?];
       // With -z a name comes as it is, and each one ends in a zero.
       const files = (await git(["ls-tree", "-r", "--name-only", "-z", onto])).toString().split(String.fromCharCode(0)).slice(0, -1);
-      return { base, onto, tar: await git(["archive", "--format=tar", onto]), files };
+      return { gitDir: join(stateDir, "repo.git"), base, onto, tar: await git(["archive", "--format=tar", onto]), files };
     },
   };
 }
@@ -177,29 +201,55 @@ function newRun(task: Task, pr: number | null, pull: PullRecord | null, source: 
   };
 }
 
+// The worker and the model provider get the task, and its title, reason and command become public later.
+function refusePrivate(d: Deps, before: RunRecord | null, { id, title, why, prompt, check }: Task): void {
+  const list = loadTerms(d.borrowed.termsFile);
+  if (!list.ok) throw new SandboxRefusal("config-invalid");
+  // A blank or hidden character around a term must not hide the bare word.
+  const terms = list.terms.map((term) => stripHidden(term).trim());
+  // The pull request shows the command as one text.
+  if (![id, title, why, prompt, check.command.join(" "), ...check.files].some((text) => holdsToken(text) || terms.some((term) => containsTerm(text, term)))) return;
+  log(d, before, "the task holds a listed term or a token");
+  throw new SandboxRefusal("task-invalid");
+}
+
 // What image/sbx reads.
 function jobFile({ agent, limits }: SandboxConfig, { prompt, check }: Task): Uint8Array {
   return new TextEncoder().encode(JSON.stringify({ prompt, check, ...agent, checkSeconds: limits.checkSeconds, agentSeconds: agentSeconds(limits) }));
 }
 
 export async function start(d: Deps, task: Task, pr: number | null): Promise<CoordinatorLine> {
-  const { limits } = d.config, data = d.store.read();
+  const { limits, probe } = d.config, data = d.store.read();
   const lease = await d.remote.leaseStatus().catch(() => null);
   const answer = decide(data.run?.state ?? "none", lease?.state ?? "unreachable", "start");
   if (answer !== "go") throw new SandboxRefusal(answer);
   if (lease!.kind !== d.config.credentialKind) throw new SandboxRefusal("config-invalid");
-  if (lease!.gatewayAgeDays > MAX_GATEWAY_AGE_DAYS) throw new SandboxRefusal("gateway-stale");
+  // homeProbe shows below that the config's device is on. That says something about the gateway's silence only when the
+  // gateway calls the same one. The address is private, so the refusal does not say which part differs.
+  if (lease!.probe.host !== probe.host || lease!.probe.port !== probe.port) throw new SandboxRefusal("config-invalid");
+  // Neither machine changes when this checkout moves on, so a fix to the broker or to the job's script would not be in force.
+  if (lease!.gatewayAgeDays > MAX_GATEWAY_AGE_DAYS || lease!.files !== filesHash("gateway")) throw new SandboxRefusal("gateway-stale");
   if (data.failedInARow >= limits.maxFailedRuns) throw new SandboxRefusal("too-many-failures");
   const pull = pr === null ? null : data.pulls[String(pr)];
   if (pull === undefined) throw new SandboxRefusal("unknown-pr");
   // publish writes the pull request's text from the task, so another task may not take it over.
   if (pull !== null && pull.task !== task.id) throw new SandboxRefusal("task-invalid");
+  refusePrivate(d, data.run, task);
   const source = await d.repo.export(pull?.branch ?? null);
   if (pull !== null && source.onto !== pull.head) throw new SandboxRefusal("head-mismatch");   // somebody else pushed
   if (!task.check.files.every((f) => source.files.some((p) => (f.endsWith("/") ? p.startsWith(f) : p === f)))) throw new SandboxRefusal("task-invalid");
+  // The patch gate stops at the same things in the commit, but only after a run was paid for.
+  try {
+    checkCommit({ gitDir: source.gitDir, onto: source.onto, checkFiles: task.check.files });
+  } catch (error) {
+    log(d, data.run, "the patch gate would stop at the commit itself", error);
+    throw new SandboxRefusal("check-setup");
+  }
   // The device the gateway's probe will call. If it is silent from here too, "blocked" would prove nothing.
   if ((await d.homeProbe().catch(() => "blocked")) !== "answered") throw new SandboxRefusal("probe-target");
   const run = newRun(task, pr, pull, source);
+  // First of all, because a folder of a run without a store reads as a store that was deleted.
+  d.store.write(data);
   // Before the save, so that every run on file has its task.
   mkdirSync(d.runDir(run.id), { recursive: true });
   writeFileSync(join(d.runDir(run.id), "task.json"), JSON.stringify(task));
@@ -209,6 +259,10 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
     await d.proxmox.rollback();
     await d.proxmox.start();
     await d.remote.waitForWorker(WORKER_START_LIMIT_MS);
+    if ((await d.remote.workerFiles()) !== filesHash("worker")) {
+      log(d, run, "the worker was built from other files than this checkout holds, so build it again");
+      throw new SandboxRefusal("tool-stale");
+    }
     if ((await d.remote.probeWorker()) !== "blocked" || (await d.remote.probeGateway()) !== "blocked") throw new SandboxRefusal("probe-answered");
     await d.remote.put("base.tar", source.tar);
     await d.remote.put("task.json", jobFile(d.config, task));
@@ -230,12 +284,23 @@ async function giveUp(d: Deps, run: RunRecord, error: unknown): Promise<void> {
   saveFailed(d, { ...run, resetOk: false, lease: numbersOf(run, lease) }, codeOf(error));
 }
 
+// Whether the final check of a job can still be running after its lease has ended. The gateway does not say when that was, so the
+// check's time limit counts from the first collect that saw it, which is on file because every collect is a process of its own.
+function mayStillCheck(d: Deps, run: RunRecord): boolean {
+  const file = join(d.runDir(run.id), "budget-end-seen.txt");
+  try { writeFileSync(file, new Date().toISOString(), { flag: "wx" }); } catch {}   // there already
+  return Date.now() - Date.parse(readFileSync(file, "utf8")) < d.config.limits.checkSeconds * 1000;
+}
+
 export async function collect(d: Deps): Promise<CoordinatorLine> {
   const run = d.store.read().run!;   // there is one when the answer is "go"
   const view = await d.remote.leaseStatus().catch(() => null);
   const answer = decide(run?.state ?? "none", view?.state ?? "unreachable", "collect");
   if (answer !== "go") throw new SandboxRefusal(answer);
-  if (view!.state === "open" && !(await d.remote.jobDone())) throw new SandboxRefusal("still-running");
+  // The agent's last answer can use up the budget, and then only the patch and the final check are left to do, for which the job needs no
+  // lease. If the agent did want more, its next request was turned away and cutOff says so.
+  const isSpentWhole = view!.run === run.id && view!.reason === "budget" && !view!.cutOff;
+  if ((view!.state === "open" || (isSpentWhole && mayStillCheck(d, run))) && !(await d.remote.jobDone())) throw new SandboxRefusal("still-running");
 
   save(d, { ...run, state: "collecting" });
   const closed = await d.remote.closeLease();

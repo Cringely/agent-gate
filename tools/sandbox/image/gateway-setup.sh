@@ -14,7 +14,7 @@
 set -euo pipefail
 umask 022
 . "$(dirname "${BASH_SOURCE[0]}")/worker-setup.sh"   # for its functions, and for $here
-opt=/opt/broker
+opt=/opt/broker etc=/etc/sandbox-broker units=/etc/systemd/system
 gateway_names=(GATEWAY_HOME_IP HOME_PREFIX ROUTER RESOLVER WORKSTATION GATEWAY_SBX_IP SBX_PREFIX WORKER_IP BROKER_PORT PROBE_HOST PROBE_PORT)
 
 # A card's name ends in its PCI slot: ens18 on the machine type pc, enp2s18 on q35. Proxmox puts net0 in slot 18 and
@@ -43,8 +43,9 @@ network:
 END
 }
 
+# broker_config <credential kind> <hash of the files this machine is built from>
 broker_config() {
-  printf '{"listen":"%s","port":%s,"kind":"%s","builtAt":"%s"}\n' "$GATEWAY_SBX_IP" "$BROKER_PORT" "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf '{"listen":"%s","port":%s,"kind":"%s","builtAt":"%s","files":"%s"}\n' "$GATEWAY_SBX_IP" "$BROKER_PORT" "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2"
 }
 probe_config() { printf '{"host":"%s","port":%s}\n' "$PROBE_HOST" "$PROBE_PORT"; }
 
@@ -79,25 +80,30 @@ check_broker() {
 }
 
 install_broker() {
-  local file dir
+  local file dir hash
+  hash=$(files_hash gateway)
   dir=$(mktemp -d -p /var/tmp)
   install_bun "$dir"
-  install -d "$opt" /etc/sandbox-broker
+  install -d "$opt" "$etc"
   for file in "$here"/../broker/*; do
     case "$file" in *.test.ts) ;; *) install -m 644 "$file" "$opt/" ;; esac
   done
-  install -m 644 "$here/../json.ts" /opt/json.ts
-  broker_config "$1" > /etc/sandbox-broker/config.json
-  probe_config > /etc/sandbox-broker/probe.json
+  install -m 644 "$here/../json.ts" "$opt/../json.ts"
+  broker_config "$1" "$hash" > "$etc/config.json"
+  probe_config > "$etc/probe.json"
   check_broker "$dir/built"
   rm -rf "$dir"
-  install -m 644 "$here/broker.service" /etc/systemd/system/
+  install -m 644 "$here/broker.service" "$units/"
   systemctl enable broker
 }
 
+# A crash dump of the broker would put the credential on the disk. LimitCORE=0 in broker.service stops one only while
+# core_pattern names a file. Ubuntu's apport would make it a program again at the next boot.
+# set_kernel <sysctl file>
 set_kernel() {
-  printf '%s\n' net.ipv4.ip_forward=0 net.ipv6.conf.all.disable_ipv6=1 > /etc/sysctl.d/99-sandbox.conf
-  sysctl --quiet --load=/etc/sysctl.d/99-sandbox.conf
+  systemctl mask --quiet apport.service
+  printf '%s\n' net.ipv4.ip_forward=0 net.ipv6.conf.all.disable_ipv6=1 kernel.core_pattern=core > "$1"
+  sysctl --quiet --load="$1"
 }
 
 # Ubuntu's sshd gets its port from ssh.socket, which reads ListenAddress only when systemd reloads. A reload of sshd
@@ -143,7 +149,7 @@ main() {
   install_packages curl unzip ca-certificates
   add_gateway_users
   install_broker "$1"
-  set_kernel
+  set_kernel /etc/sysctl.d/99-sandbox.conf
   gateway_network | set_network
   # The file name sorts first, because sshd keeps the first value it reads and cloud-init may have written its own.
   switch_ssh /etc/ssh/sshd_config.d/00-sandbox.conf /etc/ssh/authorized_keys.d /run/sshd

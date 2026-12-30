@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # worker-setup.sh <api-key | subscription>
 # Turns a fresh Ubuntu 24.04 machine into the worker and shuts it down. Runs once, as root, while the machine is
-# still on the build network. The argument is the kind of credential the broker holds, and only decides which variable
-# holds the dummy here.
+# still on the build network. The argument is the kind of credential the broker holds, the same word that
+# gateway-setup.sh gets. It changes nothing here: the dummy is in ANTHROPIC_AUTH_TOKEN for both kinds.
 #
 # Needs tools/sandbox as it is in the repository, with three more files beside this script:
-#   worker.env    GATEWAY_SBX_IP, BROKER_PORT, WORKER_IP and SBX_PREFIX (a length, such as 24), one NAME=value a line.
+#   worker.env    GATEWAY_SBX_IP, BROKER_PORT, WORKER_IP, SBX_PREFIX (a length, such as 24) and HARNESS_SHA256 (of
+#                 harness.tar, taken where that file was made), one NAME=value a line.
 #   runner.pub    the runner's public SSH key
 #   harness.tar   git archive of agent-harness-core's master
 set -euo pipefail
@@ -38,6 +39,7 @@ read_env() {
     case "$name" in
       *_PORT) form='[1-9][0-9]{0,4}' most=65535 ;;
       *_PREFIX) form='[1-9][0-9]?' most=32 ;;
+      *_SHA256) form='[0-9a-f]{64}' ;;
       *_HOST) form='[A-Za-z0-9.-]{1,64}' ;;
       *) form="$octet(\.$octet){3}" ;;
     esac
@@ -48,6 +50,20 @@ read_env() {
 need_files() {
   local file
   for file in "$@"; do [ -s "$here/$file" ] || stop "$file is missing"; done
+}
+
+# files_hash <gateway | worker>: one hash over the repository's files that this machine is built from, which are on
+# <machine>.files. The machine keeps it, and the runner compares it with its own checkout. ../files.ts has the same
+# steps. Without the carriage returns, so that a checkout with Windows line ends gives the same.
+files_hash() {
+  local names name sum
+  need_files "$1.files"
+  mapfile -t names < <(tr -d '\r' < "$here/$1.files")
+  need_files "${names[@]/#/../}"
+  for name in "${names[@]}"; do
+    sum=$(tr -d '\r' < "$here/../$name" | sha256sum)
+    echo "${sum%% *} $name"
+  done | sha256sum | cut -d ' ' -f 1
 }
 
 # The comment behind a key may name a person or a machine, so it stays out of the image. A tab can stand before it.
@@ -73,14 +89,14 @@ fetch() {
   echo "$2  $3" | sha256sum --check --quiet - || stop "$1 is not the pinned file"
 }
 
-# managed_settings <credential kind> <broker address>
+# managed_settings <broker address>
+# The dummy stays in ANTHROPIC_AUTH_TOKEN, where claude.env has it. With CLAUDE_CODE_OAUTH_TOKEN the client sends the
+# OAuth beta itself, and the broker refuses that from the worker.
 managed_settings() {
-  local dummy=ANTHROPIC_AUTH_TOKEN
-  [ "$1" = api-key ] || dummy=CLAUDE_CODE_OAUTH_TOKEN
-  jq -n --rawfile env "$here/claude.env" --arg dummy "$dummy" --arg base "$2" '
+  jq -n --rawfile env "$here/claude.env" --arg base "$1" '
     [$env | splits("\n") | select(. != "") | capture("^(?<name>[A-Z0-9_]+)=(?<value>.*)$") // error("claude.env has a line that is no NAME=value")]
     | from_entries
-    | . as $all | del(.ANTHROPIC_AUTH_TOKEN) | .[$dummy] = $all.ANTHROPIC_AUTH_TOKEN | .ANTHROPIC_BASE_URL = $base
+    | .ANTHROPIC_BASE_URL = $base
     | {env: ., allowedProviders: ["customEndpoint"], skipWebFetchPreflight: true}'
 }
 
@@ -143,15 +159,17 @@ install_tools() {
 }
 
 # Neither has a password or sudo. sbx relies on nothing outliving the unit it runs them in, so the two ways around
-# that are closed: cron, and the user manager that anyone may ask logind to keep running.
+# that are closed: cron with at, and the user manager that anyone may ask logind to keep running.
 add_users() {
   local user
-  echo root > /etc/cron.allow
+  echo root | tee /etc/cron.allow > /etc/at.allow
   for user in agent check; do
     id "$user" > /dev/null 2>&1 || useradd --create-home --shell /bin/bash "$user"
     systemctl --quiet mask "user@$(id -u "$user").service"
   done
 }
+
+record_files() { files_hash worker > "$opt/files.sha256"; }
 
 install_job() {
   local file
@@ -159,6 +177,7 @@ install_job() {
   install -m 755 "$here/sbx" "$opt/"
   for file in claude.args preamble.txt ../broker/probe.ts; do install -m 644 "$here/$file" "$opt/"; done
   echo "$GATEWAY_SBX_IP 22" > "$opt/probe.target"
+  record_files
   # Nothing listens on port 1 here, so a refusal comes back. Shows that Bun runs and probe.ts stands on its own.
   [ "$(cd "$opt" && bun "$opt/probe.ts" 127.0.0.1 1)" = refused ] || stop "probe.ts does not work"
 }
@@ -177,18 +196,13 @@ install_payload() {
 
 write_settings() {
   local text
-  text=$(managed_settings "$1" "http://$GATEWAY_SBX_IP:$BROKER_PORT")
+  text=$(managed_settings "http://$GATEWAY_SBX_IP:$BROKER_PORT")
   install -d /etc/claude-code
   echo "$text" > /etc/claude-code/managed-settings.json
 }
 
-# Only the runner's key. The file name sorts first, because sshd keeps the first value it reads and cloud-init may
-# have written its own.
-lock_ssh() {
-  install -d -m 700 /root/.ssh
-  key_only runner.pub > /root/.ssh/authorized_keys
-  chmod 600 /root/.ssh/authorized_keys
-  cat > /etc/ssh/sshd_config.d/00-sandbox.conf << 'EOF'
+worker_sshd_file() {
+  cat << 'EOF'
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin prohibit-password
@@ -197,7 +211,15 @@ AllowAgentForwarding no
 AllowTcpForwarding no
 X11Forwarding no
 EOF
-  install -d /run/sshd
+}
+
+# lock_ssh <sshd file> <root's key folder> <sshd's run folder>: only the runner's key.
+lock_ssh() {
+  install -d -m 700 "$2"
+  key_only runner.pub > "$2/authorized_keys"
+  chmod 600 "$2/authorized_keys"
+  worker_sshd_file > "$1"
+  install -d "$3"
   sshd -t
 }
 
@@ -224,8 +246,10 @@ main() {
     exit 2
   fi
   read_pins
-  read_env worker.env GATEWAY_SBX_IP BROKER_PORT WORKER_IP SBX_PREFIX
+  read_env worker.env GATEWAY_SBX_IP BROKER_PORT WORKER_IP SBX_PREFIX HARNESS_SHA256
   need_files runner.pub harness.tar ../broker/probe.ts sbx claude.args claude.env preamble.txt
+  # It ends up beside the agent and shapes what it does, and it came here by hand.
+  echo "$HARNESS_SHA256  $here/harness.tar" | sha256sum --check - > /dev/null 2>&1 || stop "harness.tar is not the file that worker.env names"
   need_one_key runner.pub
   [ "$(id -u)" = 0 ] || stop "this needs root"
   check_cpu /proc/cpuinfo
@@ -234,9 +258,10 @@ main() {
   install_tools
   add_users
   install_job
-  write_settings "$1"
+  write_settings
   install_payload
-  lock_ssh
+  # The file name sorts first, because sshd keeps the first value it reads and cloud-init may have written its own.
+  lock_ssh /etc/ssh/sshd_config.d/00-sandbox.conf /root/.ssh /run/sshd
   network_file | set_network
   clean_up
   echo "OK the worker is built and shuts down now"
