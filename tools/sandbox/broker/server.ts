@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { isRecord } from "../json";
 import { LeaseError, parseOpen, type Lease } from "./lease";
 import { checkRequest, type Price, type Rules } from "./rules";
@@ -19,12 +20,15 @@ const READ_MS = 60_000;
 // Bun's own error page shows the error to the client, and it is on unless development is false.
 export const SERVER = { idleTimeout: 0, development: false, error: () => new Response(null, { status: 500 }) } as const;
 
-// Reads what gateway-setup.sh wrote, already parsed. Without an address Bun would listen on every card, the home
-// network's included, and without a port it would pick one.
+// The address that means every card, in all its spellings, the IPv6 form of the IPv4 one included. For text that isIP took.
+const EVERY_CARD = /^[0:.]+(ffff:[0:.]+)?(%.*)?$/i;
+
+// Reads what gateway-setup.sh wrote, already parsed. Without an address, or with the one above, Bun would listen on every
+// card, the home network's included. A name could turn into any address. Without a port Bun would pick one.
 export function parseConfig(value: unknown, rules: Rules): GatewayConfig {
   const { listen, port, kind, builtAt } = isRecord(value) ? value : {};
   const built = typeof builtAt === "string" ? Date.parse(builtAt) : NaN;
-  if (typeof listen !== "string" || listen === "" || !Number.isInteger(port) || (port as number) < 1 || (port as number) > 65535 ||
+  if (typeof listen !== "string" || isIP(listen) === 0 || EVERY_CARD.test(listen) || !Number.isInteger(port) || (port as number) < 1 || (port as number) > 65535 ||
     (kind !== "api-key" && kind !== "subscription") || Number.isNaN(built)) throw new Error("the gateway's config is not usable");
   if (kind === "subscription" && rules.oauthBeta === "") throw new Error("subscription mode needs oauthBeta in rules.json");
   return { listen, port: port as number, kind, builtAt: built };

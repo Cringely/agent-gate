@@ -314,12 +314,16 @@ test("a good gateway config is read, in either mode", () => {
   untouched = true;
   expect(parseConfig(CONFIG, RULES)).toEqual({ listen: "192.0.2.1", port: 8787, kind: "api-key", builtAt: Date.parse(CONFIG.builtAt) });
   expect(parseConfig({ ...CONFIG, kind: "subscription" }, RULES).kind).toBe("subscription");
+  for (const listen of ["10.0.0.0", "::1", "2001:db8::", "::ffff:192.0.2.1"]) expect(parseConfig({ ...CONFIG, listen }, RULES).listen).toBe(listen);
 });
 test.each([
   ["not an object", null],
   ["no address to listen on", { ...CONFIG, listen: undefined }],
   ["an empty address", { ...CONFIG, listen: "" }],
   ["an address that is not text", { ...CONFIG, listen: 1 }],
+  ["a name in place of an address", { ...CONFIG, listen: "localhost" }],
+  ["an address with a space", { ...CONFIG, listen: "192.0.2.1 " }],
+  ...["0.0.0.0", "0", "::", "::0", "0:0:0:0:0:0:0:0", "::0.0.0.0", "::%1", "::ffff:0.0.0.0", "::FFFF:0:0", "0:0:0:0:0:ffff::"].map((listen): [string, unknown] => [`${listen}, which means every address`, { ...CONFIG, listen }]),
   ["no port", { ...CONFIG, port: undefined }],
   ["port 0, which means any port", { ...CONFIG, port: 0 }],
   ["a port over the range", { ...CONFIG, port: 65536 }],
