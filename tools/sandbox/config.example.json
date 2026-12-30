@@ -6,7 +6,7 @@
   "proxmox": {
     "url": "https://<host>:8006",
     "node": "<node>",
-    "vmid": 100,
+    "vmid": 123456789,
     "tokenId": "<user>@pve!<token-name>",
     "caFile": "<absolute path>",
     "secretCommand": ["pwsh", "-NoProfile", "-File", "<absolute path>"]

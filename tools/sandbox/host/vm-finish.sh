@@ -42,7 +42,7 @@ main() {
   fi
   wait_firewall || stop "the firewall did not take up the machine's file"
   # On the first machine of a host this also shows whether Proxmox writes the settings the way host-watch.sh expects them.
-  FINISHING=1 quiet bash "$folder/$hook" "$id" pre-start || stop "the start check would not let this machine start, see host.log"
+  quiet bash "$folder/$hook" "$id" finish || stop "the start check would not let this machine start, see host.log"
 
   if [ "$1" = worker ]; then
     # After everything above, because the snapshot also holds the hardware.

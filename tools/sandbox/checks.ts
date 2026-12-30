@@ -8,7 +8,7 @@ import type { Code } from "./codes";
 import type { Borrowed } from "./config";
 import { SandboxRefusal } from "./errors";
 import { stripHidden } from "./gate/gate";
-import { childEnv, containsTerm, holdsToken, loadTerms } from "./guard";
+import { childEnv, containsTerm, holdsToken, loadTerms, plain } from "./guard";
 import { isRecord } from "./json";
 import { runBounded } from "./proc";
 
@@ -33,10 +33,6 @@ type Said = Code | "unexplained";   // "ok", the class of the hit, or a refusal 
 // The pattern of tools/pr-review/premerge.ts in agent-harness-core. runner.ts checks a task with a wider one.
 const CLOSING_KEYWORD_RE =
   /(close[sd]?|fix(e[sd])?|resolve[sd]?)[ \t]*:?[ \t]*(?:(?:[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)?#|https?:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/(?:issues|pull)\/)[0-9]+/i;
-
-// The text as the publish tool searches it for names: one plain blank for any white space, wide letters made plain and hidden
-// characters gone.
-const plain = (text: string) => stripHidden(text.normalize("NFKC")).replace(/\s+/g, " ").trim();
 
 const setup = () => new SandboxRefusal("check-setup");
 

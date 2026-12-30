@@ -228,6 +228,19 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: emptying the two folders before each check, because closing them takes less and nothing in a job needs them.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
 
+## 2026-12-29: the host scripts after a comparison with Proxmox's own code (agent-harness-core #236)
+
+- Choice: the watch, the start check and `vm-build.sh` want Proxmox's rule as the first one in the chain `FORWARD` of iptables, ip6tables and ebtables. Proxmox only looks whether it is there, so an accept of another program in front of it would let everything past while the firewall reads as running.
+- Rejected: looking for an accept only, because a jump to a chain with one does the same. Looking at other tables, because an accept there ends nothing but that table.
+- Accepted: a host on which another program puts a harmless rule first starts neither machine until that is changed.
+- Choice: every firewall file ends with a drop for each direction. The policy alone lets two kinds of ICMP through.
+- Choice: the host's table also drops what comes from one of the three firewall bridges and would leave by another interface, and what would come the other way. The input rule covers only what is for the host itself. In network namespaces such a packet was routed on before and is dropped now.
+- Choice: `start-check.sh` starts with an empty environment, and `vm-finish.sh` names a phase of its own, `finish`. Before, a variable in the caller's environment could switch off the question about the timer for a real start.
+- Choice: a stop gets 20 seconds before the kill, and one that fails counts as not stopped. A machine that is only starting holds back the stop and still reads as stopped.
+- Choice: `vm-build.sh` refuses while the runner's user or token has a right to anything but the worker, or is in a group. Rejected: looking for everybody's rights on `/` and on pools, because administrators have those.
+- Accepted: the runner's token can name another machine type for one start, and the check does not see that. No filter depends on it. Reading it from the running process afterward was not built for that reason.
+- Drafted by: worker agent. Decided by: coordinator for the outcome, worker agent for the form, as reversible defaults the operator may overturn.
+
 ## 2026-12-29: the runner's config is held to more than the plan lists (agent-harness-core #236)
 
 - Choice: beside the plan's rules, `config.ts` refuses a Proxmox address with a login, path or query, a host that begins with a hyphen, a path with a double quote, a token id that holds `=`, and hidden characters anywhere. A wrong config gives the code `config-invalid` and does not say which key.
@@ -284,7 +297,10 @@ One entry per consequential choice, written when the choice is made. Entries nam
 
 - Choice: the gateway's `status` holds the address and port that its probe calls, and `start` refuses with `config-invalid` when they are not the ones in the runner's config.
 - Why: the runner shows from the workstation that its device is on. A gateway that calls another one, such as a device that was replaced, reads `blocked` with or without a firewall, and the check then proved nothing.
+- Choice: `start` calls its own device twice, before the run is on file and again right before the gateway's probe. The second time a device that does not answer gives the run up with `probe-target`.
+- Why: the reset in between takes minutes, and a device that goes off in them makes `blocked` prove nothing. The early call stays, because it costs no run.
 - Rejected: sending the runner's pair to the gateway for each probe, because the runner's key could then make the gateway call any address it likes.
+- Accepted: a device that goes off in the seconds between the second call and the gateway's probe is not noticed.
 - Accepted: the status answer holds a private address. It reaches the runner's memory and nothing that the runner prints or logs.
 - Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
 
@@ -309,8 +325,9 @@ One entry per consequential choice, written when the choice is made. Entries nam
 
 - Choice: `start` refuses with `task-invalid` when the id, the title, the reason, the prompt, the command or a check file holds a listed term or a token of a known form. `runner.log` says that much and not the word.
 - Why: the worker and the model provider get the whole task, and its title, reason and command become public later. Nothing looked at any of it before.
+- Choice: each text is searched as it is and once more with one plain blank for any white space and wide letters made plain. A term of several words would otherwise pass when a line break stands in it.
 - Choice: a term list that cannot be read refuses with `config-invalid`, because a check that finds nothing would look like a clean task.
-- Rejected: a look for the listed names and emails as well. The operator's git hooks do that before a push, and this would be a second reader of their identity file. A code of its own, because the list of codes is fixed.
+- Rejected: a look for the listed names and emails as well. The operator's git hooks do that for the pushed commit, whose message is the title, and this would be a second reader of their identity file. No git hook sees the text of the pull request, where the reason stands, so the change that adds `publish` has to look for them there itself, before it pushes. A code of its own, because the list of codes is fixed.
 - Drafted by: coordinator. Decided by: coordinator for the refusal, worker agent for the log line and the code of a missing list, as reversible defaults the operator may overturn.
 
 ## 2026-12-29: the runner's key lies outside every checkout (agent-harness-core #236)
@@ -338,9 +355,10 @@ One entry per consequential choice, written when the choice is made. Entries nam
 
 ## 2026-12-29: an address from the network is no drift of the host (agent-harness-core #236)
 
-- Choice: the preflight lets the network pass when `ifquery` fails only over IPv6 addresses on cards set to `inet manual`, and the kernel marks each one `dynamic` or `mngtmpaddr`.
+- Choice: the preflight lets the network pass when `ifquery` fails only over IPv6 addresses on cards set to `inet manual`, and `ip` marks each one `dynamic` and, where it says who made an address, names `kernel_ra`.
 - Why: a card without an address of its own takes one from a router's announcement. No file says so, and `ifquery` fails the card for it, so a host in good order could never pass.
-- Rejected: turning IPv6 off on the card, because the preflight changes nothing and the host's network is not the sandbox's to change. Leaving out every card set to `manual`, because an address set by hand or a missing card would pass as well.
+- Rejected: turning IPv6 off on the card, because the preflight changes nothing and the host's network is not the sandbox's to change. Leaving out every card set to `manual`, because an address set by hand or a missing card would pass as well. The mark `mngtmpaddr` alone, because somebody can set that by hand, and every address from an announcement is `dynamic` too.
+- Accepted: where `ip` does not say who made an address, one that somebody set by hand with a lifetime looks the same and passes.
 - Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
 
 ## 2026-12-29: what counts as a proof that a hook works (agent-harness-core #236)

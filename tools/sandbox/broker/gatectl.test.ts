@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseGatectl, probeTarget } from "./gatectl";
@@ -32,5 +32,33 @@ test("the pair to probe is read anew each time, so that the status names the one
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+// The broker itself, with its two folders moved into the test's own. Only its socket is asked, so nothing leaves the machine.
+test("the running broker reads the pair anew for each status", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "broker-")).replaceAll("\\", "/"), socket = `${dir}/control.sock`, free = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } }), port = free.port;
+  free.stop(true);
+  cpSync(join(import.meta.dir, ".."), join(dir, "code"), { recursive: true, filter: (from) => !/[\\/](capture|gate|host|image)$|\.test\.ts$/.test(from) });
+  for (const file of ["main.ts", "gatectl.ts"]) {
+    const path = join(dir, "code", "broker", file);
+    writeFileSync(path, readFileSync(path, "utf8").replaceAll("/etc/sandbox-broker", dir).replaceAll("/run/sandbox-broker", dir));
+  }
+  const pair = (value: object) => writeFileSync(join(dir, "probe.json"), JSON.stringify(value));
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ listen: "127.0.0.1", port, kind: "api-key", builtAt: "2026-12-29T00:00:00Z", files: "0".repeat(64) }));
+  writeFileSync(join(dir, "credential"), "made-up");
+  pair({ host: "192.0.2.9", port: 443 });
+  const broker = Bun.spawn([process.execPath, join(dir, "code", "broker", "main.ts")], { cwd: dir, stdout: "ignore", stderr: "pipe" });
+  try {
+    const ask = async (): Promise<unknown> => (await (await fetch("http://x/status", { unix: socket })).json() as { probe: unknown }).probe;
+    let first: unknown;
+    for (let i = 0; first === undefined && i < 100; i++) first = await ask().catch(() => Bun.sleep(100));
+    if (first === undefined) { broker.kill(); throw new Error(`no answer: ${await new Response(broker.stderr).text()}`); }
+    expect(first).toEqual({ host: "192.0.2.9", port: 443 });
+    pair({ host: "192.0.2.10", port: 80 });
+    expect(await ask()).toEqual({ host: "192.0.2.10", port: 80 });
+  } finally {
+    broker.kill();
+    await broker.exited;
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}, 30_000);
 test("a probe without its config is an error, never blocked", () =>
   expect(run("probe")).toEqual({ exit: 1, out: line({ error: "probe" }) }));

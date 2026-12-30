@@ -206,6 +206,13 @@ test.each(MACHINES)("the %s's build and the runner get the same hash, whatever t
   expect(filesHash(machine, windows)).toBe(hash);
   expect(builtHash(machine, windows).out).toBe(`${hash}\n`);
 });
+test.each(MACHINES)("an empty line on the list of the %s changes neither hash", (machine) => {
+  const list = `image/${machine}.files`;
+  expect(filesOf(machine)).not.toContain(list);
+  const spaced = sandboxCopy((text, name) => (name === list ? `\n${text.replaceAll("\n", "\n\r\n")}\n` : text));
+  expect(filesHash(machine, spaced)).toBe(filesHash(machine));
+  expect(builtHash(machine, spaced)).toEqual({ code: 0, out: `${filesHash(machine)}\n`, err: "" });
+});
 test.each(MACHINES)("a change to any one file of the %s changes its hash", (machine) => {
   const seen = filesOf(machine).map((changed) => filesHash(machine, sandboxCopy((text, name) => (name === changed ? `${text}#` : text))));
   expect(new Set([filesHash(machine), ...seen]).size).toBe(filesOf(machine).length + 1);
