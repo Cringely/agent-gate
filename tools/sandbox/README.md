@@ -1,11 +1,12 @@
 # Sandbox
 
-For running an unattended agent in a virtual machine that holds no credential and reaches only a model broker. **It is not usable yet.** There is no broker, patch gate, runner or machine image.
+For running an unattended agent in a virtual machine that holds no credential and reaches only a model broker. **It is not usable yet.** There is no patch gate, runner or machine image.
 
 What is here now:
 
 - `capture/` records what Claude Code sends, so that the broker's rules can be written from it. `capture/shape.json` is the merged result of the runs below, made with `capture/merge.ts`.
 - `image/claude.env` and `image/claude.args` are the environment and flags that the capture and the worker image share.
+- `broker/` is the model broker: its rules, the lease and the server. See "Broker rules", "Broker lease" and "Broker server".
 - `codes.ts`, `errors.ts` and `json.ts` are shared by the later parts.
 - `fakes.ts` holds local stand-ins for outside services, for tests.
 
@@ -71,3 +72,30 @@ Not seen, because the scripted answers never cause them: thinking blocks sent ba
 - **It can be revoked:** the provider answered 401 at the first request after the key was disabled in the Console, at most 12 seconds after the operator reported it. The exact delay was not measured.
 
 A subscription token was not tried.
+
+## Broker rules
+
+`broker/rules.ts` decides whether one request may go to the model provider, and `broker/rules.json` holds the lists it goes by. Anything not listed is refused.
+
+The names come from `capture/shape.json`. `broker/rules.test.ts` lists the few that no capture could show and that were only read in the provider's docs. For a new Claude Code release, run the captures again, merge the shapes and let that test say what is missing. Never add a tool that the provider runs.
+
+Pictures and documents are not on the lists. No capture sent one, and a small file can cost many times what the broker expects from its size. So a task that makes the agent read a picture or a PDF ends in a refusal: the broker refuses the request that carries it, and `refused` in the lease's status counts it. Keep such files out of a task.
+
+The worker must hold its dummy in `ANTHROPIC_AUTH_TOKEN`. With `CLAUDE_CODE_OAUTH_TOKEN` the client sends the OAuth beta itself, and the rules refuse that. Only an API key has been tried against the real provider, so this may still change for a subscription.
+
+## Broker lease
+
+`broker/lease.ts` is one run's permission to use the model. The runner opens it with a time limit, a budget, a limit on requests at once and a limit on failures in a row. It sits in memory only, so a restart leaves it closed.
+
+- A request gets a ticket, and the most it could cost is held until the ticket is settled. While spent plus held has reached the budget, the next request is told to wait. The most it could cost is a guess by size, so when it is too low, all the requests running at once can pass the budget together.
+- A lease that ends cuts its running requests. What they cost still counts.
+- Only a model request that worked sets the count of failures back to zero. A count of tokens, which is free, does not.
+- `cutOff` in the status says that work was still going on or still wanted when the lease ended.
+
+## Broker server
+
+`broker/main.ts` runs the broker on the gateway. No gateway image exists yet, and it has only answered local stand-ins.
+
+- `broker/server.ts` takes model requests on a network port and lease commands on a local socket. It puts the gateway's credential in place of the client's and reads the cost out of each answer as it passes.
+- `broker/gatectl.ts` is the one command the runner's SSH key can start: `open`, `close`, `status` or `probe`. It prints one line of JSON and exits 0 when done, 2 when refused, 1 when something broke.
+- `broker/probe.ts` calls one address and port and says `answered` for a connection that was made, `refused` for one that failed, and `blocked` for silence until the limit. `blocked` alone cannot tell a firewall from a device that is off. It counts for a firewall only when a control, a call to the same address and port from a place that no firewall cuts off, was `answered`. `refused` counts for neither. The file imports nothing of ours, so it can be copied to the worker alone.
