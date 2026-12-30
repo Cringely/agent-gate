@@ -7,7 +7,7 @@ import { join, posix } from "node:path";
 import type { LeaseStatus } from "./broker/lease";
 import type { ProbeWord } from "./broker/probe";
 import type { Code } from "./codes";
-import { agentSeconds, type Borrowed, type SandboxConfig } from "./config";
+import { INSTALL_AND_PATCH_SECONDS, agentSeconds, type Borrowed, type SandboxConfig } from "./config";
 import { SandboxError, SandboxRefusal } from "./errors";
 import { checkCommit, hasHiddenCharacter, stripHidden } from "./gate/gate";
 import { filesHash } from "./files";
@@ -279,12 +279,16 @@ async function giveUp(d: Deps, run: RunRecord, error: unknown): Promise<void> {
   saveFailed(d, { ...run, resetOk: false, lease: numbersOf(run, lease) }, codeOf(error));
 }
 
-// Whether the final check of a job can still be running after its lease has ended. The gateway does not say when that was, so the
-// check's time limit counts from the first collect that saw it, which is on file because every collect is a process of its own.
+// Whether a job can still be at its patch and final check after its lease has ended. The gateway does not say when that was, so the
+// time for both counts from the first collect that saw it, which is on file because every collect is a process of its own.
 function mayStillCheck(d: Deps, run: RunRecord): boolean {
-  const file = join(d.runDir(run.id), "budget-end-seen.txt");
-  try { writeFileSync(file, new Date().toISOString(), { flag: "wx" }); } catch {}   // there already
-  return Date.now() - Date.parse(readFileSync(file, "utf8")) < d.config.limits.checkSeconds * 1000;
+  const file = join(d.runDir(run.id), "budget-end-seen.txt"), now = Date.now(), time = new Date(now).toISOString();
+  try { writeFileSync(file, time, { flag: "wx" }); } catch {}   // there already
+  const seen = Date.parse(readFileSync(file, "utf8"));
+  if (seen <= now) return now - seen < (d.config.limits.checkSeconds + INSTALL_AND_PATCH_SECONDS) * 1000;
+  // No time, after a crash between the two steps of the write, or one to come, after a change of the clock.
+  writeFileSync(file, time);
+  return true;
 }
 
 export async function collect(d: Deps): Promise<CoordinatorLine> {
@@ -292,10 +296,10 @@ export async function collect(d: Deps): Promise<CoordinatorLine> {
   const view = await d.remote.leaseStatus().catch(() => null);
   const answer = decide(run?.state ?? "none", view?.state ?? "unreachable", "collect");
   if (answer !== "go") throw new SandboxRefusal(answer);
-  // The agent's last answer can use up the budget, and then only the patch and the final check are left to do, for which the job needs no
-  // lease. If the agent did want more, its next request was turned away and cutOff says so.
-  const isSpentWhole = view!.run === run.id && view!.reason === "budget" && !view!.cutOff;
-  if ((view!.state === "open" || (isSpentWhole && mayStillCheck(d, run))) && !(await d.remote.jobDone())) throw new SandboxRefusal("still-running");
+  // The agent's last answer can use up the budget or come right before the deadline, and then only the patch and the final check are left
+  // to do, for which the job needs no lease. If the agent did want more, its next request was turned away and cutOff says so.
+  const endedWhole = view!.run === run.id && (view!.reason === "budget" || view!.reason === "deadline") && !view!.cutOff;
+  if ((view!.state === "open" || (endedWhole && mayStillCheck(d, run))) && !(await d.remote.jobDone())) throw new SandboxRefusal("still-running");
 
   save(d, { ...run, state: "collecting" });
   const closed = await d.remote.closeLease();

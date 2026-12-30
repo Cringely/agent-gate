@@ -517,18 +517,19 @@ describe("collect", () => {
     remote.lease = { ...remote.lease, state: "closed", reason: "deadline", cutOff: true };
     expect(await collect(d)).toMatchObject({ state: "failed", code: "deadline" }); failed();
   });
-  describe("when the last answer used up the budget", () => {
-    const LIMIT = config.limits.checkSeconds * 1000;
+  describe.each(["budget", "deadline"] as const)("when the lease ended by its %s and nothing was cut off", (reason) => {
+    // The check's own limit, and the 1200 seconds that config.ts keeps free for what the job does around it.
+    const LIMIT = (config.limits.checkSeconds + 1200) * 1000;
     let seen: number;
     beforeEach(() => {
-      remote.lease = { ...remote.lease, state: "closed", reason: "budget", minutesLeft: 0 };
+      remote.lease = { ...remote.lease, state: "closed", reason, minutesLeft: 0 };
       remote.done = false; seen = Date.now(); setSystemTime(new Date(seen));
     });
     afterEach(() => { setSystemTime(); });
     // Of a job that is still in its final check there is no status file yet.
     const checking = () => { delete remote.files["status.json"]; };
 
-    test("a job in its final check is left alone up to the check's time limit, and is then collected as good", async () => {
+    test("a job in its final check is left alone as long as that can take, and is then collected as good", async () => {
       const files = { ...remote.files }, before = d.store.read();
       checking();
       for (const later of [0, 1000, LIMIT - 1]) {
@@ -540,18 +541,27 @@ describe("collect", () => {
       expect(await collect(d)).toMatchObject({ state: "collected", code: "ok", succeeded: 5 });
     });
     // Without a limit on the wait, a worker that never says it is done would keep the run open for good.
-    test("one that is not done when the check's time limit has passed is collected as failed", async () => {
+    test("one that is not done after that is collected as failed", async () => {
       checking();
       await refuses(collect(d), "still-running");
       setSystemTime(new Date(seen + LIMIT));
       expect(await collect(d)).toMatchObject({ state: "failed", code: "job-unfinished", resetOk: true }); failed();
+    });
+    // The file is made and filled in two steps, and a clock can be set back.
+    test.each([["is empty", () => ""], ["is damaged", () => "x"], ["lies in the future", () => new Date(seen + 86_400_000).toISOString()]])("a time of the first look that %s starts the wait again and does not end the run", async (_name, content) => {
+      checking();
+      await refuses(collect(d), "still-running");
+      writeFileSync(inRunFolder("budget-end-seen.txt"), content());
+      await refuses(collect(d), "still-running");
+      setSystemTime(new Date(seen + LIMIT));
+      expect(await collect(d)).toMatchObject({ state: "failed", code: "job-unfinished" });
     });
     test("one that is done is collected at once", async () => {
       remote.done = true;
       expect(await collect(d)).toMatchObject({ state: "collected", code: "ok" });
     });
     test.each<[string, string, () => void]>([
-      ["a request that was turned away since then", "budget", () => { remote.lease = { ...remote.lease, cutOff: true }; }],
+      ["a request that was turned away since then", reason, () => { remote.lease = { ...remote.lease, cutOff: true }; }],
       ["another reason for the end of the lease", "failures", () => { remote.lease = { ...remote.lease, reason: "failures" }; }],
       ["a lease of another run", "job-unfinished", () => { remote.lease = { ...remote.lease, run: "f".repeat(12) }; }],
     ])("%s ends the wait", async (_name, code, change) => {
