@@ -229,6 +229,15 @@ test("nothing is left in the temporary folder, whatever the answer", () => {
     names.forEach((n, j) => { if (saved[j] === undefined) delete process.env[n]; else process.env[n] = saved[j]; });
   }
 });
+test("the gate stops when git left a file beside its index", () => {
+  // A hook of the clone stands in for a git that writes what a patch brings. It runs after git has written the index.
+  const patch = patchOf([{ path: "docs/a.md", content: "two\n" }]);
+  const hook = join(gitDir, "hooks", "post-index-change");
+  mkdirSync(join(gitDir, "hooks"), { recursive: true });
+  writeFileSync(hook, '#!/bin/sh\necho x > "$(dirname "$GIT_INDEX_FILE")/a.md"\n', { mode: 0o755 });
+  try { expect(() => gate(patch)).toThrow("git wrote a file"); } finally { rmSync(hook); }
+  expect(gate(patch)).toBe("ok");
+});
 test("an executable file can be edited and stays executable", () => {
   const old = commit(base, [{ path: "docs/run.sh", content: "a\n", mode: "100755" }]);
   expect(gate(patchOf([{ path: "docs/run.sh", content: "b\n", mode: "100755" }], old), { onto: old, base: old })).toBe("ok");
