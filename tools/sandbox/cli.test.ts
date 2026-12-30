@@ -7,7 +7,7 @@ import { isDevice } from "./broker/probe";
 import { openDeps, openPublishTools, parseCommand } from "./cli";
 import { readBorrowed, type Borrowed, type SandboxConfig } from "./config";
 import example from "./config.example.json";
-import { FakeProxmox, selfSigned, tlsFront } from "./fakes";
+import { CLOSED_GIT, FakeProxmox, selfSigned, tlsFront } from "./fakes";
 import { filesHash } from "./files";
 import { childEnv } from "./guard";
 import { runBounded } from "./proc";
@@ -88,11 +88,11 @@ function inStore<T>(work: (store: Store) => T): T {
 const RUN: RunRecord = { id: "0123456789ab", task: "harness-123", state: "running", code: "ok", base: "a".repeat(40), onto: "a".repeat(40), branch: "sandbox/harness-123-0123456789ab", pr: null, tree: null, commit: null,
   startedAt: "2026-12-29T01:02:03.004Z", checkBefore: null, resetOk: null, lease: null, gate: null };
 const SLOW = 60_000;
-// A program that takes the place of ssh and runs this script. Its last argument is what the machine would be told.
-function sshThat(script: string): string {
-  const dir = folder(), file = join(dir, "ssh.js"), windows = process.platform === "win32", program = join(dir, windows ? "ssh.cmd" : "ssh");
-  writeFileSync(file, script);
-  writeFileSync(program, windows ? `@"${process.execPath}" "${file}" %*` : `#!/bin/sh${LF}exec '${process.execPath}' '${file}' "$@"${LF}`, { mode: 0o755 });
+// A program in place of ssh that runs this script. The last argument is the word for the far side.
+function sshThat(does: string): string {
+  const dir = folder(), script = join(dir, "ssh.js"), windows = process.platform === "win32", program = join(dir, windows ? "ssh.cmd" : "ssh");
+  writeFileSync(script, does);
+  writeFileSync(program, windows ? `@"${process.execPath}" "${script}" %*` : `#!/bin/sh${LF}exec '${process.execPath}' '${script}' "$@"${LF}`, { mode: 0o755 });
   return program;
 }
 
@@ -179,13 +179,6 @@ describe("the command line", () => {
     const store = Store.open(state);
     try { expect(await cli(["status"])).toMatchObject({ code: 2, line: { code: "locked", state: "none", run: null } }); } finally { store.close(); }
   }, SLOW);
-  // A program in place of ssh that runs this script. The last argument is the word for the far side.
-  function sshThat(does: string): string {
-    const dir = folder(), script = join(dir, "ssh.js"), windows = process.platform === "win32", program = join(dir, windows ? "ssh.cmd" : "ssh");
-    writeFileSync(script, does);
-    writeFileSync(program, windows ? `@"${process.execPath}" "${script}" %*` : `#!/bin/sh${LF}exec '${process.execPath}' '${script}' "$@"${LF}`, { mode: 0o755 });
-    return program;
-  }
   // Answers as a gateway and a worker whose job is done.
   function answeringSsh(check: number): string {
     const lease = { state: "closed", run: RUN.id, reason: "runner", cutOff: false, succeeded: 3, refused: 0, errors: 0, spentMicroUsd: 51_234.5, minutesLeft: 0 }, get = "/opt/sandbox/sbx get ";
@@ -244,7 +237,7 @@ describe("publish", () => {
   const TOKEN = ["gh", "o_", "0aZ9".repeat(9)].join("");
   const windows = process.platform === "win32";
   const task = { id: RUN.task, title: "docs: an example", why: "It was missing.", prompt: "Describe it.", check: { command: ["sh", "./test/a.test.ts"], files: ["test/a.test.ts"] }, closes: [12] };
-  let dir: string, clone: string, far: string, home: string, bin: string, base: string, asked: { path: string; login: string | null }[], ends: (() => unknown)[];
+  let dir: string, clone: string, far: string, home: string, bin: string, base: string, helper: string, asked: { path: string; login: string | null }[], ends: (() => unknown)[];
 
   const show = (at: string, ...args: string[]) => {
     const p = Bun.spawnSync(["git", "-C", at, ...args], { env: childEnv(process.env), stdout: "pipe", stderr: "pipe" });
@@ -292,7 +285,10 @@ describe("publish", () => {
     clone = join(dir, "clone"); far = join(dir, "far.git"); home = join(dir, "home"); bin = join(dir, "bin");
     // The pinned clone is a clone of the repository that a run works on.
     cpSync(join(import.meta.dir, "fixtures", "hooks"), join(clone, "core", "claude", "hooks"), { recursive: true });
-    chmodSync(join(clone, "core", "claude", "hooks", "pre-push"), 0o755);
+    // git hands a hook the settings that stood in its own arguments. The hook writes them down here.
+    const hook = join(clone, "core", "claude", "hooks", "pre-push");
+    writeFileSync(hook, readFileSync(hook, "utf8").replace(LF, `${LF}printf '%s\\n' "\${GIT_CONFIG_PARAMETERS:-}" >> '${slashes(join(dir, "hook.log"))}'${LF}`));
+    chmodSync(hook, 0o755);
     files(clone, {
       "docs/a.md": `one${LF}`, "test/a.test.ts": `check${LF}`,
       // Says what it was given, and makes the pull request that the stand-in for gh then finds.
@@ -306,8 +302,11 @@ describe("publish", () => {
     base = show(clone, "rev-parse", "HEAD")!;
     git(dir, "clone", "-q", "--bare", clone, far);
     await openRepo(state, far).export(null);
-    git(join(state, "repo.git"), "config", "remote.origin.url", ADDRESS);
+    const settings: (readonly [string, string])[] = [...CLOSED_GIT, ["remote.origin.url", ADDRESS], ["http.proxy", `http://127.0.0.1:${await proxyTo(gitServer())}`], ["http.sslCAInfo", slashes(join(dir, "ca.pem"))], ...(windows ? [["http.sslBackend", "openssl"]] as const : [])];
+    for (const [name, value] of settings) git(join(state, "repo.git"), "config", name, value);
 
+    // As a password manager sets one up.
+    helper = `helper = "!f() { echo asked >> '${slashes(join(dir, "helpers.log"))}'; }; f"`;
     // What gh was asked, and with which token. A file named broken has it fail, for the one command named in it or for all.
     // One named auth.json holds another answer to a question for a token.
     const gh = `const { appendFileSync, existsSync, readFileSync } = require("fs"), dir = ${JSON.stringify(slashes(dir))}, args = process.argv.slice(2), token = ${JSON.stringify(TOKEN)};
@@ -322,12 +321,10 @@ describe("publish", () => {
     files(dir, {
       "bin/gh.js": gh, "work/keep": "", "home/.claude-account-identity.json": JSON.stringify({ names: [NAME], emails: ["zq@example.invalid"] }), "terms.json": JSON.stringify({ terms: ["moonflower annex"] }),
       [windows ? "bin/gh.cmd" : "bin/gh"]: windows ? `@"${process.execPath}" "${join(bin, "gh.js")}" %*` : `#!/bin/sh${LF}exec '${process.execPath}' '${join(bin, "gh.js")}' "$@"${LF}`,
-      // git writes down every program it starts, with its arguments.
-      "home/.gitconfig": [`[http]`, `proxy = http://127.0.0.1:${await proxyTo(gitServer())}`, `sslCAInfo = ${slashes(join(dir, "ca.pem"))}`, ...(windows ? ["sslBackend = openssl"] : []),
-        // Helpers of the user's own, as a password manager and gh set them up. The push may neither ask them nor give them the token.
-        // Try the tests without the reset, `credential.helper=` in cli.ts, on Linux only. Git for Windows names its login
-        // manager in the system's settings, which this file does not replace, so git would ask the machine's real login store.
-        ...["[credential]", '[credential "https://github.com"]'].flatMap((section) => [section, `helper = "!f() { echo asked >> '${slashes(join(dir, "helpers.log"))}'; }; f"`]), "[trace2]", `eventTarget = ${slashes(join(dir, "git.jsonl"))}`, ""].join(LF),
+      // The user's own settings, each of which would end or misdirect a push. The runner's git reads none of them.
+      "home/.gitconfig": ["[http]", "proxy = http://127.0.0.1:1", "sslVerify = false", "followRedirects = true", "extraHeader = Authorization: Basic bWFkZTp1cA==", "[core]", "sshCommand = false", "hooksPath = /nowhere",
+        '[url "git@github.example.invalid:"]', "insteadOf = https://github.com/", '[remote "origin"]', "pushurl = https://github.com/Cringely/another.git", "[include]", `path = ${slashes(join(dir, "more"))}`, "[credential]", helper, ""].join(LF),
+      "more": ['[credential "https://github.com"]', helper, ""].join(LF),
     });
     if (!windows) chmodSync(join(bin, "gh"), 0o755);
     inStore((store) => store.write({ version: 1, run: { ...RUN, state: "collected", base, onto: base, checkBefore: "fail", resetOk: true }, failedInARow: 1, pulls: {} }));
@@ -346,7 +343,7 @@ describe("publish", () => {
     const found = Bun.which("git")!, PATH = [bin, dirname(found), ...(windows ? [join(process.env.SYSTEMROOT!, "System32")] : ["/usr/bin", "/bin"])].join(delimiter);
     expect(dirname(Bun.which("gh", { PATH })!)).toBe(bin);
     const env = { PATH, HOME: home, USERPROFILE: home };
-    const proxy = Bun.spawnSync(["git", "config", "--get-urlmatch", "http.proxy", ADDRESS], { cwd: dir, env: childEnv(process.env, env) });
+    const proxy = Bun.spawnSync(["git", "--git-dir", join(state, "repo.git"), "config", "--get-urlmatch", "http.proxy", ADDRESS], { cwd: dir, env: childEnv(process.env, env) });
     expect(proxy.stdout.toString()).toStartWith("http://127.0.0.1:");
     return env;
   }
@@ -381,9 +378,8 @@ describe("publish", () => {
     expect(tool.body).toContain("- 1 files changed, 1 new"); expect(tool.body).toContain(`${LF}Closes #12${LF}`); expect(tool.body).not.toContain("IGNORE");
     expect(tool.names).not.toContain("GH_TOKEN"); expect(tool.names).not.toContain("GITHUB_TOKEN"); expect(tool.values.some((value: string) => value.includes(TOKEN))).toBe(false);
 
-    // git's own list of what it started shows the push with its helper and the clone's hook, and never the token.
-    const started = read("git.jsonl");
-    expect(started).toContain("SANDBOX_GIT_TOKEN"); expect(started).toContain('"hook_name":"pre-push"'); expect(started.includes(TOKEN)).toBe(false);
+    // The push started the clone's hook, with the helper in its arguments and never the token.
+    expect(read("hook.log")).toContain("SANDBOX_GIT_TOKEN"); expect(read("hook.log").includes(TOKEN)).toBe(false);
     expect(everyFile(state).some((content) => content.includes(TOKEN))).toBe(false);
   }, LONG);
 
@@ -396,6 +392,19 @@ describe("publish", () => {
     expect(inStore((store) => store.read().failedInARow)).toBe(3);
     expect(read("gh.jsonl")).toBe(""); expect(read("tool.jsonl")).toBe(""); expect(headOf(BRANCH)).toBeNull();
     expect(asked.some(({ path }) => path.includes("receive-pack"))).toBe(false);
+  }, LONG);
+
+  // The hooks look for the names. The gateway answers, and the home device behind the config's address does not.
+  test("a start whose task holds a listed name in its prompt ends before the target is fetched, and says no name", async () => {
+    inStore((store) => store.write({ ...store.read(), run: { ...store.read().run!, state: "failed", code: "abandoned" } }));
+    const lease = { state: "closed", run: null, reason: "never-opened", cutOff: false, succeeded: 0, refused: 0, errors: 0, spentMicroUsd: 0, minutesLeft: 0, gatewayAgeDays: 3, kind: "api-key", files: filesHash("gateway"), probe: config.probe };
+    config.ssh.program = sshThat(`process.stdout.write(${JSON.stringify(JSON.stringify(lease))});`);
+    const begin = (prompt: string) => { files(join(state, "tasks"), { [`${task.id}.json`]: JSON.stringify({ ...task, prompt }) }); return cli(["start", "--task", task.id], { env: environment(), limit: LONG }); };
+    const { code, line } = await begin(`Ask Zebulon${LF}Quagmire.`);
+    expect({ code, word: line.code }).toEqual({ code: 2, word: "task-invalid" }); expect(asked).toEqual([]);
+    const log = read(join("state", "runs", RUN.id, "runner.log"));
+    expect(log).toMatch(/^[-0-9T:.]+Z the task holds a listed name or email\n$/); expect(JSON.stringify(line)).not.toMatch(/quagmire/i);
+    expect((await begin("Describe it.")).line.code).toBe("probe-target"); expect(asked.length).toBeGreaterThan(0);
   }, LONG);
 
   test("a push that fails leaves its exit code in the log and nothing it said", async () => {
@@ -437,51 +446,52 @@ describe("publish", () => {
       for (const [name, value] of Object.entries(old)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
     }
   }
-  // Settings of the machine that would send the push elsewhere or have it log in as somebody else.
-  const userSetting = (...lines: string[]) => appendFileSync(join(home, ".gitconfig"), lines.join(LF) + LF);
+  // The clone's own file is the only one that git reads. A proxy can stand there, and nothing in it may send the push elsewhere or have
+  // it log in as somebody else.
+  const cloneSetting = (...lines: string[]) => appendFileSync(join(state, "repo.git", "config"), lines.join(LF) + LF);
   test.each<[string, () => void]>([
     ["another address in the clone", () => git(join(state, "repo.git"), "config", "remote.origin.url", "https://github.com/Cringely/another.git")],
-    ["the user's git replaces the address", () => userSetting('[url "git@github.example.invalid:"]', "insteadOf = https://github.com/")],
-    ["the user's git replaces it for a push", () => userSetting('[url "git@github.example.invalid:"]', "pushInsteadOf = https://github.com/")],
-    ["the user's git adds a second address for a push", () => userSetting('[remote "origin"]', `pushurl = ${ADDRESS}`, "pushurl = https://github.com/Cringely/another.git")],
+    ["the clone replaces the address", () => cloneSetting('[url "git@github.example.invalid:"]', "insteadOf = https://github.com/")],
+    ["the clone replaces it for a push", () => cloneSetting('[url "git@github.example.invalid:"]', "pushInsteadOf = https://github.com/")],
+    ["the clone adds a second address for a push", () => cloneSetting('[remote "origin"]', `pushurl = ${ADDRESS}`, "pushurl = https://github.com/Cringely/another.git")],
     ["curl's file of logins is there", () => writeFileSync(join(home, ".netrc"), "machine github.com login another password made-up")],
     ["curl's file of logins is there under its other name", () => writeFileSync(join(home, "_netrc"), "machine github.com login another password made-up")],
   ])("%s, and nothing is asked or changed", async (_name, set) => {
     set();
     expect(await publish()).toMatchObject({ code: 2, line: { code: "check-setup", state: "collected" } });
     expect(asked).toEqual([]); expect(read("gh.jsonl")).toBe(""); expect(headOf(BRANCH)).toBeNull();
-    expect(read(join("state", "runs", RUN.id, "runner.log"))).toMatch(/^[-0-9T:.]+Z (a \.netrc or _netrc|the clone or the user's git) [^\n]+\n$/);
+    expect(read(join("state", "runs", RUN.id, "runner.log"))).toMatch(/^[-0-9T:.]+Z (a \.netrc or _netrc|the clone's settings) [^\n]+\n$/);
   }, LONG);
   // git takes the setting with the longest address that fits, whatever file it stands in.
-  test.each(["https://github.com/", "https://github.com/Cringely/", ADDRESS])("a login that the user's git sends with every request to %s stays out", (address) => inside(async (tools) => {
-    userSetting(`[http "${address}"]`, "extraHeader = Authorization: Basic bWFkZTp1cA==", `[credential "${address}"]`, `helper = "!f() { echo asked >> '${slashes(join(dir, "helpers.log"))}'; }; f"`);
+  test.each(["https://github.com/", "https://github.com/Cringely/", ADDRESS])("a login that the clone's file sends with every request to %s stays out", (address) => inside(async (tools) => {
+    cloneSetting(`[http "${address}"]`, "extraHeader = Authorization: Basic bWFkZTp1cA==", `[credential "${address}"]`, `helper = "!f() { echo asked >> '${slashes(join(dir, "helpers.log"))}'; }; f"`);
     expect(await tools.push(base, BRANCH, true, TOKEN)).toBe(true);
     expect(asked[0]!.login).toBeNull(); expect(asked.at(-1)!.login === `Basic ${Buffer.from(`example-login:${TOKEN}`).toString("base64")}`).toBe(true);
     expect(read("helpers.log")).toBe("");
   }), LONG);
-  test.each(["https://github.com/", ADDRESS])("a repository that GitHub leads elsewhere gets no push and no token, also when the user's git follows for %s", (address) => inside(async (tools) => {
-    writeFileSync(join(dir, "moved"), ""); userSetting(`[http "${address}"]`, "followRedirects = true");
+  test.each(["https://github.com/", ADDRESS])("a repository that GitHub leads elsewhere gets no push and no token, also when the clone's file follows for %s", (address) => inside(async (tools) => {
+    writeFileSync(join(dir, "moved"), ""); cloneSetting(`[http "${address}"]`, "followRedirects = true");
     expect(await tools.push(base, BRANCH, true, TOKEN)).toBe(false);
     expect(headOf(BRANCH)).toBeNull(); expect(asked.length).toBeGreaterThan(0); expect(asked.every(({ login }) => login === null)).toBe(true);
   }), LONG);
   test("start fetches from no other repository than the config's, and from no server that nobody vouches for", () => inside(async () => {
     const detail = () => openRepo(state, ADDRESS).export(null).then(() => null, (e) => e.detail);
-    userSetting(`[http "${ADDRESS}"]`, "followRedirects = true", "sslVerify = false");
-    expect(await detail()).toBeNull(); asked.length = 0;
+    cloneSetting(`[http "${ADDRESS}"]`, "followRedirects = true", "sslVerify = false");
+    expect(await detail()).toBeNull(); expect(asked.every(({ login }) => login === null)).toBe(true); asked.length = 0;
     writeFileSync(join(dir, "moved"), "");
     expect(await detail()).toBe("git fetch: exit 128"); expect(asked.length).toBeGreaterThan(0); expect(asked.some(({ path }) => path.includes("Another"))).toBe(false);
     rmSync(join(dir, "moved")); asked.length = 0;
-    writeFileSync(join(home, ".gitconfig"), read("home/.gitconfig").replace(/^sslCAInfo.*$/m, ""));
+    git(join(state, "repo.git"), "config", "--unset", "http.sslCAInfo");
     expect(await detail()).toBe("git fetch: exit 128"); expect(asked).toEqual([]);
   }), LONG);
-  test.each([null, "https://github.com/Cringely/", ADDRESS])("a server whose certificate nobody vouches for gets no token, also when the user's git would not mind, for %s", (address) => inside(async (tools) => {
-    writeFileSync(join(home, ".gitconfig"), read("home/.gitconfig").replace(/^sslCAInfo.*$/m, "sslVerify = false"));
-    if (address !== null) userSetting(`[http "${address}"]`, "sslVerify = false");
+  test.each([null, "https://github.com/Cringely/", ADDRESS])("a server whose certificate nobody vouches for gets no token, also when the clone's file would not mind, for %s", (address) => inside(async (tools) => {
+    git(join(state, "repo.git"), "config", "--unset", "http.sslCAInfo"); git(join(state, "repo.git"), "config", "http.sslVerify", "false");
+    if (address !== null) cloneSetting(`[http "${address}"]`, "sslVerify = false");
     expect(await tools.push(base, BRANCH, true, TOKEN)).toBe(false);
     expect(asked).toEqual([]);
   }), LONG);
   test("another host than github.com that asks for a login gets none", () => inside(async (tools) => {
-    userSetting("[http]", "sslVerify = false");   // for this other host, which the certificate here does not name
+    cloneSetting("[http]", "sslVerify = false");   // for this other host, which the certificate here does not name
     git(join(state, "repo.git"), "config", "remote.origin.url", ADDRESS.replace("github.com", "github.example.invalid"));
     expect(await tools.push(base, BRANCH, true, TOKEN)).toBe(false);
     expect(asked.map(({ login }) => login)).toEqual([null]); expect(noted).toEqual(["the push ended with exit 128"]);

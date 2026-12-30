@@ -7,6 +7,7 @@ import { runChecks, type CheckInput } from "./checks";
 import { openPublishTools } from "./cli";
 import type { Borrowed, SandboxConfig } from "./config";
 import { SandboxError, SandboxRefusal } from "./errors";
+import { CLOSED_GIT } from "./fakes";
 import { runGateChild } from "./gate/cli";
 import type { GateResult } from "./gate/gate";
 import { childEnv } from "./guard";
@@ -59,6 +60,7 @@ beforeEach(async () => {
   base = commit(work, { "docs/a.md": `one${LF}`, "README.md": `read${LF}`, "test/example.test.ts": `check${LF}` });
   git(dir, "clone", "-q", "--bare", work, far);
   await openRepo(state, far).export(null);
+  for (const [name, value] of CLOSED_GIT) git(join(state, "repo.git"), "config", name, value);
   store = Store.open(state);
   const runDir = (run: string) => join(state, "runs", run);
   d = {

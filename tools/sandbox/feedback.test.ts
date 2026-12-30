@@ -3,12 +3,13 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { LeaseStatus } from "./broker/lease";
-import { runChecks } from "./checks";
+import { checkTexts, runChecks } from "./checks";
 import { openPublishTools } from "./cli";
 import type { Borrowed, SandboxConfig } from "./config";
 import example from "./config.example.json";
 import { SandboxError, SandboxRefusal } from "./errors";
 import { checkResults, readFeedback, type GhRead } from "./feedback";
+import { CLOSED_GIT } from "./fakes";
 import { filesHash } from "./files";
 import { childEnv } from "./guard";
 import { formatLine, type CoordinatorLine } from "./line";
@@ -353,6 +354,8 @@ describe("a whole second round", () => {
     writeFileSync(join(home, ".claude-account-identity.json"), JSON.stringify({ names: [OWNER], emails: ["zq@example.invalid"] }));
     writeFileSync(join(dir, "terms.json"), JSON.stringify({ terms: ["moonflower annex"] }));
 
+    git(dir, "init", "-q", "--bare", "state/repo.git");
+    for (const [name, value] of CLOSED_GIT) git(join(state, "repo.git"), "config", name, value);
     store = Store.open(state); sent = new Map(); made = []; bodies = []; opened = 0; checkBefore = 1;
     const config = { ...structuredClone(example), agent: { ...example.agent, model: "claude-opus-5-6" }, paths: { stateDir: state, publishHome: dir } } as unknown as SandboxConfig;
     const borrowed: Borrowed = { owner: { gitName: "Fixture Owner", gitEmail: "owner@example.invalid", ghUser: "fixture-owner" }, toolClone: clone, termsFile: join(dir, "terms.json"), hubConfig: "", maxDiffBytes: 5000, requiredChecks: ["test"], botUserId: BOT };
@@ -373,7 +376,7 @@ describe("a whole second round", () => {
       },
     };
     d = { config, borrowed, store, remote, repo: openRepo(state, far), runDir: (run) => join(state, "runs", run), homeProbe: async () => "answered",
-      proxmox: { needUnlocked: async () => {}, rollback: async () => {}, start: async () => {}, stop: async () => {} } as Deps["proxmox"], feedback: (pr, head) => readFeedback(REPO, pr, head, BOT, github.read) };
+      proxmox: { needUnlocked: async () => {}, rollback: async () => {}, start: async () => {}, stop: async () => {} } as Deps["proxmox"], feedback: (pr, head) => readFeedback(REPO, pr, head, BOT, github.read), checkTexts: (texts, named) => checkTexts({ hooks: join(clone, "core", "claude", "hooks"), owner: borrowed.owner, termsFile: borrowed.termsFile, identityHome: home }, texts, named) };
 
     const real = openPublishTools(config, borrowed, (what) => log(d, store.read().run, what)), branch = () => store.read().run!.branch;
     tools = {

@@ -72,14 +72,27 @@ async function hookTools(): Promise<{ git: string; sh: string; path: string }> {
   return { git, sh, path: folders.join(process.platform === "win32" ? ";" : ":") };
 }
 
+export type HookInput = Pick<CheckInput, "hooks" | "owner" | "termsFile" | "identityHome">;
+
 export async function runChecks(i: CheckInput): Promise<{ commit: string }> {
+  return { commit: (await judge(i, i))! };
+}
+
+// Refuses when one of the texts holds a listed name, email or term, by the same search as before the push. named are the ones that
+// hold no blanks, such as a path.
+export async function checkTexts(i: HookInput, texts: string[], named: string[]): Promise<void> {
+  await judge(i, null, texts, named);
+}
+
+// The commit for a change, or null when there are only texts.
+async function judge(i: HookInput, change: CheckInput | null, plainTexts: string[] = [], named: string[] = []): Promise<string | null> {
   const { name, email } = firstListed(i.identityHome), list = loadTerms(i.termsFile);
   if (!list.ok) throw setup();
   // The hooks search for a term letter by letter, so a blank around it or a hidden character would hide the bare word
-  // from them, and so would two blanks in it. They get a list of their own without those. It lies in the clone, because the push
-  // runs pre-push again.
-  const terms = [...new Set(list.terms.flatMap((term) => [stripHidden(term).trim(), plain(term)]))], termsFile = join(i.gitDir, "sandbox-terms.json"), tools = await hookTools();
-  const dir = mkdtempSync(join(tmpdir(), "sandbox-checks-"));
+  // from them, and so would two blanks in it. They get a list of their own without those. For a change it lies in the clone,
+  // because the push runs pre-push again.
+  const terms = [...new Set(list.terms.flatMap((term) => [stripHidden(term).trim(), plain(term)]))], tools = await hookTools();
+  const dir = mkdtempSync(join(tmpdir(), "sandbox-checks-")), termsFile = join(change?.gitDir ?? dir, "sandbox-terms.json");
 
   const now = `@${Math.floor(Date.now() / 1000)} +0000`;
   const envFor = (gitDir: string, index: string) => childEnv(process.env, {
@@ -164,36 +177,41 @@ export async function runChecks(i: CheckInput): Promise<{ commit: string }> {
       throw setup();
     }
     const asMessage = await canaries();
-
-    const env = envFor(i.gitDir, "index");
-    await setTerms(env);
-    await git(env, ["update-ref", "--no-deref", "HEAD", i.base]);
-    await git(env, ["read-tree", i.tree]);
-    const staged = (await git(env, ["diff", "--cached", "--name-only", "--no-renames", "-z"])).split("\0").filter((path) => path !== "");
-    if (staged.sort().join("\0") !== [...i.paths].sort().join("\0")) throw new SandboxRefusal("path-mismatch");
-
     const refuse = (said: Said, unexplained: Code) => {
       if (said !== "ok") throw new SandboxRefusal(said === "unexplained" ? unexplained : said);
     };
-    refuse(await hook(env, "pre-commit"), "secret");
-    const commit = await git(env, ["commit-tree", "-p", i.parent, i.tree], `${i.title}\n`);
-    refuse(await commitMsg(env, "message", i.title), "attribution");
-    refuse(await prePush(env, i.branch, commit, i.parent), "check-setup");
+    // The hooks see a text only as it is written, line by line, if at all. After the push it is too late to find a name. A branch and
+    // a path hold no blanks, so a name of two words stands there with another sign between them.
+    const search = async (texts: string[], named: string[], files: string[]) => {
+      const forms = [...texts, ...named, ...named.map((text) => text.replace(/[-_./]+/g, " "))].flatMap(searched), all = [...forms, ...files.flatMap(searched)];
+      refuse(await asMessage(all.join("\n")), "check-setup");
+      // The terms and tokens are looked for here without hidden characters in between. pre-commit looks for no token in a path, and
+      // for the ones in a file its word is enough, because it lets one example key through.
+      const listed = list.terms.flatMap(searched);
+      if (all.some((text) => listed.some((term) => containsTerm(text, term)))) throw new SandboxRefusal("term");
+      if (forms.some(holdsToken)) throw new SandboxRefusal("secret");
+    };
+    if (change === null) {
+      await search(plainTexts, named, []);
+      return null;
+    }
 
-    // No hook sees the body on its way out, and the hooks saw the rest only as it is written, line by line. After the push it is too
-    // late to find a name. A branch and a path hold no blanks, so a name of two words stands there with another sign between them.
-    const named = [i.branch, ...i.paths], texts = [i.title, i.body, ...named, ...named.map((text) => text.replace(/[-_./]+/g, " "))].flatMap(searched);
+    const env = envFor(change.gitDir, "index");
+    await setTerms(env);
+    await git(env, ["update-ref", "--no-deref", "HEAD", change.base]);
+    await git(env, ["read-tree", change.tree]);
+    const changed = async (filter: string[]) => (await git(env, ["diff", "--cached", "--name-only", "--no-renames", "-z", ...filter])).split("\0").filter((path) => path !== "");
+    if ((await changed([])).sort().join("\0") !== [...change.paths].sort().join("\0")) throw new SandboxRefusal("path-mismatch");
+
+    refuse(await hook(env, "pre-commit"), "secret");
+    const commit = await git(env, ["commit-tree", "-p", change.parent, change.tree], `${change.title}\n`);
+    refuse(await commitMsg(env, "message", change.title), "attribution");
+    refuse(await prePush(env, change.branch, commit, change.parent), "check-setup");
     const files: string[] = [];
-    for (const path of (await git(env, ["diff", "--cached", "--name-only", "--no-renames", "--diff-filter=d", "-z"])).split("\0").filter((path) => path !== ""))
-      files.push(...searched(await git(env, ["cat-file", "blob", `${i.tree}:${path}`], undefined, MAX_FILE)));
-    refuse(await asMessage([...texts, ...files].join("\n")), "check-setup");
-    // The terms and tokens are looked for here without hidden characters in between. pre-commit looks for no token in a path, and
-    // for the ones in a file its word is enough, because it lets one example key through.
-    const listed = list.terms.flatMap(searched);
-    if ([...texts, ...files].some((text) => listed.some((term) => containsTerm(text, term)))) throw new SandboxRefusal("term");
-    if (texts.some(holdsToken)) throw new SandboxRefusal("secret");
-    if (CLOSING_KEYWORD_RE.test(i.title)) throw new SandboxRefusal("closing-keyword");
-    return { commit };
+    for (const path of await changed(["--diff-filter=d"])) files.push(await git(env, ["cat-file", "blob", `${change.tree}:${path}`], undefined, MAX_FILE));
+    await search([change.title, change.body], [change.branch, ...change.paths], files);
+    if (CLOSING_KEYWORD_RE.test(change.title)) throw new SandboxRefusal("closing-keyword");
+    return commit;
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }

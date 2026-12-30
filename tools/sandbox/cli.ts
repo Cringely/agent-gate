@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { tcpProbe } from "./broker/probe";
-import { runChecks } from "./checks";
+import { checkTexts, runChecks } from "./checks";
 import { loadConfig, readBorrowed, type Borrowed, type SandboxConfig } from "./config";
 import { SandboxError, SandboxRefusal } from "./errors";
 import { checkResults, readFeedback, requireSamePull, type GhRead } from "./feedback";
@@ -19,7 +19,7 @@ import { runBounded } from "./proc";
 import { Proxmox } from "./proxmox";
 import { DEFAULT_BRANCH, hooksOf, publish, type PublishTools } from "./publish";
 import { openRemote } from "./remote";
-import { abandon, clearFailures, codeOf, collect, log, openRepo, ownSettings, readTask, start, status, type Deps } from "./runner";
+import { OWN_GIT, abandon, clearFailures, codeOf, collect, log, openRepo, ownSettings, readTask, start, status, type Deps } from "./runner";
 import { Store } from "./store";
 
 const TOOL_REPO = "Cringely/agent-gate";
@@ -72,6 +72,7 @@ export function openDeps(config: SandboxConfig, borrowed: Borrowed, store: Store
     // Never with a longer limit. A device that is off would then read as refused and not as blocked, see broker/probe.ts.
     homeProbe: () => tcpProbe(config.probe.host, config.probe.port),
     feedback: (pr, head) => readFeedback(config.repo, pr, head, borrowed.botUserId, openGhRead(d)),
+    checkTexts: (texts, named) => checkTexts({ hooks: hooksOf(borrowed.toolClone), owner: borrowed.owner, termsFile: borrowed.termsFile, identityHome: homedir() }, texts, named),
     runDir: (run) => join(stateDir, "runs", run),
   };
   return d;
@@ -126,11 +127,9 @@ export function openPublishTools(config: SandboxConfig, borrowed: Borrowed, note
   const { repo, paths: { stateDir, publishHome } } = config, { owner, toolClone } = borrowed;
   const run = (cmd: string[], timeoutMs: number, extra: Record<string, string> = {}, cwd = stateDir) =>
     runBounded(cmd, { cwd, env: childEnv(process.env, extra), timeoutMs, maxBytes: MAX_ANSWER_BYTES });
-  // The user's own settings of git stay in force, because a proxy or a certificate of the network stands there. Another helper
-  // may not, nor what ownSettings names.
   const address = `https://github.com/${repo}.git`;
-  const git = (settings: string[]) =>
-    ["git", "--git-dir", join(stateDir, "repo.git"), "-c", "credential.helper=", ...ownSettings(address), ...settings.flatMap((setting) => ["-c", setting])];
+  const git = (args: string[], timeoutMs = GIT_LIMIT_MS, extra: Record<string, string> = {}) =>
+    run(["git", "--git-dir", join(stateDir, "repo.git"), ...ownSettings(address), ...args], timeoutMs, { ...OWN_GIT, ...extra });
   const failed = (what: string, end: { code: number | null; failure?: string | null }) => new SandboxError("publish-failed", `${what}: ${end.failure ?? `exit ${end.code}`}`);
   const token = () => ghToken(config, borrowed);
   return {
@@ -142,11 +141,11 @@ export function openPublishTools(config: SandboxConfig, borrowed: Borrowed, note
         note("a .netrc or _netrc in the home folder would log the push in");
         return false;
       }
-      // As the settings of the clone and of the user make them. A push can have addresses of its own, and more than one.
+      // As the clone's own file makes them. A push can have addresses of its own, and more than one.
       for (const push of [[], ["--push"]]) {
-        const end = await run([...git([]), "remote", "get-url", ...push, "--all", "origin"], GIT_LIMIT_MS);
+        const end = await git(["remote", "get-url", ...push, "--all", "origin"]);
         if (end.code === 0 && new TextDecoder().decode(end.stdout) === `${address}\n`) continue;
-        note(end.code === 0 ? "the clone or the user's git sends origin to another address" : "git does not say where origin leads");
+        note(end.code === 0 ? "the clone's settings send origin to another address" : "git does not say where origin leads");
         return false;
       }
       // git leaves out a hook that is not there, and on Linux one that may not be executed, and pushes all the same.
@@ -157,7 +156,7 @@ export function openPublishTools(config: SandboxConfig, borrowed: Borrowed, note
       return true;
     },
     async remoteHead(branch) {
-      const end = await run([...git([]), "ls-remote", "origin", `refs/heads/${branch}`], GIT_LIMIT_MS, { GIT_TERMINAL_PROMPT: "0" });
+      const end = await git(["ls-remote", "origin", `refs/heads/${branch}`]);
       if (end.code !== 0) throw failed("git ls-remote", end);
       // Git also lists a longer name that ends the same way.
       const [id, name] = new TextDecoder().decode(end.stdout).split("\n").map((line) => line.split("\t")).find(([, name]) => name === `refs/heads/${branch}`) ?? [];
@@ -165,15 +164,15 @@ export function openPublishTools(config: SandboxConfig, borrowed: Borrowed, note
     },
     async push(commit, branch, isNew, token) {
       const helper = `!f() { echo username=${owner.ghUser}; echo "password=$SANDBOX_GIT_TOKEN"; }; f`, ref = `refs/heads/${branch}`;
-      const end = await run([
-        ...git([`credential.https://github.com.helper=${helper}`, `core.hooksPath=${hooksOf(toolClone)}`]),
+      const end = await git([
+        "-c", `credential.https://github.com.helper=${helper}`, "-c", `core.hooksPath=${hooksOf(toolClone)}`,
         // The first push of a run may only make the branch. A later one goes only onto the commit that this one stands on,
         // so it can only add, and never makes a branch again that was deleted. A plain push would.
         "push", "-q", "--no-follow-tags", `--force-with-lease=${ref}:${isNew ? "" : `${commit}^`}`,
         // By name, not by address. pre-push leaves out what the refs under refs/remotes/<name>/ hold, and with an address
         // it would read the whole history again.
         "origin", `${commit}:${ref}`,
-      ], PUSH_LIMIT_MS, { SANDBOX_GIT_TOKEN: token, GIT_TERMINAL_PROMPT: "0", USERNAME: process.env.USERNAME ?? "", COMPUTERNAME: process.env.COMPUTERNAME ?? "", LC_ALL: "C.UTF-8" });   // for the hook, as in checks.ts
+      ], PUSH_LIMIT_MS, { SANDBOX_GIT_TOKEN: token, USERNAME: process.env.USERNAME ?? "", COMPUTERNAME: process.env.COMPUTERNAME ?? "", LC_ALL: "C.UTF-8" });   // for the hook, as in checks.ts
       // Only that much. What git and the hook print can hold the address, a name or the text that was refused.
       if (end.code !== 0) note(`the push ended with ${end.failure ?? `exit ${end.code}`}`);
       return end.code === 0;

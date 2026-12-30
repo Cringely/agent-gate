@@ -24,7 +24,7 @@ import { parseJobStatus, verdict } from "./verdict";
 export interface Task { id: string; title: string; why: string; prompt: string; check: { command: string[]; files: string[] }; closes: number[] }
 export interface Export { gitDir: string; base: string; onto: string; tar: Uint8Array; files: string[] }
 export interface RepoSource { export(branch: string | null): Promise<Export> }   // null: the default branch
-export interface Deps { config: SandboxConfig; borrowed: Borrowed; store: Store; proxmox: Pick<Proxmox, "needUnlocked" | "rollback" | "start" | "stop">; remote: Remote; repo: RepoSource; homeProbe: () => Promise<ProbeWord>; feedback: (pr: number, head: string) => Promise<Uint8Array>; runDir: (run: string) => string }
+export interface Deps { config: SandboxConfig; borrowed: Borrowed; store: Store; proxmox: Pick<Proxmox, "needUnlocked" | "rollback" | "start" | "stop">; remote: Remote; repo: RepoSource; homeProbe: () => Promise<ProbeWord>; feedback: (pr: number, head: string) => Promise<Uint8Array>; checkTexts: (texts: string[], named: string[]) => Promise<void>; runDir: (run: string) => string }
 
 const MAX_GATEWAY_AGE_DAYS = 35;
 const WORKER_START_LIMIT_MS = 180_000;
@@ -117,18 +117,23 @@ export function startedTask(d: Pick<Deps, "runDir">, run: Pick<RunRecord, "id" |
 
 const FETCH_LIMIT_MS = 600_000, GIT_LIMIT_MS = 60_000, MAX_TAR_BYTES = 512 * MB;
 
-// What the user's own settings of git may not change for this address: the certificate is checked, no header logs in, and git does not
-// follow GitHub from a repository that was renamed or given away to another one. Of the settings for an address git takes the one
-// with the longest address that fits, so these name the whole one.
-export const ownSettings = (address: string): string[] => ["sslVerify=true", "extraHeader=", "followRedirects=false"].flatMap((setting) => ["-c", `http.${address}.${setting}`]);
+// The runner's git reads no settings of the user or the machine for the target repository. Among those can be another address for
+// GitHub, a login of somebody else, an unchecked certificate or a hook. The file of the clone in the state folder is still read,
+// and a proxy or a certificate of the network can stand there.
+export const OWN_GIT = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
+// What that file may not change for this address: no other login, the certificate is checked, and git does not follow GitHub from a
+// repository that was renamed or given away to another one. Of the settings for an address git takes the one with the longest
+// address that fits, so these name the whole one.
+export const ownSettings = (address: string): string[] =>
+  ["credential.helper=", ...["sslVerify=true", "extraHeader=", "followRedirects=false"].map((setting) => `http.${address}.${setting}`)].flatMap((setting) => ["-c", setting]);
 
 // The target repository as a bare clone in the state folder. It is public, so git gets no credential helper and may not
 // prompt. Every step can be repeated, so a clone that was cut off is finished by the next export.
 export function openRepo(stateDir: string, address: string): RepoSource {
-  // The settings of the workstation's git may ask for CRLF, which archive follows.
+  // Without a setting, archive follows the line ends of the system.
   const run = (args: string[], timeoutMs: number) =>
-    runBounded(["git", "--git-dir", join(stateDir, "repo.git"), "-c", "credential.helper=", ...ownSettings(address), "-c", "core.autocrlf=false", "-c", "core.eol=lf", ...args],
-      { cwd: stateDir, env: childEnv(process.env, { GIT_TERMINAL_PROMPT: "0" }), timeoutMs, maxBytes: MAX_TAR_BYTES });
+    runBounded(["git", "--git-dir", join(stateDir, "repo.git"), ...ownSettings(address), "-c", "core.autocrlf=false", "-c", "core.eol=lf", ...args],
+      { cwd: stateDir, env: childEnv(process.env, OWN_GIT), timeoutMs, maxBytes: MAX_TAR_BYTES });
   async function git(args: string[], timeoutMs = GIT_LIMIT_MS): Promise<Buffer> {
     const end = await run(args, timeoutMs);
     if (end.code !== 0) throw new SandboxError("internal", `git ${args[0]}: ${end.failure ?? `exit ${end.code}`}`);
@@ -218,16 +223,25 @@ function newRun(task: Task, pr: number | null, pull: PullRecord | null, source: 
 }
 
 // The worker and the model provider get the task, and its title, reason and command become public later.
-function refusePrivate(d: Deps, before: RunRecord | null, { id, title, why, prompt, check }: Task): void {
+async function refusePrivate(d: Deps, before: RunRecord | null, { id, title, why, prompt, check }: Task): Promise<void> {
   const list = loadTerms(d.borrowed.termsFile);
   if (!list.ok) throw new SandboxRefusal("config-invalid");
   // A blank or hidden character in or around a term must not hide the bare words.
   const terms = list.terms.flatMap(searched);
   // The pull request shows the command as one text.
-  const texts = [id, title, why, prompt, check.command.join(" "), ...check.files].flatMap(searched);
-  if (!texts.some((text) => holdsToken(text) || terms.some((term) => containsTerm(text, term)))) return;
-  log(d, before, "the task holds a listed term or a token");
-  throw new SandboxRefusal("task-invalid");
+  const texts = [title, why, prompt, check.command.join(" ")], named = [id, ...check.files];
+  if ([...texts, ...named].flatMap(searched).some((text) => holdsToken(text) || terms.some((term) => containsTerm(text, term)))) {
+    log(d, before, "the task holds a listed term or a token");
+    throw new SandboxRefusal("task-invalid");
+  }
+  // Only the hooks read the operator's list of names, and they take some seconds.
+  try {
+    await d.checkTexts(texts, named);
+  } catch (error) {
+    const found = ({ identity: "name or email", term: "term", secret: "token" } as Partial<Record<Code, string>>)[codeOf(error)];
+    log(d, before, found === undefined ? `the hooks could not search the task: ${codeOf(error)}` : `the task holds a listed ${found}`);
+    throw found === undefined ? error : new SandboxRefusal("task-invalid");
+  }
 }
 
 // The device the gateway's probe calls. If it is silent from here too, "blocked" would prove nothing.
@@ -256,7 +270,7 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
   if (pull === undefined) throw new SandboxRefusal("unknown-pr");
   // publish writes the pull request's text from the task, so another task may not take it over.
   if (pull !== null && pull.task !== task.id) throw new SandboxRefusal("task-invalid");
-  refusePrivate(d, data.run, task);
+  await refusePrivate(d, data.run, task);
   // First, because it refuses a pull request that is closed, and the branch of one is often gone.
   const feedback = pull === null ? null : await d.feedback(pr!, pull.head);
   const source = await d.repo.export(pull?.branch ?? null);
@@ -280,18 +294,24 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
   writeFileSync(join(d.runDir(run.id), "task.json"), JSON.stringify(task));
   if (feedback !== null) writeFileSync(join(d.runDir(run.id), "feedback.txt"), feedback);
   save(d, run);   // before the first effect
-  let opened: LeaseStatus | null = null;
+  let opened: LeaseStatus | null = null, step = "the worker's reset";
   try {
     await d.proxmox.rollback();
     await d.proxmox.start();
     await d.remote.waitForWorker(WORKER_START_LIMIT_MS);
+    step = "the look at the worker's files";
     if ((await d.remote.workerFiles()) !== filesHash("worker")) {
       log(d, run, "the worker was built from other files than this checkout holds, so build it again");
       throw new SandboxRefusal("tool-stale");
     }
+    // Two firewalls stand behind the two probes, so the log says which one.
+    step = "the worker's probe";
     if ((await d.remote.probeWorker()) !== "blocked") throw new SandboxRefusal("probe-answered");
+    step = "the call of the home device";
     await needHomeDevice(d);   // once more, because the reset took minutes
+    step = "the gateway's probe";
     if ((await d.remote.probeGateway()) !== "blocked") throw new SandboxRefusal("probe-answered");
+    step = "the handover";
     await d.remote.put("base.tar", source.tar);
     await d.remote.put("task.json", jobFile(d.config, task));
     if (feedback !== null) await d.remote.put("feedback.txt", feedback);
@@ -299,6 +319,8 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
     if (opened.state !== "open" || opened.run !== run.id) throw new SandboxError("gateway-down", "after the open the gateway names no open lease of this run");
     await d.remote.startJob();
   } catch (error) {
+    // cli.ts writes down an error, and a refusal only here.
+    if (error instanceof SandboxRefusal) log(d, run, `start stopped at ${step}: ${error.code}`);
     await giveUp(d, run, error, opened !== null);
     throw error;
   }

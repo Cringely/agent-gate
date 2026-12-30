@@ -1,8 +1,8 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { runChecks, type CheckInput } from "./checks";
+import { checkTexts, runChecks, type CheckInput } from "./checks";
 import { SandboxRefusal } from "./errors";
 import { childEnv } from "./guard";
 
@@ -182,6 +182,23 @@ describe("what is refused", () => {
   test("the login name of the machine in a file", async () => {
     const input = inputOf({ files: { "docs/a.md": `by quagmire-login${LF}` } });
     expect(await withEnv({ USERNAME: "quagmire-login" }, () => codeOf(input))).toBe("identity");
+  }, LIMIT_MS);
+});
+
+describe("texts without a change", () => {
+  const look = async (texts: string[], named: string[] = [], more = {}) => {
+    try { await checkTexts({ hooks: HOOKS, owner: OWNER, termsFile: TERMS, identityHome: HOME, ...more }, texts, named); return "ok"; } catch (error) { if (error instanceof SandboxRefusal) return error.code; throw error; }
+  };
+  test("clean ones pass, and nothing stays behind", async () => {
+    const left = () => readdirSync(tmpdir()).filter((name) => name.startsWith("sandbox-checks-") && !name.startsWith("sandbox-checks-test-")).length, before = left();
+    expect(await look(["Describe it.", ""], ["harness-123", "docs/a.md"])).toBe("ok"); expect(left()).toBe(before);
+  }, LIMIT_MS);
+  test.each<[string, string[], string[], string]>([
+    ["a name over two lines", [`Ask ${NAME.replace(" ", LF)}.`], [], "identity"], ["an email", [`Ask ${EMAIL}.`], [], "identity"], ["a name with a hyphen in an id", [], ["thank-zebulon-quagmire"], "identity"],
+    ["a term in a path", [], [`docs/${TERM.replace(" ", "/")}.md`], "term"], ["a token", [`x ${TOKEN}`], [], "secret"],
+  ])("%s refuses", async (_name, texts, named, code) => expect(await look(texts, named)).toBe(code), LIMIT_MS);
+  test("hooks that find nothing refuse, whatever the texts hold", async () => {
+    expect(await look(["Describe it."], [], { hooks: hooksWith("pre-push", () => `exit 0${LF}`) })).toBe("canary-missed");
   }, LIMIT_MS);
 });
 
