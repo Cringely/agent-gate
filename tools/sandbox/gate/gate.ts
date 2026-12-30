@@ -10,6 +10,7 @@ const DEVICE = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
 // A short list of allowed characters covers streams, wildcards, backslashes, short names and lookalikes at once.
 export function pathProblem(path: string): "path-unsafe" | "path-refused" | null {
   const segments = path.split("/");
+  // Windows takes 260 characters for a whole path unless told otherwise, so 200 leave room for the folder of a checkout.
   if (path.length > 200 || !/^[A-Za-z0-9._\/-]+$/.test(path)) return "path-unsafe";
   if (segments.some((s) => s === "" || s.endsWith(".") || DEVICE.test(s))) return "path-unsafe";
   const lower = segments.map((s) => s.toLowerCase());
@@ -143,6 +144,7 @@ export function runGate(input: GateInput, patch: Uint8Array): GateResult {
     if (!input.checkFiles.every((c) => given.some((p) => (c.endsWith("/") ? p.startsWith(c) : p === c)))) throw new Error("a check file is not in the commit");
     checkSettings(given, (path) => utf8.decode(git(["cat-file", "blob", `${input.onto}:${path}`])));
     // Counted before git builds anything, because each short entry can copy or edit a large file again.
+    // maxFiles is 100, as the approved design has it: more than a person reads with care in one change, and the gate starts a git for each file.
     const entries = spawn(["apply", "--numstat", "-z", "-"], patch);
     if (entries.exitCode !== 0) return no("patch-unreadable");
     if (list(entries.stdout).length > refused.maxFiles) return no("file-count");

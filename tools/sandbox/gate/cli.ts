@@ -7,8 +7,11 @@ import { hasRepeatedKey, isRecord } from "../json";
 import { GATE_CODES, pathProblem, runGate, type GateFile, type GateInput, type GateResult } from "./gate";
 import refused from "./refused.json";
 
+// Room for about 300 check files with names of 200 characters, and an end to a first line that never ends.
 const HEADER_BYTES = 65_536;
+// The longest true answer, 100 files with names of 200 characters, has about 23 KB. More would only fill the caller's memory.
 const ANSWER_BYTES = 1_048_576;
+// A patch of 100 files and 500 KB took just over a second on Windows. The rest is room for a slow machine, not for a git that hangs.
 const LIMIT_MS = 60_000;
 
 const isId = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{40}$/.test(v);
