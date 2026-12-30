@@ -1,6 +1,6 @@
 # Sandbox
 
-For running an unattended agent in a virtual machine that holds no credential and reaches only a model broker. **It is not usable yet.** The runner can start a run, collect its result, publish it and start a later round on its pull request, but it has only met local stand-ins, and no machine has been built on a host.
+For running an unattended agent in a virtual machine that holds no credential and reaches only a model broker. **It is built, and its first real run is pending.** The runner can start a run, collect its result, publish it and start a later round on its pull request, but it has only met local stand-ins, and no machine has been built on a host.
 
 What is here now:
 

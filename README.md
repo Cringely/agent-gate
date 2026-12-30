@@ -2,11 +2,11 @@
 
 Tools that stand between an AI coding agent and the things it can change.
 
-**Status:** nothing here can be used yet. The sandbox is being built in `tools/sandbox/`, one part per pull request.
+**Status:** the sandbox is built, and its first real run is pending. So far it has only met local stand-ins, and no machine has been built on a real host.
 
 | Part | What it is for | State |
 |---|---|---|
-| Sandbox | Runs an unattended agent in a virtual machine that holds no credentials and can reach almost nothing. Only a checked patch can be published. | Being built, not usable |
+| Sandbox | Runs an unattended agent in a virtual machine that holds no credentials and can reach almost nothing. Only a checked patch can be published. | Built, first real run pending. See [tools/sandbox](tools/sandbox/README.md) and the [register of security controls](docs/security-controls.md) |
 | Reviewer | Reviews pull requests, then approves or requests changes. | Lives in [agent-harness-core](https://github.com/Cringely/agent-harness-core/tree/master/tools/pr-review). Moves here when a third repository needs it |
 | Publish tool | Opens issues and pull requests, and merges reviewed ones. | Lives in [agent-harness-core](https://github.com/Cringely/agent-harness-core/tree/master/tools/publish). Moves with the reviewer |
 
