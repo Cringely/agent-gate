@@ -184,13 +184,8 @@ write_settings() {
   echo "$text" > /etc/claude-code/managed-settings.json
 }
 
-# Only the runner's key. The file name sorts first, because sshd keeps the first value it reads and cloud-init may
-# have written its own.
-lock_ssh() {
-  install -d -m 700 /root/.ssh
-  key_only runner.pub > /root/.ssh/authorized_keys
-  chmod 600 /root/.ssh/authorized_keys
-  cat > /etc/ssh/sshd_config.d/00-sandbox.conf << 'EOF'
+worker_sshd_file() {
+  cat << 'EOF'
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin prohibit-password
@@ -199,7 +194,15 @@ AllowAgentForwarding no
 AllowTcpForwarding no
 X11Forwarding no
 EOF
-  install -d /run/sshd
+}
+
+# lock_ssh <sshd file> <root's key folder> <sshd's run folder>: only the runner's key.
+lock_ssh() {
+  install -d -m 700 "$2"
+  key_only runner.pub > "$2/authorized_keys"
+  chmod 600 "$2/authorized_keys"
+  worker_sshd_file > "$1"
+  install -d "$3"
   sshd -t
 }
 
@@ -240,7 +243,8 @@ main() {
   install_job
   write_settings
   install_payload
-  lock_ssh
+  # The file name sorts first, because sshd keeps the first value it reads and cloud-init may have written its own.
+  lock_ssh /etc/ssh/sshd_config.d/00-sandbox.conf /root/.ssh /run/sshd
   network_file | set_network
   clean_up
   echo "OK the worker is built and shuts down now"
