@@ -211,6 +211,23 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Accepted: when the scripts in `/root/sandbox` are gone or the firewall does not settle within half a minute, neither machine starts.
 - Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
 
+## 2026-12-29: the watch and the start check compare everything that keeps a machine closed (agent-harness-core #236)
+
+- Choice: `host-watch.sh` compares all settings of both machines with one expected text, and the host's loaded table with the whole rendered one. Before, it looked for single lines, so a card without the firewall, a card too many or an accept in front of the drop passed.
+- Choice: left out are `meta`, `smbios1`, `vmgenid`, `digest`, `lock`, `parent`, the hardware address of a card and the number of the disk, because Proxmox makes them up or changes them, and `description` and `tags`, because they never reach the machine. Everything else counts, also a setting that nobody here knows.
+- Choice: it also looks at the sandbox bridge, at the firewall bridge of each running card, at the firewall's options `nftables` and `ebtables` and at the kernel's switch that shows bridged traffic to the firewall. Each can be changed on Proxmox's web page or by another program while `pve-firewall status` still says that all is well.
+- Choice: the worker starts only while the timer of the watch runs, so that a rebuild that ends without `timer-on` does not go unnoticed. The gateway starts without it, because it is needed before the worker is finished.
+- Rejected: a list of settings that are not allowed, because the next one would be open. A looser comparison for a host that writes the settings in another form, because that would hide a real difference. The first finish shows such a form, and nothing starts until then.
+- Accepted: any change to a finished machine on the web page stops both machines. Options of `qm start` itself are in no setting, and root can use them.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: agent and check share no place to write (agent-harness-core #236)
+
+- Choice: each unit gets shared memory and message queues of its own and cannot reach `/run/lock` and `/var/crash`. `at` is closed like `cron`.
+- Why: what the agent leaves in such a place could change how the check runs, and it is not in the patch.
+- Rejected: emptying the two folders before each check, because closing them takes less and nothing in a job needs them.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
 ## 2026-12-29: the runner's config is held to more than the plan lists (agent-harness-core #236)
 
 - Choice: beside the plan's rules, `config.ts` refuses a Proxmox address with a login, path or query, a host that begins with a hyphen, a path with a double quote, a token id that holds `=`, and hidden characters anywhere. A wrong config gives the code `config-invalid` and does not say which key.
