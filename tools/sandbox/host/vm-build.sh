@@ -63,8 +63,13 @@ host_is_fit() {
 
 # Proxmox takes the rights to a machine away with the machine, by its documentation. One that stayed would let the
 # runner start this machine while it is still on the home network.
+# The runner's own user and token may have a right to the worker and to nothing else, also not through a group.
 nobody_has_a_right() {
   [ -r "$users" ] || stop "the list of rights cannot be read"
+  awk -F : -v user=@RUNNER_USER@@pve -v token='@RUNNER_USER@@pve!@RUNNER_TOKEN_NAME@' -v worker=/vms/@WORKER_ID@ '
+    function names(list) { list = "," list ","; return index(list, "," user ",") || index(list, "," token ",") }
+    $1 == "acl" && $3 != worker && names($4) || $1 == "group" && names($3) { bad = 1 }
+    END { exit bad }' "$users" || stop "the runner has a right to more than the worker, or is in a group. Take that away first"
   ! grep -q "^acl:[01]:/vms/$id:" "$users" || stop "somebody still has a right to this number. Take it away with pveum acl delete"
 }
 
@@ -80,6 +85,7 @@ main() {
   nobody_has_a_right
   host_is_fit
   get_image
+  filter_applies || stop "the firewall runs, but its rules do not all reach the machines. README.md says what can be in the way"
 
   # Before the machine, so that it is never without a filter.
   cp "$here/build-$1.fw" "$firewall/$id.fw"
@@ -90,8 +96,9 @@ main() {
     --ipconfig0 "ip=$address/@HOME_PREFIX@,gw=@ROUTER@" --nameserver @RESOLVER@ \
     --net0 @NIC_MODEL@,bridge=@HOME_BRIDGE@,firewall=1,tag=@VLAN_TAG@ || stop "the machine could not be made, see host.log"
   quiet qm disk resize "$id" scsi0 "${disk}G" || stop "the disk could not be made larger, see host.log"
+  # A resize that fails can still end with 0.
+  [[ $(qm config "$id" 2>> "$log") == *",size=${disk}G"* ]] || stop "the disk could not be made larger, see host.log"
   wait_firewall || stop "the firewall did not take up the machine's file, so the machine stays off"
-  filter_applies || stop "the firewall runs, but its rules do not all reach the machines, so the machine stays off"
   quiet qm start "$id" || stop "the machine did not start, see host.log"
   first_boot "$here/$1.console" || stop "the machine runs, but its first boot showed no host keys. Read them from its disk while it is off"
   echo "OK the $1 runs, and $1.console has its host keys"
