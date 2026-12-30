@@ -2,7 +2,8 @@
 //   bun --cwd <empty folder> <absolute path>/tools/sandbox/cli.ts <start --task <id> [--pr <n>] | collect | status | publish | abandon | clear-failures> --config <absolute path>
 // It prints one JSON line (line.ts) and nothing else. Exit codes: 0 done, 2 refused, which includes a collected run that
 // failed, 1 anything else. The detail of an error goes to runner.log in the run's folder.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { tcpProbe } from "./broker/probe";
@@ -82,7 +83,10 @@ const PUSH_LIMIT_MS = 900_000;
 export function openPublishTools({ repo, paths: { stateDir, publishHome } }: SandboxConfig, { owner, toolClone }: Borrowed, note: (what: string) => void): PublishTools {
   const run = (cmd: string[], timeoutMs: number, extra: Record<string, string> = {}, cwd = stateDir) =>
     runBounded(cmd, { cwd, env: childEnv(process.env, extra), timeoutMs, maxBytes: MAX_ANSWER_BYTES });
-  const git = (settings: string[]) => ["git", "--git-dir", join(stateDir, "repo.git"), "-c", "credential.helper=", ...settings.flatMap((setting) => ["-c", setting])];
+  // The user's own settings of git stay in force, because a proxy or a certificate of the network stands there. The two behind the
+  // helper may not: an unchecked certificate, and a header that logs in as somebody else.
+  const git = (settings: string[]) =>
+    ["git", "--git-dir", join(stateDir, "repo.git"), ...["credential.helper=", "http.https://github.com/.sslVerify=true", "http.https://github.com/.extraHeader=", ...settings].flatMap((setting) => ["-c", setting])];
   const failed = (what: string, end: { code: number | null; failure?: string | null }) => new SandboxError("publish-failed", `${what}: ${end.failure ?? `exit ${end.code}`}`);
   // Of the named account, never of the one that is active in gh.
   const token = (): string => {
@@ -99,6 +103,21 @@ export function openPublishTools({ repo, paths: { stateDir, publishHome } }: San
   return {
     gate: runGateChild, checks: runChecks, token,
     toolState: () => toolState(toolClone, childEnv(process.env)),
+    async goesToGitHub() {
+      // git's curl takes a login from here before it asks the helper, so the push would come from another account.
+      if ([homedir(), process.env.HOME ?? ""].some((home) => home !== "" && [".netrc", "_netrc"].some((name) => existsSync(join(home, name))))) {
+        note("a .netrc or _netrc in the home folder would log the push in");
+        return false;
+      }
+      // As the settings of the clone and of the user make them. A push can have addresses of its own, and more than one.
+      for (const push of [[], ["--push"]]) {
+        const end = await run([...git([]), "remote", "get-url", ...push, "--all", "origin"], GIT_LIMIT_MS);
+        if (end.code === 0 && new TextDecoder().decode(end.stdout) === `https://github.com/${repo}.git\n`) continue;
+        note("the clone or the user's git sends origin to another address");
+        return false;
+      }
+      return true;
+    },
     async remoteHead(branch) {
       const end = await run([...git([]), "ls-remote", "origin", `refs/heads/${branch}`], GIT_LIMIT_MS, { GIT_TERMINAL_PROMPT: "0" });
       if (end.code !== 0) throw failed("git ls-remote", end);

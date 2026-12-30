@@ -83,6 +83,7 @@ beforeEach(async () => {
       called("checks"); checked.push(input);
       return { commit: git(input.gitDir, "commit-tree", "-p", input.parent, "-m", input.title, input.tree) };
     },
+    goesToGitHub: async () => true,
     toolState: () => { called("toolState"); return { revision, dirty: false }; },
     token: () => { called("token"); return TOKEN; },
     remoteHead: (branch) => { called(`remoteHead ${branch === BRANCH ? "branch" : branch}`); return real.remoteHead(branch); },
@@ -162,6 +163,13 @@ describe("publish", () => {
     const before = store.read();
     expect(await codeOf(publish(d, tools))).toBe("tool-stale");
     expect(store.read()).toEqual(before); expect(times("gate")).toBe(0); NOT_PUBLISHED();
+  });
+
+  test("a git that would push elsewhere refuses before anything starts", async () => {
+    tools.goesToGitHub = async () => false;
+    const before = store.read();
+    expect(await codeOf(publish(d, tools))).toBe("check-setup");
+    expect(store.read()).toEqual(before); expect(calls).toEqual([]);
   });
 
   test("a title that starts with a hyphen reaches the publish tool", async () => {

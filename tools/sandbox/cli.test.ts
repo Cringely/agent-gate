@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { connect, createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
@@ -300,7 +300,7 @@ describe("publish", () => {
       "bin/gh.js": gh, "work/keep": "", "home/.claude-account-identity.json": JSON.stringify({ names: [NAME], emails: [] }), "terms.json": JSON.stringify({ terms: ["moonflower annex"] }),
       [windows ? "bin/gh.cmd" : "bin/gh"]: windows ? `@"${process.execPath}" "${join(bin, "gh.js")}" %*` : `#!/bin/sh${LF}exec '${process.execPath}' '${join(bin, "gh.js")}' "$@"${LF}`,
       // git writes down every program it starts, with its arguments.
-      "home/.gitconfig": [`[http]`, `proxy = http://127.0.0.1:${await proxyTo(gitServer())}`, "sslVerify = false",
+      "home/.gitconfig": [`[http]`, `proxy = http://127.0.0.1:${await proxyTo(gitServer())}`, `sslCAInfo = ${slashes(join(dir, "ca.pem"))}`, "sslBackend = openssl",
         // Helpers of the user's own, as a password manager and gh set them up. The push may neither ask them nor give them the token.
         // Try the tests without the reset, `credential.helper=` in cli.ts, on Linux only. Git for Windows names its login
         // manager in the system's settings, which this file does not replace, so git would ask the machine's real login store.
@@ -413,7 +413,33 @@ describe("publish", () => {
       for (const [name, value] of Object.entries(old)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
     }
   }
+  // Settings of the machine that would send the push elsewhere or have it log in as somebody else.
+  const userSetting = (...lines: string[]) => appendFileSync(join(home, ".gitconfig"), lines.join(LF) + LF);
+  test.each<[string, () => void]>([
+    ["another address in the clone", () => git(join(state, "repo.git"), "config", "remote.origin.url", "https://github.com/Cringely/another.git")],
+    ["the user's git replaces the address", () => userSetting('[url "git@github.example.invalid:"]', "insteadOf = https://github.com/")],
+    ["the user's git replaces it for a push", () => userSetting('[url "git@github.example.invalid:"]', "pushInsteadOf = https://github.com/")],
+    ["the user's git adds a second address for a push", () => userSetting('[remote "origin"]', `pushurl = ${ADDRESS}`, "pushurl = https://github.com/Cringely/another.git")],
+    ["curl's file of logins is there", () => writeFileSync(join(home, ".netrc"), "machine github.com login another password made-up")],
+    ["curl's file of logins is there under its other name", () => writeFileSync(join(home, "_netrc"), "machine github.com login another password made-up")],
+  ])("%s, and nothing is asked or changed", async (_name, set) => {
+    set();
+    expect(await publish()).toMatchObject({ code: 2, line: { code: "check-setup", state: "collected" } });
+    expect(asked).toEqual([]); expect(read("gh.jsonl")).toBe(""); expect(headOf(BRANCH)).toBeNull();
+    expect(read(join("state", "runs", RUN.id, "runner.log"))).toMatch(/^[-0-9T:.]+Z (a \.netrc or _netrc|the clone or the user's git) [^\n]+\n$/);
+  }, LONG);
+  test("a login that the user's git sends with every request stays out", () => inside(async (tools) => {
+    userSetting('[http "https://github.com/"]', "extraHeader = Authorization: Basic bWFkZTp1cA==");
+    expect(await tools.push(base, BRANCH, true, TOKEN)).toBe(true);
+    expect(asked[0]!.login).toBeNull(); expect(asked.at(-1)!.login === `Basic ${Buffer.from(`example-login:${TOKEN}`).toString("base64")}`).toBe(true);
+  }), LONG);
+  test("a server whose certificate nobody vouches for gets no token, also when the user's git would not mind", () => inside(async (tools) => {
+    writeFileSync(join(home, ".gitconfig"), read("home/.gitconfig").replace(/^sslCAInfo.*$/m, "sslVerify = false"));
+    expect(await tools.push(base, BRANCH, true, TOKEN)).toBe(false);
+    expect(asked).toEqual([]);
+  }), LONG);
   test("another host than github.com that asks for a login gets none", () => inside(async (tools) => {
+    userSetting("[http]", "sslVerify = false");   // for this other host, which the certificate here does not name
     git(join(state, "repo.git"), "config", "remote.origin.url", ADDRESS.replace("github.com", "github.example.invalid"));
     expect(await tools.push(base, BRANCH, true, TOKEN)).toBe(false);
     expect(asked.map(({ login }) => login)).toEqual([null]); expect(noted).toEqual(["the push ended with exit 128"]);

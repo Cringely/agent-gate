@@ -121,7 +121,7 @@ export function selfSigned(): { cert: string; key: string } {
   const oid = (hex: string) => der(6, Buffer.from(hex, "hex"));
   const algorithm = der(0x30, oid("2a8648ce3d040302"));                                                  // ecdsa-with-SHA256
   const name = der(0x30, der(0x31, der(0x30, oid("550403"), der(12, Buffer.from(crypto.randomUUID())))));  // commonName
-  const address = der(0x30, oid("551d11"), der(4, der(0x30, der(0x87, Buffer.from([127, 0, 0, 1])))));     // subjectAltName
+  const address = der(0x30, oid("551d11"), der(4, der(0x30, der(0x82, Buffer.from("github.com")), der(0x87, Buffer.from([127, 0, 0, 1])))));     // subjectAltName
   const body = der(0x30, der(0xa0, der(2, Buffer.from([2]))), der(2, Buffer.from([1])), algorithm, name,
     der(0x30, der(23, Buffer.from("200101000000Z")), der(23, Buffer.from("491231235959Z"))), name,
     publicKey.export({ type: "spki", format: "der" }), der(0xa3, der(0x30, address)));
