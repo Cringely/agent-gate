@@ -105,10 +105,10 @@ The git identity, the pinned clone, the term list, the diff limit, the required 
 
 ## The runner's store
 
-`store.json` in `stateDir` holds the current run, the number of failed runs in a row and the pull requests that runs opened. The folder has to exist. A missing file counts as an empty store only while the folder `runs` beside it holds no run. After that it refuses with `internal`, because a new store would set the count of failed runs back to zero.
+`store.json` in `stateDir` holds the current run, the number of failed runs in a row and the pull requests that runs opened. The folder has to exist. A missing file counts as an empty store only while the folder `runs` beside it holds no run. After that every command ends with the error `internal` and exit code 1, because a new store would set the count of failed runs back to zero.
 
 - `store.lock` beside it is there while a command runs. A crash leaves it, and every later command then refuses with `locked`. Delete it only after checking that no runner is alive.
-- A store file with a mistake refuses with `internal` and is left alone. To start over, move the store and the folder `runs` away together. That forgets the run, the failure count and the pull requests, so it needs the operator's OK like `clear-failures`, and a later round on one of those pull requests is no longer possible.
+- A store file with a mistake is left alone, and every command ends with the error `internal` and exit code 1. To start over, move the store and the folder `runs` away together. That forgets the run, the failure count and the pull requests, so it needs the operator's OK like `clear-failures`, and a later round on one of those pull requests is no longer possible.
 
 ## The Proxmox client
 
