@@ -297,7 +297,10 @@ One entry per consequential choice, written when the choice is made. Entries nam
 
 - Choice: the gateway's `status` holds the address and port that its probe calls, and `start` refuses with `config-invalid` when they are not the ones in the runner's config.
 - Why: the runner shows from the workstation that its device is on. A gateway that calls another one, such as a device that was replaced, reads `blocked` with or without a firewall, and the check then proved nothing.
+- Choice: `start` calls its own device twice, before the run is on file and again right before the gateway's probe. The second time a device that does not answer gives the run up with `probe-target`.
+- Why: the reset in between takes minutes, and a device that goes off in them makes `blocked` prove nothing. The early call stays, because it costs no run.
 - Rejected: sending the runner's pair to the gateway for each probe, because the runner's key could then make the gateway call any address it likes.
+- Accepted: a device that goes off in the seconds between the second call and the gateway's probe is not noticed.
 - Accepted: the status answer holds a private address. It reaches the runner's memory and nothing that the runner prints or logs.
 - Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
 

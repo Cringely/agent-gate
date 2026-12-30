@@ -199,6 +199,11 @@ function refusePrivate(d: Deps, before: RunRecord | null, { id, title, why, prom
   throw new SandboxRefusal("task-invalid");
 }
 
+// The device the gateway's probe calls. If it is silent from here too, "blocked" would prove nothing.
+async function needHomeDevice(d: Deps): Promise<void> {
+  if ((await d.homeProbe().catch(() => "blocked")) !== "answered") throw new SandboxRefusal("probe-target");
+}
+
 // What image/sbx reads.
 function jobFile({ agent, limits }: SandboxConfig, { prompt, check }: Task): Uint8Array {
   return new TextEncoder().encode(JSON.stringify({ prompt, check, ...agent, checkSeconds: limits.checkSeconds, agentSeconds: agentSeconds(limits) }));
@@ -210,7 +215,7 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
   const answer = decide(data.run?.state ?? "none", lease?.state ?? "unreachable", "start");
   if (answer !== "go") throw new SandboxRefusal(answer);
   if (lease!.kind !== d.config.credentialKind) throw new SandboxRefusal("config-invalid");
-  // homeProbe shows below that the config's device is on. That says something about the gateway's silence only when the
+  // needHomeDevice shows below that the config's device is on. That says something about the gateway's silence only when the
   // gateway calls the same one. The address is private, so the refusal does not say which part differs.
   if (lease!.probe.host !== probe.host || lease!.probe.port !== probe.port) throw new SandboxRefusal("config-invalid");
   // Neither machine changes when this checkout moves on, so a fix to the broker or to the job's script would not be in force.
@@ -231,8 +236,7 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
     log(d, data.run, "the patch gate would stop at the commit itself", error);
     throw new SandboxRefusal("check-setup");
   }
-  // The device the gateway's probe will call. If it is silent from here too, "blocked" would prove nothing.
-  if ((await d.homeProbe().catch(() => "blocked")) !== "answered") throw new SandboxRefusal("probe-target");
+  await needHomeDevice(d);   // here a device that is off costs no run
   const run = newRun(task, pr, pull, source);
   // First of all, because a folder of a run without a store reads as a store that was deleted.
   d.store.write(data);
@@ -249,7 +253,9 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
       log(d, run, "the worker was built from other files than this checkout holds, so build it again");
       throw new SandboxRefusal("tool-stale");
     }
-    if ((await d.remote.probeWorker()) !== "blocked" || (await d.remote.probeGateway()) !== "blocked") throw new SandboxRefusal("probe-answered");
+    if ((await d.remote.probeWorker()) !== "blocked") throw new SandboxRefusal("probe-answered");
+    await needHomeDevice(d);   // once more, because the reset took minutes
+    if ((await d.remote.probeGateway()) !== "blocked") throw new SandboxRefusal("probe-answered");
     await d.remote.put("base.tar", source.tar);
     await d.remote.put("task.json", jobFile(d.config, task));
     if (pr !== null) await d.remote.put("feedback.txt", await d.feedback(pr, source.onto));

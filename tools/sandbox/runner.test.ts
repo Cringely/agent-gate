@@ -118,7 +118,7 @@ const set = (change: Partial<StoreData>) => d.store.write({ ...d.store.read(), .
 const inRunFolder = (name: string) => join(d.runDir(run().id), name);
 const posts = () => order.filter((name) => ["rollback", "start", "stop"].includes(name));
 
-const RESET = ["rollback", "start", "waitForWorker", "workerFiles", "probeWorker", "probeGateway"];
+const RESET = ["rollback", "start", "waitForWorker", "workerFiles", "probeWorker", "homeProbe", "probeGateway"];
 
 describe("start", () => {
   test("a whole start calls everything in order and leaves a run that is on", async () => {
@@ -273,6 +273,18 @@ describe("start", () => {
     expect(order).not.toContain("openLease"); expect(order).not.toContain("put base.tar");
     expect(host.vmStatus).toBe("stopped");
     expect(run()).toMatchObject({ state: "failed", code: "probe-answered" });
+  });
+  // The reset takes minutes, and the device can go off in them.
+  test.each<[string, () => Promise<"refused" | "blocked">]>([
+    ["is silent", async () => "blocked"], ["refuses", async () => "refused"], ["cannot be called", async () => { throw new Error("no such name"); }],
+  ])("a home device that answers before the reset and then %s gives the run up before the gateway's probe", async (_name, later) => {
+    const first = d.homeProbe;
+    d.homeProbe = () => (order.includes("homeProbe") ? later() : first());
+    await refuses(start(d, task, null), "probe-target");
+    expect(order).toContain("probeWorker");
+    for (const name of ["probeGateway", "put base.tar", "openLease"]) expect(order).not.toContain(name);
+    expect(host.vmStatus).toBe("stopped");
+    expect(d.store.read()).toMatchObject({ failedInARow: 1, run: { state: "failed", code: "probe-target" } });
   });
   test("a job that does not start closes the lease that is open by then", async () => {
     remote.broken.set("startJob", new SandboxError("worker-down", "exit 255"));
