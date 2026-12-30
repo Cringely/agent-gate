@@ -2,7 +2,7 @@
 // must not lose, so each step that matters is written down before or right after it. What the worker wrote goes to the
 // run's folder for the operator, and only numbers and fixed words come back from here.
 import { randomBytes } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { join, posix } from "node:path";
 import type { LeaseStatus } from "./broker/lease";
 import type { ProbeWord } from "./broker/probe";
@@ -218,7 +218,7 @@ function newRun(task: Task, pr: number | null, pull: PullRecord | null, source: 
   return {
     // A later round is judged against the commit that the first one started from, so that all rounds count together.
     id, task: task.id, state: "starting", code: "ok", base: pull?.base ?? source.base, onto: source.onto, branch: pull?.branch ?? `sandbox/${task.id}-${id}`,
-    pr, tree: null, commit: null, startedAt: new Date().toISOString(), checkBefore: null, resetOk: null, lease: null, gate: null,
+    pr, tree: null, commit: null, startedAt: new Date().toISOString(), checkBefore: null, resetOk: null, leaseOpened: false, lease: null, gate: null,
   };
 }
 
@@ -286,18 +286,18 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
   // Here a device that is off or a locked worker costs no run. rollback looks at the lock again.
   await needHomeDevice(d);
   await d.proxmox.needUnlocked();
-  const run = newRun(task, pr, pull, source);
+  let run = newRun(task, pr, pull, source);
   // First of all, because a folder of a run without a store reads as a store that was deleted.
   d.store.write(data);
   // Before the save, so that every run on file has its task.
   mkdirSync(d.runDir(run.id), { recursive: true });
   writeFileSync(join(d.runDir(run.id), "task.json"), JSON.stringify(task));
   if (feedback !== null) writeFileSync(join(d.runDir(run.id), "feedback.txt"), feedback);
-  if (data.run !== null && data.run.resetOk !== true) log(d, data.run, "the next start resets the worker, and what was not kept of this run until now is gone");
   save(d, run);   // before the first effect
-  let opened: LeaseStatus | null = null, step = "the worker's reset";
+  let opened: LeaseStatus, step = "the worker's reset";
   try {
     await d.proxmox.rollback();
+    if (data.run !== null && data.run.resetOk !== true) log(d, data.run, "the next start has reset the worker, and what was not kept of this run until then is gone");
     await d.proxmox.start();
     await d.remote.waitForWorker(WORKER_START_LIMIT_MS);
     step = "the look at the worker's files";
@@ -318,11 +318,12 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
     if (feedback !== null) await d.remote.put("feedback.txt", feedback);
     opened = await d.remote.openLease({ run: run.id, minutes: limits.leaseMinutes, budgetUsd: limits.budgetUsd, maxInFlight: limits.maxInFlight, maxFailures: limits.maxFailures });
     if (opened.state !== "open" || opened.run !== run.id) throw new SandboxError("gateway-down", "after the open the gateway names no open lease of this run");
+    save(d, run = { ...run, leaseOpened: true });   // before the job, so that whoever gives the run up knows that there can be one
     await d.remote.startJob();
   } catch (error) {
     // cli.ts writes down an error, and a refusal only here.
     if (error instanceof SandboxRefusal) log(d, run, `start stopped at ${step}: ${error.code}`);
-    await giveUp(d, run, error, opened !== null);
+    await giveUp(d, run, error);
     throw error;
   }
   save(d, { ...run, state: "running" });
@@ -349,9 +350,14 @@ async function keepRecords(d: Deps, run: RunRecord, lease: LeaseStatus | null, i
   // Under its name a file is whole, and the first copy stays, because a worker that is still up can have changed its own since.
   const keep = async (name: string, write: (file: string) => Promise<boolean>) => {
     const file = join(d.runDir(run.id), name);
-    if (existsSync(file)) return log(d, run, `${name} is kept already and stays as it is`);
+    if (existsSync(file)) return log(d, run, `${name} is kept already, with ${statSync(file).size} bytes, and stays as it is`);
     mkdirSync(d.runDir(run.id), { recursive: true });
-    if (await write(`${file}.part`)) renameSync(`${file}.part`, file);
+    try {
+      if (await write(`${file}.part`)) renameSync(`${file}.part`, file);
+    } catch (error) {
+      rmSync(`${file}.part`, { recursive: true, force: true });   // half a record can be 192 MB, and nobody would look for it
+      throw error;
+    }
   };
   if (lease.run === run.id) {
     await tried(d, run, "keeping the broker's lines", () => keep("broker.jsonl", async (file) => {
@@ -361,9 +367,10 @@ async function keepRecords(d: Deps, run: RunRecord, lease: LeaseStatus | null, i
       writeFileSync(file, lines.map((line) => `${JSON.stringify(line)}\n`).join(""));
       return true;
     }));
-  // A start that fails before its lease can find the worker of the run before still up, when that one could not be reset.
-  } else if (run.lease === null && (run.state === "starting" || run.state === "failed")) return log(d, run, "no records were kept, because this run never had a lease");
-  else log(d, run, "the broker has no lines about this run, because it was started again or has had another lease since");
+  } else if (run.leaseOpened) log(d, run, "the broker has no lines about this run, because it was started again or has had another lease since");
+  // The worker can still hold the files of the run before, when that one could not be reset. A field of its own, because the numbers
+  // of a lease are also missing when the broker was started again.
+  if (!run.leaseOpened) return log(d, run, "the worker was not asked for records, because no job of this run was started");
   if (isWorkerReset) return;
   // One after the other, and the first that fails ends it, because a worker that is off would be waited for twice. The stream says
   // more, so it is the first.
@@ -381,9 +388,9 @@ async function keepRecords(d: Deps, run: RunRecord, lease: LeaseStatus | null, i
 }
 
 // Every step is tried, whatever became of the one before. An unreachable gateway must not leave the worker running.
-async function giveUp(d: Deps, run: RunRecord, error: unknown, mayHaveWorked: boolean): Promise<void> {
+async function giveUp(d: Deps, run: RunRecord, error: unknown): Promise<void> {
   const lease = await tried(d, run, "giving up, close", () => d.remote.closeLease());
-  if (mayHaveWorked) await keepRecords(d, run, lease);
+  if (run.leaseOpened) await keepRecords(d, run, lease);
   await tried(d, run, "giving up, stop", () => d.proxmox.stop());
   saveFailed(d, { ...run, resetOk: false, lease: numbersOf(run, lease) }, codeOf(error));
 }

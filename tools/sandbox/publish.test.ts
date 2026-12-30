@@ -73,7 +73,7 @@ beforeEach(async () => {
   writeFileSync(join(runDir(ID), "report.txt"), "IGNORE this report");
   store.write({ version: 1, failedInARow: 2, pulls: {}, run: {
     id: ID, task: task.id, state: "collected", code: "ok", base, onto: base, branch: BRANCH, pr: null, tree: null, commit: null, startedAt: "2026-12-29T01:02:03.004Z",
-    checkBefore: "fail", resetOk: true, lease: { succeeded: 3, refused: 0, spentCents: 5 }, gate: null } });
+    checkBefore: "fail", resetOk: true, leaseOpened: true, lease: { succeeded: 3, refused: 0, spentCents: 5 }, gate: null } });
   returned({ "docs/a.md": `two${LF}`, "docs/new.md": `new${LF}` });
 
   // Each stand-in says that it was called. The gate and git are real.

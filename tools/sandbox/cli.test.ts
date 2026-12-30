@@ -87,7 +87,7 @@ function inStore<T>(work: (store: Store) => T): T {
   try { return work(store); } finally { store.close(); }
 }
 const RUN: RunRecord = { id: "0123456789ab", task: "harness-123", state: "running", code: "ok", base: "a".repeat(40), onto: "a".repeat(40), branch: "sandbox/harness-123-0123456789ab", pr: null, tree: null, commit: null,
-  startedAt: "2026-12-29T01:02:03.004Z", checkBefore: null, resetOk: null, lease: null, gate: null };
+  startedAt: "2026-12-29T01:02:03.004Z", checkBefore: null, resetOk: null, leaseOpened: true, lease: null, gate: null };
 const SLOW = 60_000;
 // A program in place of ssh that runs this script. The last argument is the word for the far side.
 function sshThat(does: string): string {
@@ -617,7 +617,7 @@ describe("publish", () => {
         expect(readFileSync(join(state, "runs", line.run, "feedback.txt"), "utf8")).toBe(feedback);
         expect(run()).toMatchObject({ state: "running", pr: 7, base, onto: head, branch: BRANCH });
         expect(host.vmStatus).toBe("running"); // The run on file has no reset on file.
-        expect(logged()).toMatch(/^[-0-9T:.]+Z gh api ended with output\n[-0-9T:.]+Z the next start resets the worker, [^\n]+\n$/);
+        expect(logged()).toMatch(/^[-0-9T:.]+Z gh api ended with output\n[-0-9T:.]+Z the next start has reset the worker, [^\n]+\n$/);
         const gh = lines("gh.jsonl");
         expect(gh.filter(({ args }) => args[0] === "auth")).toHaveLength(1); expect(gh.slice(1).every(({ right }) => right)).toBe(true);
         expect(everyFile(state).some((content) => content.includes(TOKEN))).toBe(false);

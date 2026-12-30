@@ -133,7 +133,7 @@ describe("start", () => {
     const { id, startedAt } = run();
     expect(run()).toEqual({
       id, task: "harness-123", state: "running", code: "ok", base: shared.head, onto: shared.head, branch: `sandbox/harness-123-${id}`, pr: null, tree: null, commit: null,
-      startedAt, checkBefore: null, resetOk: null, lease: null, gate: null,
+      startedAt, checkBefore: null, resetOk: null, leaseOpened: true, lease: null, gate: null,
     });
     expect(Math.abs(Date.parse(startedAt) - Date.now())).toBeLessThan(60_000);
     expect(remote.opened).toEqual({ run: id, minutes: 480, budgetUsd: 10, maxInFlight: 4, maxFailures: 10 });
@@ -356,6 +356,14 @@ describe("start", () => {
     const error = await errorOf(start(d, task, null));
     expect(error).toBeInstanceOf(SandboxError); expect(error.code).toBe("gateway-down");
     expect(order).not.toContain("startJob"); expect(run()).toMatchObject({ state: "failed", code: "gateway-down" });
+  });
+  // A process that is killed right after the job began leaves only what the store held by then.
+  test("the store says that the lease was opened before the job starts", async () => {
+    const seen: boolean[] = [], { startJob, openLease } = remote;
+    remote.openLease = (args) => { seen.push(run().leaseOpened); return openLease(args); };
+    remote.startJob = () => { seen.push(run().leaseOpened); return startJob(); };
+    await start(d, task, null);
+    expect(seen).toEqual([false, true]);
   });
   test("a job that does not start closes the lease that is open by then", async () => {
     remote.broken.set("startJob", new SandboxError("worker-down", "exit 255"));
@@ -824,17 +832,66 @@ describe("what is kept for a later look", () => {
   });
   // The host answers and does nothing, so the worker of the first run stays up through the start of the second.
   test("what a run left on a worker that was never reset is not taken for the next run's", async () => {
-    const { rollback, stop } = d.proxmox, broken = async () => { throw new SandboxError("proxmox", "no quorum"); };
+    const usual = d.proxmox, broken = async () => { throw new SandboxError("proxmox", "no quorum"); };
     d.proxmox = { needUnlocked: async () => {}, rollback: broken, start: broken, stop: broken };
     expect(await collect(d)).toMatchObject({ state: "collected", resetOk: false });
     const first = run().id;
     set({ run: { ...run(), state: "published" } }); order.length = 0;
     await errorOf(start(d, task, null)); await errorOf(abandon(d));
     expect(run().id).not.toBe(first); expect(run().state).toBe("failed"); expect(order.filter((name) => name.startsWith("get "))).toEqual([]);
-    expect(kept("guest-stream.jsonl")).toBeNull(); expect(logged()).toContain("this run never had a lease");
+    expect(kept("guest-stream.jsonl")).toBeNull(); expect(logged()).toContain("no job of this run was started");
     expect(readFileSync(join(d.runDir(first), "guest-stream.jsonl"), "utf8")).toBe(marked("a stream"));
-    expect(readFileSync(join(d.runDir(first), "runner.log"), "utf8")).toContain("the next start resets the worker");
-    d.proxmox = { ...d.proxmox, rollback, stop };
+    expect(readFileSync(join(d.runDir(first), "runner.log"), "utf8")).not.toContain("the next start has reset the worker");
+    d.proxmox = usual;
+    set({ run: { ...run(), resetOk: false } }); const second = run().id; await start(d, task, null);
+    expect(readFileSync(join(d.runDir(second), "runner.log"), "utf8")).toContain("the next start has reset the worker");
+  });
+  // The numbers of a lease are gone when the broker was started again. That says nothing about whether there was one.
+  test("a run whose broker was started again gets its records from a later abandon", async () => {
+    const usual = d.proxmox, broken = async () => { throw new SandboxError("proxmox", "no answer"); };
+    remote.lease = { ...NEVER }; remote.broken.set("get stream.jsonl", new SandboxError("worker-down", "timeout"));
+    d.proxmox = { needUnlocked: broken, rollback: broken, start: broken, stop: broken };
+    expect(await collect(d)).toMatchObject({ state: "failed", code: "no-model-call", resetOk: false }); expect(run().lease).toBeNull(); expect(kept("guest-stream.jsonl")).toBeNull();
+    d.proxmox = usual; remote.broken.clear();
+    expect(await abandon(d)).toMatchObject({ resetOk: true });
+    expect(kept("guest-stream.jsonl")).toBe(marked("a stream")); expect(kept("guest-agent.err")).toBe(marked("a warning"));
+  });
+  test("a start that was given up while the gateway was down leaves its records to a later abandon", async () => {
+    await collect(d); set({ run: { ...run(), state: "published" } });
+    const usual = d.proxmox;
+    remote.broken.set("startJob", new SandboxError("worker-down", "timeout")); remote.broken.set("closeLease", new SandboxError("gateway-down"));
+    d.proxmox = { needUnlocked: async () => {}, rollback: async () => {}, start: async () => {}, stop: async () => { throw new SandboxError("proxmox", "no answer"); } };
+    await errorOf(start(d, task, null));
+    expect(run()).toMatchObject({ state: "failed", lease: null }); expect(kept("guest-stream.jsonl")).toBeNull();
+    remote.broken.clear(); remote.lease = { ...NEVER }; d.proxmox = usual;
+    await abandon(d);
+    expect(kept("guest-stream.jsonl")).toBe(marked("a stream"));
+  });
+  // A process that is killed between the save of a run and the rollback leaves this, and the worker can still hold the run before.
+  test.each(["starting", "failed"] as const)("a run that is %s and never had a lease asks the worker for nothing", async (state) => {
+    set({ run: { ...run(), state, leaseOpened: false } }); remote.lease = { ...NEVER, run: "f".repeat(12) };
+    await abandon(d);
+    expect(order.filter((name) => name.startsWith("get "))).toEqual([]); expect(kept("guest-stream.jsonl")).toBeNull();
+    expect(logged()).toContain("no job of this run was started"); expect(logged()).not.toContain("started again");
+  });
+  test("a start whose rollback fails does not say that the worker was reset", async () => {
+    await collect(d); set({ run: { ...run(), state: "published", resetOk: false } });
+    const first = run().id;
+    d.proxmox = { needUnlocked: async () => {}, rollback: async () => { throw new SandboxError("proxmox", "no answer"); }, start: async () => {}, stop: async () => {} };
+    await errorOf(start(d, task, null));
+    expect(existsSync(join(d.runDir(first), "runner.log"))).toBe(false);
+  });
+  test("a status that the worker could not write fails the run", async () => {
+    for (const status of ["", '{"version":1,"sta']) {
+      set({ run: { ...run(), state: "running", code: "ok", resetOk: null }, failedInARow: 0 }); remote.files["status.json"] = bytes(status);
+      expect(await collect(d)).toMatchObject({ state: "failed", code: "job-unfinished" });
+    }
+  });
+  test("a file that could not be written to its end is taken away again", async () => {
+    const long = new Uint8Array(2 * 1_048_576);
+    remote.files["stream.jsonl"] = Object.assign(long, { subarray: (at: number) => { if (at > 0) throw new Error("no space left"); return new Uint8Array(5); } });
+    expect(await collect(d)).toMatchObject({ state: "collected", resetOk: true });
+    expect(logged()).toContain("no space left"); expect(readdirSync(d.runDir(run().id)).filter((name) => name.startsWith("guest-"))).toEqual([]);
   });
   test("a start after a run whose worker was reset leaves no such line", async () => {
     await collect(d); set({ run: { ...run(), state: "published" } });
@@ -847,7 +904,7 @@ describe("what is kept for a later look", () => {
     remote.files["stream.jsonl"] = bytes("nothing to see"); remote.lines = { left: 0, lines: [] };
     await errorOf(abandon(d));
     expect(kept("guest-stream.jsonl")).toBe(marked("a stream")); expect(kept("broker.jsonl")).toBe(before);
-    for (const name of ["guest-stream.jsonl", "guest-agent.err", "broker.jsonl"]) expect(logged()).toContain(`${name} is kept already and stays as it is`);
+    for (const name of ["guest-stream.jsonl", "guest-agent.err", "broker.jsonl"]) expect(logged()).toContain(`${name} is kept already, with ${readFileSync(inRunFolder(name)).length} bytes, and stays as it is`);
   });
   test("a record that could not be written to its end does not lie there as one", async () => {
     mkdirSync(inRunFolder("guest-stream.jsonl.part"));
