@@ -587,5 +587,5 @@ describe("a task file", () => {
     ["no check file", (t) => { t.check.files = []; }], ["a check file with a line break", (t) => { t.check.files = [`a${LF}b`]; }], ["an empty check file", (t) => { t.check.files = [""]; }],
     ["an issue 0", (t) => { t.closes = [0]; }], ["an issue as text", (t) => { t.closes = ["1"]; }], ["half an issue", (t) => { t.closes = [1.5]; }],
   ])("with %s refuses", (_name, change) => expect(() => parse(change)).toThrow("task-invalid"));
-  test.each([["no JSON", "{"], ["a list", "[]"], ["a repeated key", JSON.stringify(task).replace("{", '{"id":"harness-123",')]])("that is %s refuses", (_name, raw) => expect(() => parseTask(raw)).toThrow(SandboxRefusal));
+  test.each([["no JSON", "{"], ["a list", "[]"], ["a repeated key", `{"id":"harness-123",${JSON.stringify(task).slice(1)}`]])("that is %s refuses", (_name, raw) => expect(() => parseTask(raw)).toThrow(SandboxRefusal));
 });

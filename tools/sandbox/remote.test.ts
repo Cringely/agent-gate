@@ -195,7 +195,7 @@ describe("the lease", () => {
   ])("%s counts as unreachable", (_name, change) => expectBroke(always(says({ ...STATUS, ...change })).leaseStatus(), "gateway-down"));
   test("a good answer with a bad exit code, a repeated key, a number too large or no JSON counts as unreachable", async () => {
     const good = JSON.stringify(STATUS);
-    for (const end of [says(STATUS, 1), says(STATUS, 2), ended(0, good.replace("{", '{"state":"closed",')), ended(0, good.replace('"spentMicroUsd":0', '"spentMicroUsd":1e999')), ended(0, good + good), ended(0)]) {
+    for (const end of [says(STATUS, 1), says(STATUS, 2), ended(0, `{"state":"closed",${good.slice(1)}`), ended(0, good.replace('"spentMicroUsd":0', '"spentMicroUsd":1e999')), ended(0, good + good), ended(0)]) {
       await expectBroke(always(end).leaseStatus(), "gateway-down");
     }
   });
