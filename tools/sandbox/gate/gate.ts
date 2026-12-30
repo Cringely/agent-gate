@@ -100,6 +100,12 @@ function* settings(value: unknown, path = ""): Generator<[string, unknown]> {
 // be there, and a preloaded file must be one that a patch may not change. In that list a dot at the end stands for a whole table.
 function checkSettings(given: string[], read: (path: string) => string): void {
   if (given.some((p) => ENV_FILE.test(p))) throw new Error("an .env file is in the commit");
+  // The check runs on what git archive writes. "export-ignore" keeps a file out of that and leaves it in the merge, "ident",
+  // "filter" and others change the text, and "-diff" hides it from a reader. A pattern in quotes that holds a space stops too.
+  for (const file of given.filter((p) => posix.basename(p).toLowerCase() === ".gitattributes")) for (const line of read(file).split("\n")) {
+    const [pattern, ...attributes] = line.trim().split(/\s+/);
+    if (!pattern!.startsWith("#") && !attributes.every((a) => refused.attributes.includes(a))) throw new Error("an attribute is not in refused.json");
+  }
   for (const [name, known] of Object.entries<string[]>(refused.settings)) for (const file of given.filter((p) => posix.basename(p).toLowerCase() === name)) {
     // Bun's own parsers, because the two JSON files may hold comments. Of two equal keys Bun goes by the first and the
     // parser returns the last, but either way the key is seen here.
@@ -139,8 +145,11 @@ export function runGate(input: GateInput, patch: Uint8Array): GateResult {
   const names = (id: string) => list(git(["ls-tree", "-r", "-z", "--name-only", id]));
   try {
     git(["read-tree", input.onto]);
+    // "<mode> <type> <id>", a tab and the path. A link at a protected name would show the text of a file that a patch may change.
+    const listing = list(git(["ls-tree", "-r", "-z", input.onto]));
+    if (!listing.every((entry) => /^100(644|755) /.test(entry))) throw new Error("the commit holds a link or a submodule");
+    const given = listing.map((entry) => entry.slice(entry.indexOf("\t") + 1));
     // An entry that names nothing, such as "./a.test.ts", would protect nothing, and no rule below would say so.
-    const given = names(input.onto);
     if (!input.checkFiles.every((c) => given.some((p) => (c.endsWith("/") ? p.startsWith(c) : p === c)))) throw new Error("a check file is not in the commit");
     checkSettings(given, (path) => utf8.decode(git(["cat-file", "blob", `${input.onto}:${path}`])));
     // Counted before git builds anything, because each short entry can copy or edit a large file again.

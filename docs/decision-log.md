@@ -117,3 +117,11 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Why: a crafted patch that got git to run code could read the caller's environment or memory, or a stored login by its full path. On Linux a child with an empty environment read its parent's variables in a trial. What makes such a patch less likely are the size limit, the refusal of binary sections before git runs, keeping out the git settings of the user and the machine, and a git that the operator keeps up to date, which nothing here checks.
 - Rejected: an account of its own on the operator's workstation, because it needs an administrator's setup there and hands the clone between two users. A container, because no such runtime is a requirement here.
 - Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: what the commit under a patch may hold (agent-harness-core #236)
+
+- Choice: the gate stops when the commit that the patch goes onto holds a link or a submodule anywhere, or a `.gitattributes` that sets anything but `text`, `text=auto` and `eol=lf`, which is what agent-harness-core uses. It has no link and no submodule.
+- Why: the gate compares names. A check file that is a link has its text in another file, and a patch may change that one. The check runs on what `git archive` writes, and a run of git showed that `export-ignore` leaves a file out there, while `ident`, `working-tree-encoding` and `eol=crlf` change its text.
+- Rejected: following links and protecting what they name, because a link can name a folder, another link or a place outside the repository. Stopping only at a link with a protected name, because a link higher up or one that a check reads does the same.
+- Accepted: a green check is no proof against code that wants to deceive. With Bun 1.3.14 the code under test ended a failing run with exit code 0 through `process.exit(0)`, and also by putting another `expect` in place. The gate cannot see that. The review has to.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.

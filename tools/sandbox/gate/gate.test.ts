@@ -208,6 +208,29 @@ test.each(["{", "// x"])("a tsconfig.json that holds %s and cannot be read stops
 test.each([".env", ".env.local", ".env.development", "docs/.env.test.local", ".ENV"])("a committed %s stops the gate", (path) => {
   expect(() => gateOnto(commit(base, [{ path, content: "NODE_PATH=lib\n" }]))).toThrow("an .env file is in the commit");
 });
+// A link shows the text of the file it names, and that file may be one that a patch may change.
+test.each([
+  ["at a check file", [{ path: "test/check.test.ts", content: "../docs/a.md", mode: "120000" }]],
+  ["in place of the folder of a check file", [{ path: "test/check.test.ts" }, { path: "test", content: "docs", mode: "120000" }]],
+  ["at a preloaded file", [{ path: "bunfig.toml", content: `[test]\npreload = ${LISTED}\n` }, { path: "test/preload-allowlist.ts", content: "../docs/a.md", mode: "120000" }]],
+  ["somewhere else", [{ path: "docs/link", content: "a.md", mode: "120000" }]],
+])("a link %s in the commit stops the gate", (_n, changes) => {
+  expect(() => gateOnto(commit(base, changes))).toThrow("the commit holds a link or a submodule");
+});
+test("a submodule in the commit stops the gate", () => {
+  run(["read-tree", base]);
+  run(["update-index", "--index-info"], `160000 ${base}\tdocs/sub\n`);
+  const start = out(["-c", "user.name=Fixture Person", "-c", "user.email=fixture@example.test", "commit-tree", out(["write-tree"]), "-m", "x"]);
+  expect(() => gateOnto(start)).toThrow("the commit holds a link or a submodule");
+});
+test("a .gitattributes with settings that only keep line ends stops nothing", () => {
+  expect(gateOnto(commit(base, [{ path: ".gitattributes", content: "# export-ignore\r\n\r\n*.sh text eol=lf\r\n  docs/** text=auto\teol=lf\n*.x\n" }]))).toBe("ok");
+});
+// The check runs on what git archive writes, and these make that something else than the files that are merged, or hide them in a diff.
+test.each(["* export-ignore", "*.ts export-subst", "*.ts ident", "*.ts working-tree-encoding=UTF-16", "*.ts text eol=crlf", "*.ts filter=x", "*.ts -diff", "*.ts binary", "*.ts linguist-generated", "*.ts merge=union", "[attr]x ident", `"a b.ts" export-ignore`])(
+  "a .gitattributes with %s stops the gate", (line) => {
+    for (const path of [".gitattributes", "docs/.gitattributes"]) expect(() => gateOnto(commit(base, [{ path, content: `*.sh text\n${line}\n` }]))).toThrow("an attribute is not in refused.json");
+  });
 test("a preload in a bunfig.toml further down is read from its own folder", () => {
   const down = (entry: string) => commit(base, [{ path: "docs/bunfig.toml", content: `[test]\npreload = "${entry}"\n` }, { path: "test/preload-allowlist.ts", content: "x\n" }]);
   expect(gateOnto(down("./../test/preload-allowlist.ts"))).toBe("ok");
