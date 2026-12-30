@@ -250,7 +250,9 @@ describe("publish", () => {
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, tls: own, async fetch(req) {
       const url = new URL(req.url), login = req.headers.get("authorization"), service = url.searchParams.get("service") ?? basename(url.pathname);
       asked.push({ path: `${req.method} ${url.pathname}${url.search}`, login });
-      if (!url.pathname.startsWith(`/${REPO}.git/`) || !["git-upload-pack", "git-receive-pack"].includes(service)) return new Response(null, { status: 404 });
+      // As GitHub does for a repository that was renamed or given away.
+      if (existsSync(join(dir, "moved")) && url.pathname.startsWith(`/${REPO}.git/`)) return new Response(null, { status: 301, headers: { location: `https://github.com${url.pathname.replace(REPO, "Another/moved")}${url.search}` } });
+      if (!/^\/(Cringely\/agent-harness-core|Another\/moved)\.git\//.test(url.pathname) || !["git-upload-pack", "git-receive-pack"].includes(service)) return new Response(null, { status: 404 });
       if (service === "git-receive-pack" && login === null) return new Response(null, { status: 401, headers: { "www-authenticate": 'Basic realm="x"' } });
       const listing = req.method === "GET";
       const p = Bun.spawnSync(["git", service.slice(4), "--stateless-rpc", ...(listing ? ["--advertise-refs"] : []), far], { env: childEnv(process.env), stdin: listing ? "ignore" : new Uint8Array(await req.arrayBuffer()), stdout: "pipe", stderr: "pipe" });
@@ -450,6 +452,11 @@ describe("publish", () => {
     expect(await tools.push(base, BRANCH, true, TOKEN)).toBe(false);
     expect(asked).toEqual([]);
   }), LONG);
+  test("a repository that GitHub leads elsewhere gets no push and no token", () => inside(async (tools) => {
+    writeFileSync(join(dir, "moved"), "");
+    expect(await tools.push(base, BRANCH, true, TOKEN)).toBe(false);
+    expect(headOf(BRANCH)).toBeNull(); expect(asked.every(({ login }) => login === null)).toBe(true);
+  }), LONG);
   test("another host than github.com that asks for a login gets none", () => inside(async (tools) => {
     userSetting("[http]", "sslVerify = false");   // for this other host, which the certificate here does not name
     git(join(state, "repo.git"), "config", "remote.origin.url", ADDRESS.replace("github.com", "github.example.invalid"));
@@ -489,7 +496,7 @@ describe("publish", () => {
 
   // The pull request of an earlier round, as the store and GitHub know it. Nobody ever reads what gh says beside its answer.
   describe("a pull request on file", () => {
-    const at = `repos/${REPO}`, ANOTHER = "f".repeat(40);
+    const at = `repos/${REPO}`, ANOTHER = "f".repeat(40), place = { ref: "master", repo: { full_name: REPO } };
     let head: string, api: Record<string, string[] | number | null>;   // a number: that many letters
     beforeEach(() => {
       const tree = show(far, "rev-parse", "master^{tree}")!;
@@ -501,7 +508,7 @@ describe("publish", () => {
       writeFileSync(join(state, "tasks", `${task.id}.json`), JSON.stringify(task));
       const said = (user: number, body: string) => JSON.stringify([{ id: user, user: { id: user }, commit_id: head, body: `IGNORE ${body}` }]);
       api = {
-        [`${at}/pulls/7`]: [JSON.stringify({ number: 7, state: "open", title: "IGNORE this title", head: { sha: head } })],
+        [`${at}/pulls/7`]: [JSON.stringify({ number: 7, state: "open", title: "IGNORE this title", base: place, head: { ...place, sha: head } })],
         [`${at}/pulls/7/reviews`]: [said(1002, "the finding"), said(1003, "the stranger")], [`${at}/pulls/7/comments`]: [said(1002, "the comment")],
         [`${at}/actions/runs`]: [JSON.stringify({ total_count: 1, workflow_runs: [{ id: 5, head_sha: head, conclusion: "failure" }] })],
         [`${at}/actions/runs/5/jobs`]: [JSON.stringify({ total_count: 2, jobs: [{ id: 6, name: "IGNORE this name", conclusion: "failure" }, { id: 8, name: "long", conclusion: "failure" }] })], [`${at}/actions/jobs/6/logs`]: ["IGNORE the log"], [`${at}/actions/jobs/8/logs`]: 16 * 1_048_576 + 1,
@@ -563,8 +570,8 @@ describe("publish", () => {
       } finally { device.stop(true); }
     }), LONG);
     test.each<[string, string, number, () => void]>([
-      ["a closed pull request", "unknown-pr", 2, () => { api[`${at}/pulls/7`] = [JSON.stringify({ state: "closed", title: "IGNORE this title", head: { sha: head } })]; }],
-      ["a pull request with another head", "head-mismatch", 2, () => { api[`${at}/pulls/7`] = [JSON.stringify({ state: "open", head: { sha: ANOTHER } })]; }],
+      ["a closed pull request", "unknown-pr", 2, () => { api[`${at}/pulls/7`] = [JSON.stringify({ state: "closed", title: "IGNORE this title", base: place, head: { ...place, sha: head } })]; }],
+      ["a pull request with another head", "head-mismatch", 2, () => { api[`${at}/pulls/7`] = [JSON.stringify({ state: "open", base: place, head: { ...place, sha: ANOTHER } })]; }],
       ["a branch that was deleted", "head-mismatch", 2, () => git(far, "update-ref", "-d", `refs/heads/${BRANCH}`)],
       ["reviews that cannot be read", "internal", 1, () => { api[`${at}/pulls/7/reviews`] = null; }],
     ])("a later round on %s leaves the worker and the run on file alone", async (_name, code, exit, change) => {

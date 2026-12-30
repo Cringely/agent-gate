@@ -123,10 +123,11 @@ export function openPublishTools(config: SandboxConfig, borrowed: Borrowed, note
   const { repo, paths: { stateDir, publishHome } } = config, { owner, toolClone } = borrowed;
   const run = (cmd: string[], timeoutMs: number, extra: Record<string, string> = {}, cwd = stateDir) =>
     runBounded(cmd, { cwd, env: childEnv(process.env, extra), timeoutMs, maxBytes: MAX_ANSWER_BYTES });
-  // The user's own settings of git stay in force, because a proxy or a certificate of the network stands there. The two behind the
-  // helper may not: an unchecked certificate, and a header that logs in as somebody else.
+  // The user's own settings of git stay in force, because a proxy or a certificate of the network stands there. The first two behind
+  // the helper may not: an unchecked certificate, and a header that logs in as somebody else. The third keeps git here when GitHub
+  // leads the address of a repository that was renamed or given away to another one.
   const git = (settings: string[]) =>
-    ["git", "--git-dir", join(stateDir, "repo.git"), ...["credential.helper=", "http.https://github.com/.sslVerify=true", "http.https://github.com/.extraHeader=", ...settings].flatMap((setting) => ["-c", setting])];
+    ["git", "--git-dir", join(stateDir, "repo.git"), ...["credential.helper=", "http.https://github.com/.sslVerify=true", "http.https://github.com/.extraHeader=", "http.https://github.com/.followRedirects=false", ...settings].flatMap((setting) => ["-c", setting])];
   const failed = (what: string, end: { code: number | null; failure?: string | null }) => new SandboxError("publish-failed", `${what}: ${end.failure ?? `exit ${end.code}`}`);
   const token = () => ghToken(config, borrowed);
   return {

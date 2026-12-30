@@ -5,6 +5,7 @@ import { SandboxError, SandboxRefusal } from "./errors";
 import { stripHidden } from "./gate/gate";
 import { isRecord, isWhole, parseStrict } from "./json";
 import type { CheckResult } from "./line";
+import { DEFAULT_BRANCH } from "./publish";
 
 // One call of gh with these arguments, which cli.ts limits in time. null when it failed or gave more than maxBytes.
 export type GhRead = (args: string[], maxBytes: number) => Promise<Uint8Array | null>;
@@ -55,9 +56,12 @@ const part = (title: string, text: string) => stripHidden(`${title}:\n${text.tri
 // The logs come first and the newest review last, because a text that is too long loses its beginning.
 export async function readFeedback(repo: string, pr: number, head: string, botUserId: number, gh: GhRead): Promise<Uint8Array> {
   const pull = await ask(gh, "the pull request", `repos/${repo}/pulls/${pr}`);
-  if (!isRecord(pull) || typeof pull.state !== "string" || !isRecord(pull.head) || typeof pull.head.sha !== "string") throw unreadable("the pull request");
+  if (!isRecord(pull) || typeof pull.state !== "string" || !isRecord(pull.base) || !isRecord(pull.head) || typeof pull.head.sha !== "string") throw unreadable("the pull request");
   // Closed or merged. Its round is over for good, and a new pull request in its place is not this one.
   if (pull.state !== "open") throw new SandboxRefusal("unknown-pr");
+  // Its base can be changed, and GitHub answers for a repository that was renamed or given away with the one it is now.
+  const isHere = (side: Entry) => isRecord(side.repo) && String(side.repo.full_name).toLowerCase() === repo.toLowerCase();
+  if (pull.base.ref !== DEFAULT_BRANCH || !isHere(pull.base) || !isHere(pull.head)) throw new SandboxRefusal("unknown-pr");
   if (pull.head.sha !== head) throw new SandboxRefusal("head-mismatch");
 
   const runs = await list(gh, "the workflow runs", `repos/${repo}/actions/runs`, "workflow_runs", [`head_sha=${head}`]);

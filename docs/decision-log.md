@@ -450,3 +450,11 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Why: a later round starts from that commit and not from the base. The check normally passes there, so the text of the whole change claimed that its check had passed all along.
 - Rejected: keeping the answer of the first round, because the store holds no field for it and the text is about the last run. Running the check on the base in every round, because that costs up to one more check limit out of the lease.
 - Drafted by: coordinator. Decided by: coordinator for the outcome, worker agent for the wording, as reversible defaults the operator may overturn.
+
+## 2026-12-29: a pull request or a repository that moved (agent-harness-core #236)
+
+- Choice: `start --pr` refuses with `unknown-pr` when the pull request no longer goes to the default branch, or when it or its branch lies in another repository than the config's. The run would be paid for before `publish` finds the first, and nothing found the second.
+- Why: GitHub answers a question about a repository that was renamed or given away with the one that it is now, so the feedback of another project could have come back, and git's push would have followed too.
+- Choice: git follows no redirect from github.com. After a rename every publish stops until the one name that `config.ts` accepts is changed there, in the runner's config and in the two files it borrows from.
+- Rejected: asking for the repository's numeric id once and keeping it, because the config and the files it borrows from name it by its name.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
