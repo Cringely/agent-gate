@@ -6,6 +6,6 @@
   "prefixes": ["."],
   "suffixes": [".code-workspace"],
   "trees": ["tools/sandbox", "tools/publish", "tools/pr-review", "account/claude",
-    "core/claude/skills", "packs", "test/preload-allowlist.ts"],
+    "core/claude/skills", "core/claude/hooks", "packs", "test/preload-allowlist.ts"],
   "maxFiles": 100
 }
