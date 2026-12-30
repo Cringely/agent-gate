@@ -86,10 +86,45 @@ One entry per consequential choice, written when the choice is made. Entries nam
 
 ## 2026-12-29: the sandbox may not change the git hooks (agent-harness-core #236)
 
-- Choice: `core/claude/hooks` joins the trees that the patch gate refuses.
+- Choice: `core/claude/hooks` joins the trees that the patch gate refuses. The entry "the patch gate covers more ways to a green check" widens this to all of `core/claude`.
 - Why: the push runs `pre-push` from the pinned clone's copy of that folder, with the GitHub token in its environment. A hook that a worker wrote would run there after its merge, and the planted faults would not show an added side effect.
 - Rejected: resting on the code-owner merge alone, because that is one person reading one diff.
 - Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: the patch gate covers more ways to a green check (agent-harness-core #236)
+
+- Choice: the gate also refuses `node_modules` at any depth, all of `core/claude`, a change to the snapshot file of a check file, a new `h.ts` beside the check file `h.js/index.ts`, the deletion of any file that Bun loads before a check file of the same name, and private-use characters, the blank braille pattern and every unusual space in added lines. It stops when `bunfig.toml` preloads a file that `gate/refused.json` does not cover, or cannot be read.
+- Why: each of these let a patch change what a check runs or expects while every listed file stayed the same, steer an agent after a merge, or show the reader of a diff something else than what is there.
+- Measured with Bun 1.3.14 on Windows and Linux: of 193 planted names and places, `node_modules` was the only one that changed an import and was not yet covered. Of all pairs from 50 file names with 26 import forms, the rule for stand-ins misses only letter case clashes, which are refused on their own. `bun test` reads `preload` from `[test]`, `bun run` from the top of the file, and neither from another table.
+- Accepted: a line that holds a hidden character of any kind can only be deleted from the sandbox, not edited. agent-harness-core has ten. Seven were refused before this change. The other three hold a private-use character, which only this change refuses, and lie in `account/claude`, which is refused anyway.
+- Accepted: the stop for `bunfig.toml` reaches the caller as `patch-unreadable`, as every other stop does. What a preloaded file imports is not looked at.
+- Rejected: `path-refused` for that stop, because no other patch would help. Listing the folders of `core/claude` one by one, because the next one would be open. Asking Bun's resolver inside the gate, because the returned files would have to be on disk. Taking the unusual spaces out in `stripHidden` too, because it also cleans text for people and would join two words.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: only known keys in the settings files that Bun reads (agent-harness-core #236)
+
+- Choice: the gate stops when a `package.json`, `bunfig.toml`, `tsconfig.json` or `jsconfig.json` in the commit cannot be read or has a key that `settings` in `gate/refused.json` does not list, and when the commit has an `.env` file that Bun reads. The list holds what agent-harness-core uses, `name`, `private` and `scripts`, and the two places of `preload`. No key of the other two files is on it.
+- Why: a patch may not change these files, but a key in them can name a file that it may change. `extends` in `tsconfig.json` can name a file of any name, and that file can send a check's import anywhere.
+- Measured with Bun 1.3.14 on Windows and Linux. A planted file was loaded or run through `extends`, `paths`, `baseUrl` and `jsxImportSource`, through `imports`, `exports` and the `main` of a folder, and through `test.root`. `NODE_PATH` in an `.env` file did it for `bun run` only. `loader`, `define` and `pathIgnorePatterns` in `bunfig.toml` change what a check sees or runs. No effect without an install: `workspaces`, `dependencies` with `file:`, `overrides`, `patchedDependencies`, the `install` settings and `.npmrc`. No effect at all: `browser`, `references`, `rootDirs`, `moduleSuffixes` and `plugins`.
+- Accepted: a target with an ordinary `tsconfig.json` or with dependencies stops the gate until someone has looked at its keys and added them.
+- Rejected: a list of the keys that point somewhere, because the next one would be open until someone tried it. Stopping only at `extends`, because `paths` and `baseUrl` do the same without it.
+- Choice: `agent.md` joins the refused names, and `install/Install-Harness.ps1` and `install/Deps.ps1` the refused files, because a session hook runs them and shows an agent what they print. The cost is that work on the installer cannot be done in the sandbox.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: the patch gate runs as the operator (agent-harness-core #236)
+
+- Choice: accepted for now that the gate's own process runs as the same user as its caller. It inherits no token, and nothing more separates the two.
+- Why: a crafted patch that got git to run code could read the caller's environment or memory, or a stored login by its full path. On Linux a child with an empty environment read its parent's variables in a trial. What makes such a patch less likely are the size limit, the refusal of binary sections before git runs, keeping out the git settings of the user and the machine, and a git that the operator keeps up to date, which nothing here checks.
+- Rejected: an account of its own on the operator's workstation, because it needs an administrator's setup there and hands the clone between two users. A container, because no such runtime is a requirement here.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: what the commit under a patch may hold (agent-harness-core #236)
+
+- Choice: the gate stops when the commit that the patch goes onto holds a link or a submodule anywhere, or a `.gitattributes` that sets anything but `text`, `text=auto` and `eol=lf`, which is what agent-harness-core uses. It has no link and no submodule.
+- Why: the gate compares names. A check file that is a link has its text in another file, and a patch may change that one. The check runs on what `git archive` writes, and a run of git showed that `export-ignore` leaves a file out there, while `ident`, `working-tree-encoding` and `eol=crlf` change its text.
+- Rejected: following links and protecting what they name, because a link can name a folder, another link or a place outside the repository. Stopping only at a link with a protected name, because a link higher up or one that a check reads does the same.
+- Accepted: a green check is no proof against code that wants to deceive. With Bun 1.3.14 the code under test ended a failing run with exit code 0 through `process.exit(0)`, and also by putting another `expect` in place. The gate cannot see that. The review has to.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
 
 ## 2026-12-29: the gateway's cards are matched by slot, not by full name (agent-harness-core #236)
 
@@ -119,6 +154,62 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: taking the right away at the start of a second finish, because that adds a step that can fail. Putting the old firewall file back when the compiler warns, because the cards have been set again by then and nobody has checked the two together.
 - Accepted: a change to a finished worker's cards or firewall file means a new build.
 - Drafted by: task worker. Decided by: task worker within the coordinator's brief, as a reversible default the coordinator or operator may overturn.
+
+## 2026-12-29: one variable for the worker's dummy (agent-harness-core #236)
+
+- Choice: the worker holds its dummy in `ANTHROPIC_AUTH_TOKEN` for both kinds of credential. `worker-setup.sh` still takes the kind, because the two setup scripts are called alike, but it changes nothing there.
+- Why: with `CLAUDE_CODE_OAUTH_TOKEN` the client sends the OAuth beta itself. The broker refuses that from the worker, so every request of a subscription run would have been refused.
+- Rejected: letting the worker send that beta value, because the broker adds it.
+- Accepted: a subscription token has not been tried, so this may still change.
+- Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: a failed read keeps the credential, and a crash writes none to the disk (agent-harness-core #236)
+
+- Choice: the command that installs the credential writes it to a file beside the old one, refuses an empty one and then moves it into place. Before, a password manager that gave nothing left an empty file and a broker that could not start.
+- Rejected: a script of its own on the gateway, because the command is one line and a script would have to be kept there too.
+- Choice: `broker.service` sets `LimitCORE=0`, and the gateway hands crash dumps to no program: `kernel.core_pattern` is a plain name and `apport.service` is masked.
+- Why: the broker's memory holds the credential. The kernel ignores the limit when it hands a dump to a program, and apport sets that up at every boot.
+- Rejected: removing the apport packages. With one of the two that belong together gone, apt puts in `systemd-coredump`, which keeps dumps as well.
+- Drafted by: coordinator. Decided by: coordinator for the outcome, worker agent for the form, as reversible defaults the operator may overturn.
+
+## 2026-12-29: the machine build asks the preflight and the list of rights (agent-harness-core #236)
+
+- Choice: `vm-build.sh` runs `preflight.sh` and makes no machine after a STOP. It also refuses while the list of users in Proxmox holds a right to the number of the new machine.
+- Why: the preflight only told a person, who could go on. A right that stayed after a worker was destroyed would let the runner start the next one while it is still on the home network.
+- Rejected: a switch to go on after a STOP. Taking such a right away by script, because it could belong to somebody else.
+- Accepted: the preflight counts the room and memory for both machines, also when one of them is there already, so it can refuse a rebuild on a host that is nearly full.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: a failed finish leaves a machine that reaches nothing (agent-harness-core #236)
+
+- Choice: when the firewall's compiler warns, `vm-finish.sh` replaces the machine's firewall file with one that drops everything. Before, it deleted the file. This changes a part of the entry above on finishing a worker once.
+- Why: without the file Proxmox filters nothing, and a person could still start the machine by hand.
+- Rejected: only the sentence that warns against starting it.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: the watch looks every minute (agent-harness-core #236)
+
+- Choice: `host-watch.sh` runs every minute and no longer every 15. The same mail goes out once an hour at most, and at once again when its text changes or all was well in between.
+- Why: nothing checks the filter when the runner starts the worker or a person starts a machine, so the time until the next look is the time a machine can run without it.
+- Rejected: a hook in Proxmox that stops such a start, for now. It is the better answer, but it needs a storage for snippets on the host and has to be tried there.
+- Accepted: a change to the firewall of any machine on the host that takes longer than half a minute to settle now stops the sandbox more often.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: harness.tar has to match a hash in worker.env (agent-harness-core #236)
+
+- Choice: the operator takes the hash of `harness.tar` where the file is made and puts it into `worker.env`. The build stops when the file on the machine has another one.
+- Why: the file is copied by hand onto a machine with internet access, and what is in it runs beside the agent. Nothing noticed an old, cut or changed copy.
+- Rejected: a hash in `pins.env`, because agent-harness-core changes far more often than this repository, and its commits are the operator's own.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: Proxmox checks each start of a finished machine (agent-harness-core #236)
+
+- Choice: both machines get a hookscript that ends a start when the host's rule, the firewall or the machine's file is wrong. It calls `host-watch.sh`, so the watch and the start use the same checks. The watch counts a machine without it, or with a changed one, as not closed off.
+- Choice: `vm-finish.sh` sets it before anything else and before the snapshot. During the build there is none, because the build uses another firewall file and `vm-build.sh` checks before the first start.
+- Why: the runner or a person could start a machine while its filter was wrong, and it ran until the next look of the watch. This replaces what the entry on the watch rejected for the time being.
+- Rejected: turning the content type `snippets` on by script, because it changes a storage that other machines use. The checks themselves in the hook's file, because a second copy would drift.
+- Accepted: when the scripts in `/root/sandbox` are gone or the firewall does not settle within half a minute, neither machine starts.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
 
 ## 2026-12-29: the runner's config is held to more than the plan lists (agent-harness-core #236)
 

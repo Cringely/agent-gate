@@ -1,10 +1,13 @@
 // The host scripts and templates, with stand-ins for every Proxmox command. Nothing here touches a host.
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { posixBash } from "../../../test/posix-sh";
 import { readValues, render, renderAll } from "./render";
+
+// Each test starts at least one shell, and on a busy Windows machine one of them took 26 seconds.
+setDefaultTimeout(60_000);
 
 const read = (name: string) => readFileSync(join(import.meta.dir, name), "utf8");
 const VALUES = readValues(read("host.env.example"));
@@ -41,7 +44,7 @@ function play(script: string, args: string, setup: string, files: Record<string,
   return { ...run, at, has, text, calls: has("calls") ? rows(text("calls")) : [] };
 }
 // What must not show up on success. The numbers of the machines are left out where the plan asks for them.
-const PRIVATE = Object.entries(VALUES).filter(([name]) => /_IP$|_BRIDGE$|_USER$|^NODE$|^STORAGE$|^ROUTER$|^WORKSTATION$|^RESOLVER$|^PROBE_HOST$/.test(name)).map(([, v]) => v);
+const PRIVATE = Object.entries(VALUES).filter(([name]) => /_IP$|_BRIDGE$|_USER$|^NODE$|^STORAGE$|^SNIPPETS$|^ROUTER$|^WORKSTATION$|^RESOLVER$|^PROBE_HOST$/.test(name)).map(([, v]) => v);
 const quiet = (text: string) => { for (const value of PRIVATE) expect(text).not.toContain(value); };
 
 // render.ts
@@ -53,6 +56,12 @@ test.each(["", "a b", "a\nb", "a\n", "$(id)", "a;b", "a'b", "a@b", "x".repeat(65
   try { render("@X@", { X: value }); } catch (error) { said = (error as Error).message; }
   expect(said).toBe("X has a value that is not allowed");
 });
+test.each(["0.0.0.0", "0.0.0.0/0", "192.0.2.0/24", "192.0.2.256", "example", "::"])("render refuses %s where one address belongs", (value) => {
+  for (const name of ["WORKSTATION", "ROUTER", "RESOLVER", "WORKER_IP"]) expect(() => render(`@${name}@`, { [name]: value })).toThrow(`${name} has a value that is not allowed`);
+});
+test.each(["", "0", "x", "9 02", "-1", "902:"])("render refuses %p where a number belongs", (value) => {
+  for (const name of ["WORKER_ID", "BROKER_PORT", "SBX_PREFIX", "VLAN_TAG", "WORKER_DISK_GB"]) expect(() => render(`@${name}@`, { [name]: value })).toThrow(`${name} has a value that is not allowed`);
+});
 test("host.env may have comments and Windows line ends, but no name twice", () => {
   expect(readValues("# x\r\nA=1 # one\r\n\r\nB=2\r\n")).toEqual({ A: "1", B: "2" });
   expect(() => readValues("A=1\nB=2\nA=3\n")).toThrow("A is there twice");
@@ -63,7 +72,7 @@ test.each([...templates, ...scripts])("%s renders with host.env.example", (name)
   expect(text).not.toMatch(/@[A-Z][A-Z0-9_]*@/);
 });
 test("host.env.example has the names of the plan and only documentation addresses", () => {
-  expect(Object.keys(VALUES).sort()).toEqual(["HOME_BRIDGE", "SBX_BRIDGE", "VLAN_TAG", "NODE", "STORAGE", "MACHINE", "NIC_MODEL", "GATEWAY_ID", "WORKER_ID",
+  expect(Object.keys(VALUES).sort()).toEqual(["HOME_BRIDGE", "SBX_BRIDGE", "VLAN_TAG", "NODE", "STORAGE", "SNIPPETS", "MACHINE", "NIC_MODEL", "GATEWAY_ID", "WORKER_ID",
     "GATEWAY_HOME_IP", "BUILD_IP", "HOME_PREFIX", "ROUTER", "GATEWAY_SBX_IP", "WORKER_IP", "SBX_PREFIX", "WORKSTATION", "RESOLVER", "BROKER_PORT",
     "WORKER_DISK_GB", "PROBE_HOST", "PROBE_PORT", "RUNNER_USER", "RUNNER_TOKEN_NAME"].sort());
   for (const address of read("host.env.example").match(/\d+\.\d+\.\d+\.\d+/g)!) expect(address).toMatch(/^(192\.0\.2|198\.51\.100|203\.0\.113)\./);
@@ -146,7 +155,7 @@ test.skipIf(process.platform !== "linux" || Bun.which("nft") === null || process
 });
 
 // All scripts.
-test("the scripts of the plan are all here", () => expect(scripts).toEqual(["api-token.sh", "host-watch.sh", "net-down.sh", "net-up.sh", "preflight.sh", "vm-build.sh", "vm-finish.sh"]));
+test("the scripts of the plan are all here", () => expect(scripts).toEqual(["api-token.sh", "host-watch.sh", "net-down.sh", "net-up.sh", "preflight.sh", "start-check.sh", "vm-build.sh", "vm-finish.sh"]));
 test.each(scripts)("bash can parse %s", (name) => expect(bash(["-n", join(import.meta.dir, name).replaceAll("\\", "/")])).toEqual({ code: 0, out: "", err: "" }));
 test.each(scripts)("%s never opens the host up, and only names the sandbox's own machines", (name) => {
   const text = read(name);
@@ -183,12 +192,15 @@ ifquery() { echo 'iface x 192.0.2.1'; return ${o.drift ?? 0}; }
 pve-firewall() { ${o.firewall ?? "echo 'Status: enabled/running'"}; }
 lvs() { [ "\${!#}" = pve/data ] && echo "  ${o.pool ?? `${400 * GIB} 50.00 ${4 * GIB} 3.00 65536`}"; }
 `;
+// VZ is the storage's folder, which READY puts into the test's own.
+const SNIPPETS = `dir: ${VALUES.SNIPPETS}\n\tpath VZ\n\tcontent iso,snippets\n`, HOOK = "vz/snippets/sandbox-start-check.sh";
+const READY = `sed -i "s|path VZ|path $at/vz|" "$at/storage.cfg"; chmod 755 "$at"/vz/snippets/*.sh 2> /dev/null || true`;
 const HOST_FILES = {
   "proc/cpuinfo": CPU, "proc/meminfo": `MemTotal:       99999999 kB\nMemAvailable:   ${18 * 1024 ** 2} kB\n`,
   "boot/vmlinuz-6.8.12-9-pve": "", "boot/vmlinuz-6.17.2-1-pve": "", "network/interfaces": "",
-  "storage.cfg": `dir: local\n\tpath /var/lib/vz\n\nlvmthin: other\n\tthinpool x\n\tvgname y\n\nlvmthin: ${VALUES.STORAGE}\n\tthinpool data\n\tvgname pve\n\tcontent images\n\nlvm: last\n\tvgname z\n`,
+  "storage.cfg": `dir: local\n\tpath /var/lib/vz\n\nlvmthin: other\n\tthinpool x\n\tvgname y\n\nlvmthin: ${VALUES.STORAGE}\n\tthinpool data\n\tvgname pve\n\tcontent images\n\n${SNIPPETS}\nlvm: last\n\tvgname z\n`,
 };
-const CHECKS = 10;
+const CHECKS = 11;
 const stops = (run: { out: string }) => rows(run.out).filter((l) => l.startsWith("STOP "));
 function preflight(o: Record<string, string> = {}, files: Record<string, string> = {}, values = VALUES) {
   const run = play("preflight.sh", "", good(o), { ...HOST_FILES, ...files }, values);
@@ -224,7 +236,9 @@ test.each([
   ["a pool that would fill", { pool: `${400 * GIB} 67.00 ${4 * GIB} 3.00 65536` }, {}, "data 81.5 percent"],
   ["a pool whose metadata would fill", { pool: `${400 * GIB} 50.00 ${4 * GIB} 80.00 65536` }, {}, "metadata 81.4 percent"],
   ["a pool that cannot be read", { pool: "" }, {}, "pool"],
-  ["another kind of storage", {}, { "storage.cfg": `dir: ${VALUES.STORAGE}\n\tpath /x\n` }, "pool"],
+  ["another kind of storage", {}, { "storage.cfg": `dir: ${VALUES.STORAGE}\n\tpath /x\n\n${SNIPPETS}` }, "pool"],
+  ["a storage that takes no snippets", {}, { "storage.cfg": HOST_FILES["storage.cfg"].replace("iso,snippets", "iso,vztmpl") }, "snippets"],
+  ["a storage for snippets that is not there", {}, { "storage.cfg": HOST_FILES["storage.cfg"].replace(`dir: ${VALUES.SNIPPETS}`, "dir: other") }, "snippets"],
   ["too little memory", {}, { "proc/meminfo": `MemFree: ${20 * 1024 ** 2} kB\nMemAvailable: ${16 * 1024 ** 2} kB\n` }, "memory"],
   ["memory that cannot be read", {}, { "proc/meminfo": "" }, "memory"],
 ])("preflight stops at %s", (_what, o, files, said) => {
@@ -378,7 +392,7 @@ const listed = (rules: string) => rules.split("\n").slice(2).join("\n").replaceA
   .replace(/\{ (".*") \}/, (_, names: string) => `{ ${names.split(", ").reverse().join(", ")} }`);
 const NFT = FILES["sandbox-host.nft"]!;
 const HOST_RULE = { table: listed(NFT), "nftables.d/sandbox-host.nft": NFT };
-const LOADED = `rules="$at/nftables.d/sandbox-host.nft"\nnft() { cat "$at/table"; }`;
+const LOADED = `timeout() { echo "$2" >> "$at/bounded"; shift; "$@"; }\nrules="$at/nftables.d/sandbox-host.nft"\nnft() { cat "$at/table"; }`;
 // One name or line changed at a time. The rules of an older render are whole, and name machines that are gone.
 const older = (name: string, value: string) => renderAll({ ...VALUES, [name]: value })["sandbox-host.nft"]!;
 const WRONG_RULE: [string, Record<string, string>][] = [
@@ -399,12 +413,14 @@ qm() { echo "qm $*" >> "$at/calls"; echo "VM 902 at 192.0.2.10"; }
 pvesh() { :; }
 ${LOADED}
 systemctl() { return 3; }
+users="$at/user.cfg"
+bash() { [ "$*" = "$here/preflight.sh" ] && echo "OK all"; }
 timeout() { shift; "$@"; }
 pve-firewall() { echo "pve-firewall $*, files: $(ls "$firewall")" >> "$at/calls"; echo 'Status: enabled/running'; }
 wget() { echo wget >> "$at/calls"; while [ "$1" != -O ]; do shift; done; printf '${IMAGE}' > "$2"; }
 socat() { echo "socat $*" >> "$at/calls"; cat "$at/serial"; }
 `;
-const VM_FILES = { ...HOST_RULE, "pins.env": PINS, "admin.pub": "ssh-ed25519 AAAA x\n", serial: `boot\n${KEYS}login:\n` };
+const VM_FILES = { ...HOST_RULE, "user.cfg": "user:root@pam:1:0:::::\nacl:1:/:root@pam:Administrator:\n", "pins.env": PINS, "admin.pub": "ssh-ed25519 AAAA x\n", serial: `boot\n${KEYS}login:\n` };
 const MACHINES = [["gateway", VALUES.GATEWAY_ID!], ["worker", VALUES.WORKER_ID!]] as const;
 const option = (call: string, name: string) => call.split(" ").at(call.split(" ").indexOf(`--${name}`) + 1);
 test.each(MACHINES)("the build of the %s filters the machine before it starts", (role, id) => {
@@ -433,6 +449,10 @@ test.each([
   ["the watch still runs", `systemctl() { [ "$*" = "is-active --quiet sandbox-watch.timer" ]; }`, {}, VALUES],
   ["the undo of the bridge is still armed", `systemctl() { [ "$*" = "is-active --quiet sandbox-net-undo.timer" ]; }`, {}, VALUES],
   ["the host's own rule is missing", "nft() { return 1; }", {}, VALUES],
+  ["the host is not fit", "bash() { echo 'OK one'; echo 'STOP too little memory'; return 1; }", {}, VALUES],
+  ["preflight.sh does not run", "bash() { return 127; }", {}, VALUES],
+  ["somebody still has a right to the number", "", { "user.cfg": `acl:0:/vms/${VALUES.WORKER_ID}:x@pve:SandboxRunner:\n` }, VALUES],
+  ["the list of rights cannot be read", 'rm "$users"', {}, VALUES],
   ["the administrator's key is missing", "", { "admin.pub": "" }, VALUES],
   ["the worker's disk is over 60 GB", "", {}, { ...VALUES, WORKER_DISK_GB: "61" }],
   ...WRONG_RULE.map(([what, files]): [string, string, Record<string, string>, typeof VALUES] => [what, "", files, VALUES]),
@@ -442,6 +462,13 @@ test.each([
   expect(run.err).toStartWith("STOP ");
   expect(run.calls.filter((c) => c.startsWith("qm"))).toEqual([]);
   expect(run.has(`firewall/${VALUES.WORKER_ID}.fw`)).toBe(false);
+});
+test("a host that is not fit is told why", () => {
+  const run = play("vm-build.sh", "worker", `${VM}bash() { echo 'OK one'; echo 'STOP too little memory'; return 1; }`, VM_FILES);
+  expect(rows(run.err)).toEqual(["STOP too little memory", "STOP the host is not fit, see above"]);
+});
+test("a right to another machine whose number begins alike does not stop the build", () => {
+  expect(play("vm-build.sh", "worker", VM, { ...VM_FILES, "user.cfg": `acl:0:/vms/${VALUES.WORKER_ID}1:x@pve:PVEVMUser:\n` })).toMatchObject({ code: 0 });
 });
 test.each([
   ["has changes to come", "echo 'Status: enabled/running (pending changes)'"],
@@ -463,7 +490,7 @@ test("a first boot that shows no host keys is reported", () => {
 // The machine's settings as Proxmox keeps them, with one section for each snapshot.
 const UNFINISHED = "name: sandbox-worker\n", FINISHED = `${UNFINISHED}parent: clean\n\n[clean]\n${UNFINISHED}`;
 const finish = (role: string, setup = "", files: Record<string, string> = {}) => play("vm-finish.sh", role, `${VM}
-name=sandbox-${role} state=stopped users="$at/user.cfg" settings="$at/worker.conf"
+name=sandbox-${role} state=stopped users="$at/user.cfg" settings="$at/worker.conf" storage="$at/storage.cfg"; ${READY}
 qm() { case "$1" in
   config) printf '%s\\n' 'agent: 0' "name: $name" ;;
   status) echo "status: $state" ;;
@@ -471,7 +498,7 @@ qm() { case "$1" in
 esac; }
 bash() { echo "bash $*" >> "$at/calls"; }
 pve-firewall() { echo "pve-firewall $1" >> "$at/calls"; if [ "$1" = status ]; then echo 'Status: enabled/running'; else echo 'rules of 192.0.2.10'; fi; }
-${setup}`, { "worker.conf": UNFINISHED, ...files });
+${setup}`, { "worker.conf": UNFINISHED, "storage.cfg": HOST_FILES["storage.cfg"], ...files });
 test.each(MACHINES)("finishing the %s takes away the build's network and sets the final cards", (role, id) => {
   const run = finish(role);
   expect(run).toMatchObject({ code: 0, err: "" });
@@ -479,13 +506,37 @@ test.each(MACHINES)("finishing the %s takes away the build's network and sets th
   const home = `--net0 ${VALUES.NIC_MODEL},bridge=${VALUES.HOME_BRIDGE},firewall=1,tag=${VALUES.VLAN_TAG} `;
   const cards = role === "gateway" ? `${home}--net1 ${VALUES.NIC_MODEL},bridge=${BRIDGE},firewall=1` : `--net0 ${VALUES.NIC_MODEL},bridge=${BRIDGE},firewall=1`;
   expect(run.calls).toEqual([
+    // First, so that from here on no start gets past the check until the final file is there.
+    `qm set ${id} --hookscript ${VALUES.SNIPPETS}:snippets/sandbox-start-check.sh`,
     `qm set ${id} --delete ide2,ciuser,ciupgrade,sshkeys,ipconfig0,nameserver ${cards}`,
     "pve-firewall compile",
     "pve-firewall status",
-    // The snapshot holds the hardware, so it comes after that. Only then may the runner start the machine.
+    `bash HERE/${HOOK} ${id} pre-start`,
+    // The snapshot holds the hardware and the check, so it comes after them. Only then may the runner start the machine.
     ...(role === "worker" ? [`qm snapshot ${id} clean`, "bash HERE/api-token.sh --rule"] : []),
   ]);
   expect(run.text(`firewall/${id}.fw`)).toBe(FILES[`${role}.fw`]!);
+  expect(run.text(HOOK)).toBe(FILES["start-check.sh"]!);
+  if (process.platform !== "win32") expect(statSync(join(run.at, HOOK)).mode & 0o777).toBe(0o755);
+});
+test.each([
+  ["takes no snippets", HOST_FILES["storage.cfg"].replace("iso,snippets", "iso")],
+  ["is not there", HOST_FILES["storage.cfg"].replace(`dir: ${VALUES.SNIPPETS}`, "dir: other")],
+])("finishing changes nothing when the storage for the start check %s, and does not change the storage", (_what, storage) => {
+  const run = finish("worker", "", { "storage.cfg": storage });
+  expect(run).toMatchObject({ code: 1, out: "", err: expect.stringContaining("snippets"), calls: [] });
+  expect(run.has(`firewall/${VALUES.WORKER_ID}.fw`) || run.has(HOOK)).toBe(false);
+  expect(run.text("storage.cfg")).toBe(storage.replace("path VZ", "path HERE/vz"));
+});
+test("the worker gets neither cards nor a snapshot when the start check cannot be set", () => {
+  const run = finish("worker", FAILS("set"));
+  expect(run).toMatchObject({ code: 1, out: "" });
+  expect(run.calls).toEqual([`qm set ${VALUES.WORKER_ID} --hookscript ${VALUES.SNIPPETS}:snippets/sandbox-start-check.sh`]);
+});
+test("the worker gets no snapshot and the runner no right when the start check would refuse it", () => {
+  const run = finish("worker", `bash() { echo "bash $*" >> "$at/calls"; [[ "$*" != *pre-start ]]; }`);
+  expect(run).toMatchObject({ code: 1, out: "", err: expect.stringContaining("start check") });
+  expect(run.calls.at(-1)).toBe(`bash HERE/${HOOK} ${VALUES.WORKER_ID} pre-start`);
 });
 test.each([
   ["was not built here", "name=other"],
@@ -507,28 +558,29 @@ test.each([
 test.each([
   ["warns", `pve-firewall() { if [ "$1" = status ]; then echo 'Status: enabled/running'; else echo 'errors in rule' >&2; fi; }`],
   ["fails", `pve-firewall() { [ "$1" = status ]; }`],
-])("when the firewall's compiler %s, the machine gets no firewall file and no snapshot", (_what, setup) => {
+])("when the firewall's compiler %s, the machine gets a file that lets nothing through and no snapshot", (_what, setup) => {
   const run = finish("worker", setup);
   expect(run).toMatchObject({ code: 1, out: "" });
-  expect(run.has(`firewall/${VALUES.WORKER_ID}.fw`)).toBe(false);
+  // A person can still start this machine by hand. No address or port stands in the file, so no rule can hold a mistake.
+  expect(rows(run.text(`firewall/${VALUES.WORKER_ID}.fw`))).toEqual(["[OPTIONS]", "enable: 1", "policy_in: DROP", "policy_out: DROP", "[RULES]", "IN DROP", "OUT DROP"]);
   expect(run.calls.filter((c) => c.includes("snapshot"))).toEqual([]);
 });
 const FAILS = (verb: string) => `eval "$(declare -f qm | sed '1s/qm/real_qm/')"; qm() { real_qm "$@"; [ "$1" != ${verb} ]; }`;
 test.each([
-  ["the cards cannot be set", FAILS("set")],
+  ["the cards cannot be set", `eval "$(declare -f qm | sed '1s/qm/real_qm/')"; qm() { real_qm "$@"; [[ "$*" != "set "*--net0* ]]; }`],
   ["the firewall does not take up its file", "pve-firewall() { [ \"$1\" != status ] || echo 'Status: enabled/running (pending changes)'; }"],
 ])("the worker gets no snapshot when %s", (_what, setup) => {
   const run = finish("worker", setup);
   expect(run).toMatchObject({ code: 1, out: "" });
-  expect(run.calls.filter((c) => c.includes("snapshot") || c.startsWith("bash"))).toEqual([]);
+  expect(run.calls.filter((c) => c.includes("snapshot") || c.endsWith("--rule"))).toEqual([]);
 });
 test("the runner may not start a worker whose snapshot failed", () => {
   const run = finish("worker", FAILS("snapshot"));
   expect(run).toMatchObject({ code: 1, out: "" });
-  expect(run.calls.filter((c) => c.startsWith("bash"))).toEqual([]);
+  expect(run.calls.filter((c) => c.endsWith("--rule"))).toEqual([]);
 });
 test("when only the runner's rule fails, the way on is named", () => {
-  expect(finish("worker", "bash() { return 1; }")).toMatchObject({ code: 1, out: "", err: expect.stringContaining("api-token.sh --rule") });
+  expect(finish("worker", `bash() { [[ "$*" == *pre-start ]]; }`)).toMatchObject({ code: 1, out: "", err: expect.stringContaining("api-token.sh --rule") });
 });
 
 // api-token.sh. The planted value is put together here, so that no secret scan trips over it.
@@ -578,6 +630,12 @@ test.each([
   expect(run).toMatchObject({ code: 1, out: "" });
   expect(run.has("token")).toBe(false);
 });
+test.each([["role", "role add"], ["user", "user add"]])("api-token makes no token when the %s cannot be made", (_what, verb) => {
+  const run = play("api-token.sh", "", `${PVEUM}eval "$(declare -f pveum | sed '1s/pveum/real_pveum/')"; pveum() { real_pveum "$@"; [ "$1 $2" != "${verb}" ]; }`, { "user.cfg": "" });
+  expect(run).toMatchObject({ code: 1, out: "", err: expect.stringContaining("could not be") });
+  expect(run.calls.filter((c) => c.includes("token") || c.includes("acl"))).toEqual([]);
+  expect(run.has("token")).toBe(false);
+});
 test("api-token --forget deletes the value and nothing else", () => {
   const run = play("api-token.sh", "--forget", PVEUM, { token: "x", other: "x" });
   expect(run).toMatchObject({ code: 0, err: "", calls: [] });
@@ -609,15 +667,19 @@ test("api-token refuses other arguments", () => {
 // host-watch.sh
 const W = VALUES.WORKER_ID, G = VALUES.GATEWAY_ID;
 const WATCH = `
-firewall="$at/firewall" storage="$at/storage.cfg" units="$at/units"; mkdir -p "$units"
+firewall="$at/firewall" storage="$at/storage.cfg" units="$at/units" mailed="$at/mailed"; mkdir -p "$units"; ${READY}
 ${LOADED}
 pve-firewall() { echo 'Status: enabled/running'; }
 lvs() { [ "\${!#}" = pve/data ] && echo '  50.00 3.00'; }
-qm() { echo "qm $*" >> "$at/calls"; [ "$1" != status ] || echo 'status: stopped'; }
+qm() {
+  if [ "$1" = config ]; then [ "$3 $4" = "--current 1" ] && cat "$at/$2.conf"; return; fi
+  echo "qm $*" >> "$at/calls"; [ "$1" != status ] || echo 'status: stopped'
+}
 sendmail() { echo "sendmail $*" >> "$at/calls"; cat >> "$at/mail"; }
 systemctl() { echo "systemctl $*" >> "$at/calls"; }
 `;
-const WATCH_FILES = { ...HOST_RULE, "storage.cfg": HOST_FILES["storage.cfg"], [`firewall/${W}.fw`]: FILES["worker.fw"]!, [`firewall/${G}.fw`]: FILES["gateway.fw"]! };
+const HOOKED = `boot: order=scsi0\nhookscript: ${VALUES.SNIPPETS}:snippets/sandbox-start-check.sh\nname: x\n`;
+const WATCH_FILES = { ...HOST_RULE, [`${W}.conf`]: HOOKED, [`${G}.conf`]: HOOKED, [HOOK]: FILES["start-check.sh"]!, "storage.cfg": HOST_FILES["storage.cfg"], [`firewall/${W}.fw`]: FILES["worker.fw"]!, [`firewall/${G}.fw`]: FILES["gateway.fw"]! };
 const without = (name: string) => Object.fromEntries(Object.entries(WATCH_FILES).filter(([n]) => n !== name));
 const STOPPED = [`qm stop ${G} --skiplock 1`, `qm stop ${W} --skiplock 1`];
 test("the watch is quiet while all is well", () => {
@@ -625,6 +687,11 @@ test("the watch is quiet while all is well", () => {
   expect(run).toMatchObject({ code: 0, err: "", calls: [] });
   quiet(run.out);
 });
+const NO_CHECK = (id: string): [string, string, Record<string, string>][] => [
+  ["has no start check", "", { ...WATCH_FILES, [`${id}.conf`]: "name: x\n" }],
+  ["has another start check", "", { ...WATCH_FILES, [`${id}.conf`]: HOOKED.replace("sandbox-start", "other") }],
+  ["has settings that cannot be read", "", without(`${id}.conf`)],
+];
 const UNSAFE: [string, string, Record<string, string>][] = [
   ["nft fails", "nft() { return 1; }", WATCH_FILES],
   ...WRONG_RULE.map(([what, files]): [string, string, Record<string, string>] => [what, "", { ...WATCH_FILES, ...files }]),
@@ -632,9 +699,13 @@ const UNSAFE: [string, string, Record<string, string>][] = [
   ["the firewall warns", "pve-firewall() { echo x >&2; echo 'Status: enabled/running'; }", WATCH_FILES],
   ["the gateway's file is missing", "", without(`firewall/${G}.fw`)],
   ["the gateway's file is switched off", "", { ...WATCH_FILES, [`firewall/${G}.fw`]: FILES["gateway.fw"]!.replace("enable: 1", "enable: 0") }],
+  ...NO_CHECK(G!).map(([what, ...rest]): (typeof UNSAFE)[number] => [`the gateway ${what}`, ...rest]),
+  ["the file of the start check was changed", "", { ...WATCH_FILES, [HOOK]: "#!/bin/bash\nexit 0\n" }],
+  ["the file of the start check is gone", "", without(HOOK)],
+  ["the storage takes no snippets any more", "", { ...WATCH_FILES, "storage.cfg": HOST_FILES["storage.cfg"].replace("iso,snippets", "iso") }],
   ["the gateway's file is still the build's", "", { ...WATCH_FILES, [`firewall/${G}.fw`]: FILES["build-gateway.fw"]! }],
 ];
-test.each([...UNSAFE, ["the worker's file is missing", "", without(`firewall/${W}.fw`)] as (typeof UNSAFE)[number]])("the watch stops both machines and mails root when %s", (_what, setup, files) => {
+test.each([...UNSAFE, ...NO_CHECK(W!).map(([what, ...rest]): (typeof UNSAFE)[number] => [`the worker ${what}`, ...rest]), ["the worker's file is missing", "", without(`firewall/${W}.fw`)] as (typeof UNSAFE)[number]])("the watch stops both machines and mails root when %s", (_what, setup, files) => {
   const run = play("host-watch.sh", "", WATCH + setup, files);
   expect(run.code).toBe(1);
   expect(run.calls.filter((c) => c.startsWith("qm stop"))).toEqual(STOPPED);
@@ -654,6 +725,39 @@ test.each([
   expect(run).toMatchObject({ code: 1, calls: ["sendmail -i root"] });
   expect(run.text("mail")).toContain("pool");
 });
+const mails = (run: { calls: string[] }) => run.calls.filter((c) => c === "sendmail -i root").length;
+test("the same alarm goes out once an hour, and the machines are stopped each time", () => {
+  const broken = `${WATCH}nft() { return 1; }`, again = play("host-watch.sh", "\nmain", broken, WATCH_FILES);
+  expect(mails(again)).toBe(1);
+  expect(again.calls.filter((c) => c.startsWith("qm stop"))).toEqual([...STOPPED, ...STOPPED]);
+  expect(mails(play("host-watch.sh", '\ntouch -d "61 minutes ago" "$mailed".*\nmain', broken, WATCH_FILES))).toBe(2);
+});
+test.each([
+  ["all was well in between", `nft() { cat "$at/table"; }; main; nft() { return 1; }`],
+  ["something else is wrong too", 'has_filter() { return 1; }'],
+  ["the first mail did not go out", 'rm -f "$mailed".*'],
+])("a second alarm goes out at once when %s", (_what, between) => {
+  expect(mails(play("host-watch.sh", `\n${between}\nmain`, `${WATCH}nft() { return 1; }`, WATCH_FILES))).toBe(2);
+});
+test("a mail that did not go out is not counted as sent", () => {
+  expect(mails(play("host-watch.sh", "\nmain", `${WATCH}nft() { return 1; }\nsendmail() { echo "sendmail $*" >> "$at/calls"; return 1; }`, WATCH_FILES))).toBe(2);
+});
+test("a change to come that is gone within half a minute stops nothing", () => {
+  const status = (bad: number) => `${WATCH}pve-firewall() { echo x >> "$at/tries"; if [ "$(grep -c x "$at/tries")" -gt ${bad} ]; then echo 'Status: enabled/running'; else echo 'Status: enabled/running (pending changes)'; fi; }`;
+  expect(play("host-watch.sh", "", status(2), WATCH_FILES)).toMatchObject({ code: 0, calls: [] });
+  expect(play("host-watch.sh", "", status(3), WATCH_FILES)).toMatchObject({ code: 1 });
+});
+test("the watch gives every command that asks the host a limit, and one that hangs counts as a no", () => {
+  expect(new Set(rows(play("host-watch.sh", "", `${WATCH}nft() { return 1; }`, WATCH_FILES).text("bounded")))).toEqual(new Set(["cmp", "nft", "pve-firewall", "lvs", "qm"]));
+  for (const hangs of ["cmp", "nft", "pve-firewall", "qm"]) {
+    // What timeout does with a command that hangs.
+    const run = play("host-watch.sh", "", `${WATCH}eval "$(declare -f timeout | sed '1s/timeout/real_timeout/')"; timeout() { [ "$2" != ${hangs} ] || return 124; real_timeout "$@"; }`, WATCH_FILES);
+    expect([hangs, run.code, run.calls.filter((c) => c.startsWith("qm stop"))]).toEqual([hangs, 1, hangs === "qm" ? [] : STOPPED]);
+  }
+});
+test("start-gateway does not say OK when the gateway does not start", () => {
+  expect(play("host-watch.sh", "start-gateway", `${WATCH}eval "$(declare -f qm | sed '1s/qm/real_qm/')"; qm() { [ "$1" != start ] && real_qm "$@"; }`, WATCH_FILES)).toMatchObject({ code: 1, out: "", err: "STOP the gateway did not start\n" });
+});
 test("the watch says nothing at exactly 80 percent, and a lower limit forces an alert", () => {
   expect(play("host-watch.sh", "", `${WATCH}lvs() { echo '80.00 80.00'; }`, WATCH_FILES)).toMatchObject({ code: 0, calls: [] });
   expect(play("host-watch.sh", "", `${WATCH}POOL_LIMIT=0`, WATCH_FILES)).toMatchObject({ code: 1, calls: ["sendmail -i root"] });
@@ -668,18 +772,70 @@ test("start-gateway starts the gateway when all is right, with or without a work
 test.each(UNSAFE)("start-gateway never starts it when %s", (_what, setup, files) => {
   expect(play("host-watch.sh", "start-gateway", WATCH + setup, files)).toMatchObject({ code: 1, out: "", calls: [] });
 });
-test("the timer runs the watch every 15 minutes, and only once both machines are finished", () => {
+test("the timer runs the watch every minute, and only once both machines are finished", () => {
   const run = play("host-watch.sh", "timer-on", WATCH, WATCH_FILES);
   expect(run).toMatchObject({ code: 0, err: "", calls: ["systemctl daemon-reload", "systemctl enable --quiet --now sandbox-watch.timer"] });
-  expect(rows(run.text("units/sandbox-watch.timer"))).toContain("OnCalendar=*:0/15");
+  expect(rows(run.text("units/sandbox-watch.timer"))).toEqual(["[Timer]", "OnCalendar=*:*", "AccuracySec=1s", "[Install]", "WantedBy=timers.target"]);
   expect(rows(run.text("units/sandbox-watch.service"))).toContain(`ExecStart=/bin/bash HERE/host-watch.sh`);
-  for (const id of [G, W]) expect(play("host-watch.sh", "timer-on", WATCH, without(`firewall/${id}.fw`))).toMatchObject({ code: 1, out: "", calls: [] });
+  for (const id of [G, W]) for (const gone of [`firewall/${id}.fw`, `${id}.conf`]) expect(play("host-watch.sh", "timer-on", WATCH, without(gone))).toMatchObject({ code: 1, out: "", calls: [] });
   expect(play("host-watch.sh", "timer-off", WATCH, WATCH_FILES)).toMatchObject({ code: 0, err: "", calls: ["systemctl disable --quiet --now sandbox-watch.timer"] });
+});
+// The check at each start. Proxmox runs start-check.sh with the machine's number and a phase, and a pre-start that fails ends the start.
+const hook = (id: string | undefined, phase: string, setup = "", files: Record<string, string> = WATCH_FILES) => play("host-watch.sh", `hook ${id} ${phase}`, WATCH + setup, files);
+test.each([["gateway", G], ["worker", W]])("the %s starts when all that filters it is in place, whatever the other machine lacks", (role, id) => {
+  const other = role === "gateway" ? W : G;
+  const run = hook(id, "pre-start", "", without(`firewall/${other}.fw`));
+  expect(run).toMatchObject({ code: 0, err: "", calls: [] });
+  quiet(run.out);
+});
+// One wrong rule is enough here, because start-gateway above asks the same function about all of them.
+const UNFILTERED = (role: string, id: string): [string, string, Record<string, string>][] => [
+  ["nft fails", "nft() { return 1; }", WATCH_FILES],
+  ...WRONG_RULE.slice(0, 1).map(([what, files]): [string, string, Record<string, string>] => [what, "", { ...WATCH_FILES, ...files }]),
+  ["the firewall is off", "pve-firewall() { echo 'Status: disabled/running'; }", WATCH_FILES],
+  ["the firewall warns", "pve-firewall() { echo x >&2; echo 'Status: enabled/running'; }", WATCH_FILES],
+  ["its file is missing", "", without(`firewall/${id}.fw`)],
+  ["its file is still the build's", "", { ...WATCH_FILES, [`firewall/${id}.fw`]: FILES[`build-${role}.fw`]! }],
+];
+test.each([["gateway", G!], ["worker", W!]].flatMap(([role, id]) => UNFILTERED(role!, id!).map(([what, ...rest]) => [role, what, id, ...rest] as [string, string, string, string, Record<string, string>])))("the %s does not start when %s", (_role, _what, id, setup, files) => {
+  const run = hook(id, "pre-start", setup, files);
+  expect(run).toMatchObject({ code: 1, out: "", calls: [] });
+  expect(run.err).toStartWith("STOP ");
+  quiet(run.err);
+});
+test.each(["post-start", "pre-stop", "post-stop"])("the check does nothing in the phase %s, so a machine can always be stopped", (phase) => {
+  for (const id of [G, W]) expect(hook(id, phase, "nft() { return 1; }", { "storage.cfg": "" })).toMatchObject({ code: 0, out: "", err: "", calls: [] });
+});
+test.each([
+  ["the number of another machine", "100", "pre-start"], ["a number that begins alike", `${W}1`, "pre-start"], ["another machine's stop", "100", "post-stop"],
+  ["an unknown phase", W!, "pre-other"], ["no phase", W!, ""], ["no number", "", "pre-start"], ["more than the two", W!, "pre-start x"],
+])("the check refuses %s", (_what, id, phase) => {
+  const run = hook(id, phase);
+  expect(run.code).not.toBe(0);
+  expect(run).toMatchObject({ out: "", calls: [] });
+});
+// The file itself, as Proxmox starts it, with the folder of the scripts moved to the test's own.
+function startCheck(watch: string, limit = "60") {
+  const at = folder({ "host-watch.sh": watch });
+  const text = FILES["start-check.sh"]!;
+  expect(text).toContain("timeout 60 /bin/bash /root/sandbox/host-watch.sh");
+  writeFileSync(join(at, "start-check.sh"), text.replace("/root/sandbox", at).replace("timeout 60", `timeout ${limit}`));
+  return bash([`${at}/start-check.sh`, "902", "pre-start"]);
+}
+test("start-check.sh hands the number and the phase on, and gives the answer back", () => {
+  expect(startCheck('echo "$*"; exit 0')).toEqual({ code: 0, out: "hook 902 pre-start\n", err: "" });
+  expect(startCheck("exit 1").code).toBe(1);
+});
+test("start-check.sh refuses when the scripts are gone or do not answer in time", () => {
+  expect(startCheck("sleep 30", "1").code).toBe(124);
+  const at = folder();
+  writeFileSync(join(at, "start-check.sh"), FILES["start-check.sh"]!.replace("/root/sandbox", `${at}/gone`));
+  expect(bash([`${at}/start-check.sh`, "902", "pre-start"]).code).not.toBe(0);
 });
 test.each(["host-watch.sh", "vm-build.sh", "vm-finish.sh"])("%s asks every command for plain English", (script) => {
   const at = folder(FILES);
   expect(bash(["-c", `export LC_ALL=POSIX; . '${at}/${script}'; sh -c 'echo "$LC_ALL"'`])).toEqual({ code: 0, out: "C\n", err: "" });
 });
 test("host-watch refuses other arguments", () => {
-  for (const args of ["stop", "start-gateway x"]) expect(play("host-watch.sh", args, WATCH, WATCH_FILES)).toMatchObject({ code: 2, out: "", calls: [] });
+  for (const args of ["stop", "start-gateway x", "hook", `hook ${W}`]) expect(play("host-watch.sh", args, WATCH, WATCH_FILES)).toMatchObject({ code: 2, out: "", calls: [] });
 });

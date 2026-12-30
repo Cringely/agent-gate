@@ -27,6 +27,8 @@ seed() { as "$1" 300 "$2" bash -c 'git init -q -b base . && git add -A --force .
 # Apart from run_check, so that a failure here stops the job and is never read as a check result.
 prepare_check() {
   local files
+  # PrivateTmp does not cover this folder, and what the agent left there is not in the patch either.
+  find /dev/shm -mindepth 1 -delete
   rm -rf /srv/check
   install -d -o check -g check /srv/check
   base archive "$1" | tar -x -C /srv/check

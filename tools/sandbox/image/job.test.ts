@@ -172,7 +172,7 @@ describe.skipIf(!enabled)("a job", () => {
   });
 
   test("shows the check no temporary file that the agent left", async () => {
-    const left = "/tmp/left-by-agent /var/tmp/left-by-agent";
+    const left = "/tmp/left-by-agent /var/tmp/left-by-agent /dev/shm/left-by-agent";
     const { get } = await job({ prompt: `touch ${left}`, check: { ...CHECK, command: ["sh", "-c", `ls ${left} 2> /dev/null; true`] } });
     expect(get("check.log")).toBe("");
   });

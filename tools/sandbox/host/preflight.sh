@@ -7,7 +7,7 @@
 set -uo pipefail
 export LC_ALL=C
 proc=/proc boot=/boot network=/etc/network storage=/etc/pve/storage.cfg
-NIC_MODEL=@NIC_MODEL@ STORAGE=@STORAGE@ WORKER_DISK_GB=@WORKER_DISK_GB@
+NIC_MODEL=@NIC_MODEL@ STORAGE=@STORAGE@ SNIPPETS=@SNIPPETS@ WORKER_DISK_GB=@WORKER_DISK_GB@
 GATEWAY_DISK_GB=8 BOTH_MEMORY_GB=17
 # What the snapshot "clean" holds. An estimate, meant to be too high: the image, three runtimes and a checkout.
 CLEAN_GB=10
@@ -80,6 +80,15 @@ pool() {
       END { exit !good }'
 }
 
+# As in host-watch.sh, which is not on the host yet when this runs from stdin.
+snippets() {
+  awk -v id="$SNIPPETS" '
+    /^[^ \t#]/ { mine = $1 == "dir:" && $2 == id }
+    mine && $1 == "path" { path = $2 }
+    mine && $1 == "content" { types = "," $2 "," }
+    END { exit path == "" || types !~ /,snippets,/ }' "$storage"
+}
+
 memory() { awk -v need="$BOTH_MEMORY_GB" '$1 == "MemAvailable:" { free = $2 } END { exit !(free >= need * 1024 ^ 2) }' "$proc/meminfo"; }
 
 main() {
@@ -92,6 +101,7 @@ main() {
   check "network" "the network is not what its files say" quiet ifquery --check -a
   check "firewall" "the firewall is not on, warns, or has changes to come" firewall
   check "disk pool" "the disk pool could pass 80 percent" pool
+  check "snippets" "the storage for the start check does not take snippets" snippets
   check "memory" "less than $BOTH_MEMORY_GB GB of memory is free" memory
   return "$failed"
 }

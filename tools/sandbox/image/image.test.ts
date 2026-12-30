@@ -1,9 +1,12 @@
 // The two images' files, read and run without changing the machine. job.test.ts runs a whole job.
-import { afterEach, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { posixBash } from "../../../test/posix-sh";
+
+// Most tests start a shell, which can take many seconds on a busy Windows machine.
+setDefaultTimeout(60_000);
 
 const read = (name: string) => readFileSync(join(import.meta.dir, name), "utf8");
 const lines = (name: string) => read(name).split("\n").filter((l) => l !== "");
@@ -57,7 +60,8 @@ function copy(change: (pins: string) => string = (p) => p, inputs: Record<string
   for (const [name, text] of Object.entries(inputs)) writeFileSync(join(dir, name), text);
   return join(dir, script).replaceAll("\\", "/");
 }
-const NET = "GATEWAY_SBX_IP=192.0.2.1\nBROKER_PORT=8080\nWORKER_IP=192.0.2.2\nSBX_PREFIX=24\n";
+const HARNESS = new Bun.CryptoHasher("sha256").update("x").digest("hex");
+const NET = `GATEWAY_SBX_IP=192.0.2.1\nBROKER_PORT=8080\nWORKER_IP=192.0.2.2\nSBX_PREFIX=24\nHARNESS_SHA256=${HARNESS}\n`;
 
 test("pins.env holds a hash for each download", () => {
   expect(HASHES).toEqual(["UBUNTU_SHA256", "BUN_SHA256", "CLAUDE_SHA256", "PWSH_SHA256", "PESTER_SHA256"]);
@@ -84,6 +88,8 @@ test.each([
   ["a missing name", NET.replace(/WORKER_IP=.*\n/, ""), "WORKER_IP in worker.env is not valid"],
   ["a whole network where a prefix length belongs", NET.replace("PREFIX=24", "PREFIX=192.0.2.0/24"), "SBX_PREFIX in worker.env is not valid"],
   ["an address that cannot be", NET.replace("192.0.2.2", "192.0.2.256"), "WORKER_IP in worker.env is not valid"],
+  ["a hash that is cut short", NET.replace(HARNESS, HARNESS.slice(1)), "HARNESS_SHA256 in worker.env is not valid"],
+  ["no hash for harness.tar", NET.replace(/HARNESS_SHA256=.*\n/, ""), "HARNESS_SHA256 in worker.env is not valid"],
   ["a port that cannot be", NET.replace("8080", "65536"), "BROKER_PORT in worker.env is not valid"],
 ])("the build refuses worker.env with %s", (_what, env, said) => {
   expect(bash(copy(undefined, { "worker.env": env }), "api-key")).toEqual({ code: 1, out: "", err: `STOP ${said}\n` });
@@ -98,15 +104,45 @@ const field = (b: Buffer) => Buffer.concat([Buffer.from([0, 0, 0, b.length]), b]
 const key = (fill: number) => `ssh-ed25519 ${Buffer.concat([field(Buffer.from("ssh-ed25519")), field(Buffer.alloc(32, fill))]).toString("base64")}`;
 const KEY = `${key(0)}\n`;
 // Runs main as the given user. It cannot get past the look at the processor, so nothing is built even as root.
-function mainAs(uid: number, key: string) {
-  const script = copy(undefined, { "worker.env": NET, "runner.pub": key, "harness.tar": "x" });
+function mainAs(uid: number, key: string, harness = "x") {
+  const script = copy(undefined, { "worker.env": NET, "runner.pub": key, "harness.tar": harness });
   writeFileSync(join(script, "../../broker/probe.ts"), "x");
   return bash("-c", `. '${script}'; id() { echo ${uid}; }; check_cpu() { stop "at the processor"; }; main api-key`).err;
 }
 test("the build goes on as root with one public key", () => expect(mainAs(0, KEY)).toBe("STOP at the processor\n"));
+test("the build refuses another harness.tar than the one worker.env names", () => expect(mainAs(0, KEY, "y")).toBe("STOP harness.tar is not the file that worker.env names\n"));
 test("the build refuses to run without root", () => expect(mainAs(1000, KEY)).toBe("STOP this needs root\n"));
 test.each([["two keys", KEY + KEY], ["two keys and no last line end", KEY + KEY.trimEnd()], ["something else", "no key\n"]])("the build refuses a runner.pub with %s", (_what, key) => {
   expect(mainAs(0, key)).toEndWith("STOP runner.pub is not one public key\n");
+});
+
+// Runs main with a stand-in for each step, so what is seen is which steps the build takes, with what and in which order.
+const steps = (...names: string[]) => names.map((n) => `${n}() { echo "${n} $*"; }`).join("; ");
+test("the worker's build takes every step, with the pinned git, and locks SSH before it cleans up", () => {
+  const script = copy(undefined, { "worker.env": NET, "runner.pub": KEY, "harness.tar": "x" });
+  writeFileSync(join(script, "../../broker/probe.ts"), "x");
+  const run = bash("-c", `. '${script}'; id() { echo 0; }; check_cpu() { :; }; ${steps("install_packages", "install_tools", "add_users", "install_job", "write_settings", "install_payload", "lock_ssh", "clean_up", "shutdown")}
+    set_network() { echo "set_network $(grep -c 'addresses: \\[192.0.2.2/24\\]')"; }; main api-key`);
+  const git = read("pins.env").match(/^GIT_VERSION=(.*)$/m)![1]!.trim();
+  expect(run.err).toBe("");
+  expect(run.out.split("\n").map((l) => l.trim())).toEqual([`install_packages git=${git} jq curl unzip ca-certificates gnupg libicu74`, "install_tools", "add_users", "install_job", "write_settings", "install_payload",
+    "lock_ssh /etc/ssh/sshd_config.d/00-sandbox.conf /root/.ssh /run/sshd", "set_network 1", "clean_up", "OK the worker is built and shuts down now", "shutdown -h now", ""]);
+});
+test("packages come only from lists with a good signature, and what is not needed goes", () => {
+  const install = (update: string, installed: string) => call(`apt-get() { echo "apt-get $*"; [ "$1" != update ] || ${update}; }; dpkg-query() { printf '${installed}'; }; install_packages one two`);
+  const taken = ["apt-get update -q -o APT::Update::Error-Mode=any", "apt-get install -y -q --no-install-recommends one two"];
+  expect(install("true", "snapd installed\\nqemu-guest-agent not-installed\\n").out.trim().split("\n")).toEqual([...taken, "apt-get purge -y -q snapd", "apt-get clean"]);
+  expect(install("true", "").out.trim().split("\n")).toEqual([...taken, "apt-get clean"]);
+  expect(install("false", "")).toMatchObject({ code: 1, out: `${taken[0]}\n` });
+});
+test("the job's files are put in place, and a probe that does not work stops the build", () => {
+  const dir = mkdtempSync(join(tmpdir(), "job-")).replaceAll("\\", "/");
+  folders.push(dir);
+  const job = (setup = "") => call(`opt='${dir}/sandbox' GATEWAY_SBX_IP=192.0.2.1; ${setup} install_job; echo done`);
+  expect(job()).toEqual({ code: 0, out: "done\n", err: "" });
+  expect(readdirSync(`${dir}/sandbox`).sort()).toEqual(["claude.args", "preamble.txt", "probe.target", "probe.ts", "sbx"]);
+  expect(readFileSync(`${dir}/sandbox/probe.target`, "utf8")).toBe("192.0.2.1 22\n");
+  expect(job("bun() { echo answered; };")).toEqual({ code: 1, out: "", err: "STOP probe.ts does not work\n" });
 });
 
 // The functions of worker-setup.sh, called the way the script calls them. CI has jq. Git Bash does not.
@@ -123,18 +159,16 @@ test.each([
   writeFileSync(file, `processor\t: 0\nflags\t\t: ${flags}\n`);
   expect(call(`check_cpu '${file}'`)).toEqual({ code: said === "" ? 0 : 1, out: "", err: said });
 });
-test.skipIf(Bun.which("jq") === null)("managed settings carry claude.env, the broker's address and one dummy", () => {
+// CLAUDE_CODE_OAUTH_TOKEN would make the client send the OAuth beta, which the broker refuses from the worker.
+test.skipIf(Bun.which("jq") === null)("managed settings carry claude.env, the broker's address and the dummy in ANTHROPIC_AUTH_TOKEN, whatever the credential kind", () => {
   const shared = Object.fromEntries(lines("claude.env").map((l) => l.split(/=(.*)/s).slice(0, 2)));
-  delete shared.ANTHROPIC_AUTH_TOKEN;
-  for (const [kind, name] of [["api-key", "ANTHROPIC_AUTH_TOKEN"], ["subscription", "CLAUDE_CODE_OAUTH_TOKEN"]]) {
-    const run = call(`managed_settings ${kind} http://192.0.2.1:8080`);
-    expect(run.err).toBe("");
-    expect(JSON.parse(run.out)).toEqual({
-      env: { ...shared, [name!]: "sandbox-dummy", ANTHROPIC_BASE_URL: "http://192.0.2.1:8080" },
-      allowedProviders: ["customEndpoint"],
-      skipWebFetchPreflight: true,
-    });
-  }
+  const run = call("managed_settings http://192.0.2.1:8080");
+  expect(run.err).toBe("");
+  expect(JSON.parse(run.out)).toEqual({
+    env: { ...shared, ANTHROPIC_AUTH_TOKEN: "sandbox-dummy", ANTHROPIC_BASE_URL: "http://192.0.2.1:8080" },
+    allowedProviders: ["customEndpoint"],
+    skipWebFetchPreflight: true,
+  });
 });
 test.skipIf(Bun.which("jq") === null)("the payload is quieted and otherwise kept", () => {
   const dir = mkdtempSync(join(tmpdir(), "settings-"));
@@ -211,6 +245,15 @@ function gatewayAs(uid: number, admin: string, runner: string) {
 }
 test("the gateway build goes on as root with two keys", () => expect(gatewayAs(0, ADMIN, RUNNER)).toBe("STOP at the packages\n"));
 test("the gateway build refuses to run without root", () => expect(gatewayAs(1000, ADMIN, RUNNER)).toBe("STOP this needs root\n"));
+test("the gateway's build takes every step, and the build's own root key goes once the new login has worked", () => {
+  const script = gateway({ "gateway.env": GATE, "admin.pub": ADMIN, "runner.pub": RUNNER });
+  for (const file of ["broker/main.ts", "broker/gatectl.ts", "json.ts"]) writeFileSync(join(script, "../..", file), "x");
+  const run = bash("-c", `. '${script}'; id() { echo 0; }; ${steps("install_packages", "add_gateway_users", "install_broker", "set_kernel", "switch_ssh", "rm", "clean_up", "shutdown")}
+    set_network() { echo "set_network $(grep -c addresses)"; }; main subscription`);
+  expect(run.err).toBe("");
+  expect(run.out.split("\n").map((l) => l.trim())).toEqual(["install_packages curl unzip ca-certificates", "add_gateway_users", "install_broker subscription", "set_kernel /etc/sysctl.d/99-sandbox.conf", "set_network 3",
+    "switch_ssh /etc/ssh/sshd_config.d/00-sandbox.conf /etc/ssh/authorized_keys.d /run/sshd", "rm -f /root/.ssh/authorized_keys", "clean_up", "OK the gateway is built and shuts down now", "shutdown -h now", ""]);
+});
 // To ssh-keygen all these forms are the same key, and so are the two RSA names below. The one with the carriage return only shows on Linux,
 // because Git's tools on Windows drop it.
 test.each([
@@ -257,16 +300,35 @@ test("the gateway's sshd file forwards to one address and holds every value", ()
 test("an sshd file with a name nobody fills in stops the build", () => {
   expect(gate(`echo 'Banner @NOBODY@' >> "$here/sshd-gate.conf"; sshd_file`)).toEqual({ code: 1, out: "", err: "STOP sshd-gate.conf has a name without a value\n" });
 });
+test("the worker takes only the runner's key, and sshd takes nothing but keys", () => {
+  const dir = mkdtempSync(join(tmpdir(), "lock-")).replaceAll("\\", "/");
+  folders.push(dir);
+  const script = copy(undefined, { "runner.pub": RUNNER });
+  const lock = (sshd: string) => bash("-c", `. '${script}'; install() { echo "install $*" | sed 's|${dir}|DIR|'; mkdir -p "\${!#}"; }; sshd() { echo "sshd $*"; ${sshd}; }; lock_ssh '${dir}/sshd.conf' '${dir}/ssh' '${dir}/run'; echo locked`);
+  expect(lock("true")).toEqual({ code: 0, out: "install -d -m 700 DIR/ssh\ninstall -d DIR/run\nsshd -t\nlocked\n", err: "" });
+  expect(readFileSync(`${dir}/ssh/authorized_keys`, "utf8")).toBe(`${key(2)}\n`);
+  if (process.platform !== "win32") expect(statSync(`${dir}/ssh/authorized_keys`).mode & 0o777).toBe(0o600);
+  expect(readFileSync(`${dir}/sshd.conf`, "utf8").trim().split("\n")).toEqual(["PasswordAuthentication no", "KbdInteractiveAuthentication no", "PermitRootLogin prohibit-password",
+    "AllowUsers root", "AllowAgentForwarding no", "AllowTcpForwarding no", "X11Forwarding no"]);
+  expect(lock("false")).toMatchObject({ code: 1, out: expect.stringMatching(/sshd -t\n$/) });
+});
 // What sshd makes of the file, asked of sshd itself. The key is made here, because reading the settings needs one.
 const canAskSshd = process.platform === "linux" && Bun.which("sshd") !== null && existsSync("/run/sshd");
-test.skipIf(!canAskSshd)("sshd holds gate to one command and one forward, and lets only root and gate in", () => {
+function askSshd(file: string, user: string) {
   const dir = mkdtempSync(join(tmpdir(), "sshd-"));
   folders.push(dir);
   Bun.spawnSync(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", join(dir, "host")]);
   // As on the machine: the file is included first, and Ubuntu's own settings follow.
-  writeFileSync(join(dir, "gate.conf"), gate("sshd_file").out);
-  writeFileSync(join(dir, "sshd_config"), `Include ${dir}/gate.conf\nPasswordAuthentication yes\nX11Forwarding yes\nHostKey ${dir}/host\n`);
-  const ask = (user: string) => Bun.spawnSync([Bun.which("sshd")!, "-T", "-f", join(dir, "sshd_config"), "-C", `user=${user},host=h,addr=192.0.2.20`]).stdout.toString().split("\n");
+  writeFileSync(join(dir, "first.conf"), file);
+  writeFileSync(join(dir, "sshd_config"), `Include ${dir}/first.conf\nPasswordAuthentication yes\nX11Forwarding yes\nPermitRootLogin yes\nHostKey ${dir}/host\n`);
+  return Bun.spawnSync([Bun.which("sshd")!, "-T", "-f", join(dir, "sshd_config"), "-C", `user=${user},host=h,addr=192.0.2.20`]).stdout.toString().split("\n");
+}
+test.skipIf(!canAskSshd)("sshd lets only root into the worker, only with a key, and forwards nothing", () => {
+  expect(askSshd(call("worker_sshd_file").out, "root")).toEqual(expect.arrayContaining(["allowusers root", "permitrootlogin without-password", "passwordauthentication no",
+    "kbdinteractiveauthentication no", "allowtcpforwarding no", "allowagentforwarding no", "x11forwarding no"]));
+});
+test.skipIf(!canAskSshd)("sshd holds gate to one command and one forward, and lets only root and gate in", () => {
+  const ask = (user: string) => askSshd(gate("sshd_file").out, user);
   expect(ask("gate")).toEqual(expect.arrayContaining(["forcecommand /usr/local/bin/bun /opt/broker/gatectl.ts", "allowtcpforwarding local",
     "permitopen 198.51.100.2:22", "allowstreamlocalforwarding no", "allowagentforwarding no", "x11forwarding no", "permittunnel no", "permittty no"]));
   expect(ask("root")).toEqual(expect.arrayContaining(["passwordauthentication no", "kbdinteractiveauthentication no", "forcecommand none",
@@ -290,12 +352,6 @@ test.each(["api-key", "subscription"])("the broker listens on the sandbox side a
   expect(builtAt).toEndWith("Z");
   expect(Math.abs(Date.parse(builtAt) - Date.now())).toBeLessThan(60_000);
 });
-// The build stops when the two differ, and no test runs a whole build.
-test("worker-setup.sh waits for the word that the probe says where nothing listens", () => {
-  const word = /bun "\$opt\/probe\.ts" 127\.0\.0\.1 1\)" = (\w+) \]/.exec(read("worker-setup.sh"))![1]!;
-  const end = Bun.spawnSync([process.execPath, join(import.meta.dir, "../broker/probe.ts"), "127.0.0.1", "1"]);
-  expect(end.stdout.toString().trim()).toBe(word);
-});
 test("the probe calls the home device", () => expect(JSON.parse(gate("probe_config").out)).toEqual({ host: "192.0.2.9", port: 443 }));
 
 test.each([
@@ -307,13 +363,32 @@ test.each([
   expect(run).toEqual(said === "" ? { code: 0, out: "used\n", err: "" } : { code: 1, out: "", err: said });
 });
 
+// The broker's own files, put into a folder in place of the machine's.
+test("the build puts the broker in place without its tests, and stops when its command does not answer", () => {
+  const dir = mkdtempSync(join(tmpdir(), "broker-")).replaceAll("\\", "/");
+  folders.push(dir);
+  mkdirSync(`${dir}/units`);
+  const values = GATE.trim().replaceAll("\n", " ");
+  const build = (answer: string) => bash("-c", `. ./gateway-setup.sh; ${values}; opt='${dir}/opt/broker' etc='${dir}/etc' units='${dir}/units'
+    mktemp() { mkdir -p '${dir}/tmp'; echo '${dir}/tmp'; }; install_bun() { :; }; cd() { :; }; runuser() { echo '${answer}'; }; systemctl() { echo "systemctl $*"; }; install_broker api-key`);
+  expect(build('{"error":"unknown"}')).toEqual({ code: 0, out: "systemctl enable broker\n", err: "" });
+  const broker = readdirSync(join(import.meta.dir, "../broker"));
+  expect(readdirSync(`${dir}/opt/broker`).sort()).toEqual(broker.filter((f) => !f.endsWith(".test.ts")).sort());
+  expect(readdirSync(`${dir}/opt`).sort()).toEqual(["broker", "json.ts"]);
+  expect(JSON.parse(readFileSync(`${dir}/etc/config.json`, "utf8"))).toMatchObject({ listen: "198.51.100.1", kind: "api-key" });
+  expect(JSON.parse(readFileSync(`${dir}/etc/probe.json`, "utf8"))).toEqual({ host: "192.0.2.9", port: 443 });
+  expect(readdirSync(`${dir}/units`)).toEqual(["broker.service"]);
+  expect(build("")).toMatchObject({ code: 1, out: "", err: "STOP gatectl.ts does not work\n" });
+});
+
 // switch_ssh with stand-ins for sshd, systemd and the journal, writing to a folder of its own.
 function switchSsh(journal: string, sshd = "true") {
   const dir = mkdtempSync(join(tmpdir(), "switch-"));
   folders.push(dir);
   const at = dir.replaceAll("\\", "/");
-  const run = gate(`sleep() { :; }; sshd() { ${sshd}; }; systemctl() { echo "$*" >> '${at}/systemctl'; }; journalctl() { local head='Jan 01 00:00:00 h sshd[1]: '; [[ "$*" != *"--output=cat"* ]] || head=; ${journal}; }; switch_ssh '${at}/sshd.conf' '${at}/keys' '${at}/run'; echo switched`);
-  return { ...run, kept: existsSync(join(dir, "sshd.conf")), systemctl: readFileSync(join(dir, "systemctl"), "utf8") };
+  writeFileSync(join(dir, "journalctl"), "");
+  const run = gate(`sleep() { :; }; sshd() { ${sshd}; }; systemctl() { echo "$*" >> '${at}/systemctl'; }; journalctl() { echo "$*" >> '${at}/journalctl'; local head='Jan 01 00:00:00 h sshd[1]: '; [[ "$*" != *"--output=cat"* ]] || head=; ${journal}; }; switch_ssh '${at}/sshd.conf' '${at}/keys' '${at}/run'; echo switched`);
+  return { ...run, kept: existsSync(join(dir, "sshd.conf")), systemctl: readFileSync(join(dir, "systemctl"), "utf8"), journalctl: readFileSync(join(dir, "journalctl"), "utf8") };
 }
 // ssh.socket reads the new address only after both steps before its start. Without them sshd stays on every address.
 const RESTART = "daemon-reload\nstop ssh.socket ssh.service\nstart ssh.socket\n";
@@ -322,6 +397,11 @@ test("the new SSH settings stay once the administrator has logged in with them",
   const run = switchSsh(`echo before; ${accepted("root", "192.0.2.20")}; echo after`);
   expect(run).toMatchObject({ code: 0, err: "", kept: true, systemctl: RESTART });
   expect(run.out).toEndWith("switched\n");
+});
+test("only a login after the switch counts", () => {
+  const before = Math.floor(Date.now() / 1000);
+  const asked = switchSsh(accepted("root", "192.0.2.20")).journalctl.match(/--since=@(\d+)/);
+  expect(Number(asked?.[1])).toBeGreaterThanOrEqual(before);
 });
 test.each([
   ["nobody logs in", "true", "true"],
@@ -342,7 +422,44 @@ test("the gateway script puts everything in its place, and the provider's key is
   expect(text).not.toContain(["s", "k-"].join(""));
   expect(text).not.toMatch(/\/credential\b/);
 });
+// The broker's memory holds the credential. The kernel ignores LimitCORE when it hands dumps to a program (man 5 core),
+// and Ubuntu's apport sets one up at every boot, after the settings in /etc/sysctl.d.
+test("the kernel forwards nothing, has no IPv6 and starts no program for a crash of the broker, and nothing sets one up at boot", () => {
+  const dir = mkdtempSync(join(tmpdir(), "kernel-")).replaceAll("\\", "/");
+  folders.push(dir);
+  expect(gate(`${steps("systemctl", "sysctl")}; set_kernel '${dir}/x.conf'`)).toEqual({ code: 0, out: `systemctl mask --quiet apport.service\nsysctl --quiet --load=${dir}/x.conf\n`, err: "" });
+  expect(readFileSync(`${dir}/x.conf`, "utf8").trim().split("\n")).toEqual(["net.ipv4.ip_forward=0", "net.ipv6.conf.all.disable_ipv6=1", "kernel.core_pattern=core"]);
+});
 test("the broker runs as its own user without rights, and starts again after every stop", () => {
   const rows = lines("broker.service");
-  for (const row of ["User=broker", "Group=gate", "UMask=0007", "Restart=always", "StartLimitIntervalSec=0", "MemoryMax=700M", "NoNewPrivileges=yes", "ProtectSystem=strict", "CapabilityBoundingSet="]) expect(rows).toContain(row);
+  for (const row of ["User=broker", "Group=gate", "UMask=0007", "Restart=always", "StartLimitIntervalSec=0", "MemoryMax=700M", "LimitCORE=0", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "RuntimeDirectoryMode=0750", "CapabilityBoundingSet="]) expect(rows).toContain(row);
+});
+
+const README = readFileSync(join(import.meta.dir, "../README.md"), "utf8");
+// Without them ssh takes a machine it has never met on its word, or asks a person who then says yes, and pipes the credential to it.
+test("the credential goes only to a machine whose key is on file under the gateway's name", () => {
+  const options = README.match(/^op read --no-newline <reference> \| ssh (.*) <gateway-admin> '/m)?.[1];
+  expect(options).toBe("-o StrictHostKeyChecking=yes -o UserKnownHostsFile=<known hosts file> -o HostKeyAlias=sandbox-gateway");
+});
+
+// The part of the README's command that runs on the gateway, in a folder of its own. install and systemctl are stand-ins,
+// because the user broker is not here.
+function installCredential(value: string) {
+  const dir = mkdtempSync(join(tmpdir(), "credential-"));
+  folders.push(dir);
+  writeFileSync(join(dir, "credential"), "old");
+  const said = README.match(/^op read .* <gateway-admin> '(.*)'\r?$/m)![1]!;
+  const stand = `cd '${dir.replaceAll("\\", "/")}'; touch calls; cd() { [ "$*" = /etc/sandbox-broker ]; }; systemctl() { echo "$*" >> calls; }
+    install() { local to=\${*: -1}; echo "$to: \${*:1:$#-1}" >> calls; cat > "\${to##*/}"; }
+    `;
+  const run = Bun.spawnSync([posixBash(), "-c", stand + said], { stdin: Buffer.from(value) });
+  const now = (name: string) => readFileSync(join(dir, name), "utf8");
+  return { done: run.exitCode === 0, credential: now("credential"), calls: now("calls") };
+}
+const WRITTEN = "new: -m 0400 -o broker -g broker /dev/stdin\n";
+test("a new credential is written beside the old one with its final owner and mode, and then takes its place", () => {
+  expect(installCredential("fresh")).toEqual({ done: true, credential: "fresh", calls: `${WRITTEN}restart broker\n` });
+});
+test("a read that gave nothing keeps the old credential and says that it failed", () => {
+  expect(installCredential("")).toEqual({ done: false, credential: "old", calls: WRITTEN });
 });
