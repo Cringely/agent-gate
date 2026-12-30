@@ -67,10 +67,16 @@ export type GateResult = { ok: true; tree: string; files: GateFile[]; diffBytes:
 
 // "x.js.ts" shares its stem with "x.ts", because an import of "./x.js" takes either.
 const stem = (path: string) => path.replace(/(\.[cm]?[jt]sx?)*\.[^.\/]+$/, "");
-// Whether Bun could load a new file in place of a listed one: "h.tsx" for "h.ts", and "h.ts" for "h/index.ts" or for the folder "h/".
+// Whether Bun could load one file in place of a listed one: "h.tsx" for "h.ts", and "h.ts" for "h/index.ts" or for the folder "h/".
+// A folder may be named like a script. An import of "./h.js" takes "h.ts" before "h.js/index.ts".
 // The path itself is on the list because an import of "./h.data" takes a file of just that name before "h.data.ts".
 // Pass both in lower case. Bun ignores letter case when it looks for an import, so "H" loads in place of "h.ts" too, also in a case-sensitive folder.
-const standsIn = (path: string, listed: string) => [path, stem(path), `${stem(path)}/index`].includes(stem(listed)) || `${stem(path)}/` === listed;
+const standsIn = (path: string, listed: string) => {
+  const name = stem(listed);
+  const folder = /^(.*)\/(?:index)?$/.exec(name)?.[1];
+  const names = folder === undefined ? [name] : [name, folder, stem(`${folder}.ts`)];
+  return names.includes(path) || names.includes(stem(path));
+};
 
 export function runGate(input: GateInput, patch: Uint8Array): GateResult {
   const no = (code: GateCode) => ({ ok: false, code }) as const;
@@ -113,6 +119,7 @@ export function runGate(input: GateInput, patch: Uint8Array): GateResult {
     if (raw.length === 0) return no("empty-patch");
     if (raw.length / 2 > refused.maxFiles) return no("file-count");
     const files: GateFile[] = [];
+    const deleted = new Set<string>();
     for (let i = 0; i < raw.length; i += 2) {
       const [oldMode, newMode, , newId] = raw[i]!.slice(1).split(" ") as [string, string, string, string];
       const path = raw[i + 1]!;
@@ -126,17 +133,18 @@ export function runGate(input: GateInput, patch: Uint8Array): GateResult {
         if (blob.includes(0)) return no("binary");
       }
       files.push({ path, isNew: oldMode === "000000" });
+      if (newMode === "000000") deleted.add(path);
     }
     if (caseClash([...names(input.base), ...names(tree)])) return no("case-clash");
 
     // A name that holds the listed one counts, because "bun test a/b.test.ts" also runs x/a/b.test.ts,
-    // and a test file can end the whole run with success.
-    const touchesCheck = (path: string, isNew: boolean) => input.checkFiles.some((c) => path.includes(c) || (isNew && standsIn(path.toLowerCase(), c.toLowerCase())));
+    // and a test file can end the whole run with success. A file that comes or goes can change which file an import loads.
+    const touchesCheck = (path: string, comesOrGoes: boolean) => input.checkFiles.some((c) => path.includes(c) || (comesOrGoes && standsIn(path.toLowerCase(), c.toLowerCase())));
     const round = list(git(["diff-tree", "-r", "-z", "--name-status", "--no-renames", input.onto, tree]));
-    for (let i = 0; i < round.length; i += 2) if (touchesCheck(round[i + 1]!, round[i] === "A")) return no("check-file-changed");
+    for (let i = 0; i < round.length; i += 2) if (touchesCheck(round[i + 1]!, round[i] !== "M")) return no("check-file-changed");
     // An earlier round had other check files, so what it changed is judged against these too. Only a file listed by its
     // own name may come from there. A folder entry does not count, because nobody who wrote it saw what the worker put there.
-    if (files.some((f) => !input.checkFiles.includes(f.path) && touchesCheck(f.path, f.isNew))) return no("check-file-changed");
+    if (files.some((f) => !input.checkFiles.includes(f.path) && touchesCheck(f.path, f.isNew || deleted.has(f.path)))) return no("check-file-changed");
 
     const diff = (context: string) => git(["diff-tree", "-r", "-p", context, "--text", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", input.base, tree]);
     const diffBytes = diff("-U3").length;

@@ -107,6 +107,9 @@ test("a check file from round one is protected in round two", () => {
 
 test.each([
   ["test/lib.ts", "test/lib/index.ts"], ["test/lib.ts", "test/lib/"], ["test/lib.js.ts", "test/lib.ts"], ["test/lib/index.js.ts", "test/lib/index.ts"], ["test/lib.data", "test/lib.data.ts"],
+  // An import of "./lib.js" takes lib.ts or lib.js.ts before a folder named lib.js.
+  ["test/lib.ts", "test/lib.js/index.ts"], ["test/lib.tsx", "test/lib.js/index.js"], ["test/lib.js.ts", "test/lib.js/index.ts"], ["test/lib.mts", "test/lib.mjs/index.ts"], ["test/lib.ts", "test/lib.js/"],
+  ["test/Lib.ts", "test/lib.js/index.ts"], ["test/lib/index.ts", "test/lib/index.js/index.ts"],
   // Bun does not compare letter case when it looks for an import, and none of these pairs is a case clash.
   ["test/Lib", "test/lib.ts"], ["test/lib", "test/Lib.ts"], ["test/Lib.ts", "test/lib/index.ts"], ["test/Lib.ts", "test/lib/"],
   // "bun test test/check.test.ts" runs these as well, in the same process.
@@ -115,9 +118,22 @@ test.each([
   const start = commit(base, [{ path: listed.endsWith("/") ? `${listed}inner.ts` : listed, content: "check\n" }]);
   expect(gate(patchOf([{ path, content: "x\n" }], start), { onto: start, base: start, checkFiles: [listed] })).toBe("check-file-changed");
 });
+test.each([["test/lib.ts", "test/lib/index.ts"], ["test/lib.ts", "test/lib.js/index.ts"], ["test/lib.js", "test/lib.ts"], ["test/lib.ts", "test/lib/"]])(
+  "deleting %s is refused when the check would then load %s", (path, listed) => {
+    const start = commit(base, [{ path, content: "x\n" }, { path: listed.endsWith("/") ? `${listed}index.ts` : listed, content: "check\n" }]);
+    const o = { onto: start, base: start, checkFiles: [listed] };
+    expect(gate(patchOf([{ path }], start), o)).toBe("check-file-changed");
+    expect(gate(patchOf([{ path, content: "y\n" }], start), o)).toBe("ok"); // The same file loads as before.
+    const round1 = commit(start, [{ path }]);
+    expect(gate(patchOf([{ path: "docs/a.md", content: "two\n" }], round1), { ...o, onto: round1 })).toBe("check-file-changed");
+  });
 test.each(["./test/check.test.ts", "test\\check.test.ts", "test/check.test.ts/", "test/check", "tes", "missing/"])("a check file listed as %s, which no file has, stops the gate", (listed) => {
   // The name would protect nothing, and the edit of the real file would pass.
   expect(() => gate(patchOf([{ path: "test/check.test.ts", content: "true\n" }]), { checkFiles: ["docs/a.md", listed] })).toThrow("a check file is not in the commit");
+});
+test("other files beside a check folder that is named like a script can change", () => {
+  const start = commit(base, [{ path: "test/lib.js/index.ts", content: "check\n" }, { path: "test/old.ts", content: "x\n" }]);
+  expect(gate(patchOf([{ path: "test/old.ts" }, { path: "test/lib2.ts", content: "x\n" }, { path: "test/lib.js/other.ts", content: "x\n" }], start), { onto: start, base: start, checkFiles: ["test/lib.js/index.ts"] })).toBe("ok");
 });
 test.each(["test/check.md", "test/check2.test.ts", "test/check.test.data.json", "docs/check.test.ts"])("a new %s is not taken for the check file", (path) => {
   expect(gate(patchOf([{ path, content: "x\n" }]))).toBe("ok");
