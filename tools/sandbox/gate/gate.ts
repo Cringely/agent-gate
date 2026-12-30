@@ -76,7 +76,8 @@ const stem = (path: string) => path.replace(/(\.[cm]?[jt]sx?)*\.[^.\/]+$/, "");
 // A folder may be named like a script. An import of "./h.js" takes "h.ts" before "h.js/index.ts".
 // The path itself is on the list because an import of "./h.data" takes a file of just that name before "h.data.ts".
 // Pass both in lower case. Bun ignores letter case when it looks for an import, so "H" loads in place of "h.ts" too, also in a case-sensitive folder.
-const standsIn = (path: string, listed: string) => {
+// Exported for resolver-probe.ts.
+export const standsIn = (path: string, listed: string) => {
   const name = stem(listed);
   const folder = /^(.*)\/(?:index)?$/.exec(name)?.[1];
   const names = folder === undefined ? [name] : [name, folder, stem(`${folder}.ts`)];
