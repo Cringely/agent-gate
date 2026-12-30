@@ -16,10 +16,13 @@ export type JournalLine = LogLine | { at: string; run: string | null; leftOut: n
 // Of each kind of request. A kind goes by what was charged too, because a worker can send any number that cost nothing, and they
 // must not take the places of the ones that did. When the places of the paid ones are taken, the dearest stay.
 const MAX_OF_A_KIND = 4000;
+// Of all requests in one lease that were not sent. One limit for them together, because journald drops lines over 10,000 in 30 seconds.
+const MAX_NOT_SENT = 4000;
 
 export class RunLog {
   #run: string | null = null;
   #left = 0;
+  #notSent = 0;
   #leftOut = 0;
   #seen = 0;
   // Each with its number, because the lines of all kinds come out in the order they came in.
@@ -32,7 +35,7 @@ export class RunLog {
     if ("lease" in line) {
       if (line.lease === "open") {
         this.#sayLeftOut(line.at);
-        this.#run = line.run; this.#left = 0; this.#leases = []; this.#kinds.clear();
+        this.#run = line.run; this.#left = 0; this.#notSent = 0; this.#leases = []; this.#kinds.clear();
       }
       this.journal(line);
       this.#leases.push({ n, line });
@@ -44,7 +47,7 @@ export class RunLog {
     const kind = `${line.sent} ${line.path} ${line.microUsd > 0}`, kept = this.#kinds.get(kind) ?? [], isFull = kept.length >= MAX_OF_A_KIND;
     this.#kinds.set(kind, kept);
     // What was turned away costs nothing, so a worker could fill the journal with it until the lines that count are dropped.
-    if (isFull && !line.sent) this.#leftOut++; else this.journal(line);
+    if (!line.sent && ++this.#notSent > MAX_NOT_SENT) this.#leftOut++; else this.journal(line);
     if (!isFull) return void kept.push({ n, line });
     this.#left++;
     const cheapest = kept.reduce((least, entry, i) => (entry.line.microUsd < kept[least]!.line.microUsd ? i : least), 0);

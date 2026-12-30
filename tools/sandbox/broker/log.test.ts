@@ -48,6 +48,15 @@ test("lines that were not sent stop filling the journal, which gets their number
   flood(busy, 5); log.add(open(LATER)); log.add(open("c".repeat(12)));
   expect(journal.slice(-3)).toEqual([{ at: AT, run: RUN, leftOut: 5 }, open(LATER), open("c".repeat(12))]);
 });
+test("the kinds of what was not sent share the places in the journal, and a new lease has them all again", () => {
+  const kinds = ["other", "/v1/messages", "/v1/messages/count_tokens"].map((path) => request({ sent: false, microUsd: 0, code: "busy", path }));
+  log.add(open()); for (const kind of kinds) flood(kind, 3000);
+  const paid = request({ microUsd: 7 }); log.add(paid); log.add({ ...open(), lease: "end", reason: "runner" });
+  expect(journal).toHaveLength(1 + 4000 + 3); expect(journal.at(-3)).toEqual(paid); expect(journal.at(-1)).toEqual({ at: AT, run: RUN, leftOut: 5000 });
+  expect(requests()).toHaveLength(9001); expect(log.ofLastRun().left).toBe(0);
+  log.add(open(LATER)); log.add({ ...kinds[0]!, run: LATER });
+  expect(journal.at(-1)).toMatchObject({ run: LATER, code: "busy" });
+});
 test("before the first lease the same limit holds for the journal", () => {
   flood(request({ run: null, sent: false, microUsd: 0, code: "lease-closed" }), 4010); log.add(open());
   expect(journal).toHaveLength(4002); expect(journal.at(-2)).toEqual({ at: AT, run: null, leftOut: 10 }); expect(log.ofLastRun().lines).toEqual([open()]);
