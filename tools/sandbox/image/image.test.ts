@@ -352,13 +352,20 @@ test("the broker runs as its own user without rights, and starts again after eve
   for (const row of ["User=broker", "Group=gate", "UMask=0007", "Restart=always", "StartLimitIntervalSec=0", "MemoryMax=700M", "LimitCORE=0", "NoNewPrivileges=yes", "ProtectSystem=strict", "CapabilityBoundingSet="]) expect(rows).toContain(row);
 });
 
+const README = readFileSync(join(import.meta.dir, "../README.md"), "utf8");
+// Without them ssh takes a machine it has never met on its word, or asks a person who then says yes, and pipes the credential to it.
+test("the credential goes only to a machine whose key is on file under the gateway's name", () => {
+  const options = README.match(/^op read --no-newline <reference> \| ssh (.*) <gateway-admin> '/m)?.[1];
+  expect(options).toBe("-o StrictHostKeyChecking=yes -o UserKnownHostsFile=<known hosts file> -o HostKeyAlias=sandbox-gateway");
+});
+
 // The part of the README's command that runs on the gateway, in a folder of its own. install and systemctl are stand-ins,
 // because the user broker is not here.
 function installCredential(value: string) {
   const dir = mkdtempSync(join(tmpdir(), "credential-"));
   folders.push(dir);
   writeFileSync(join(dir, "credential"), "old");
-  const said = readFileSync(join(import.meta.dir, "../README.md"), "utf8").match(/^op read --no-newline <reference> \| ssh <gateway-admin> '(.*)'\r?$/m)![1]!;
+  const said = README.match(/^op read .* <gateway-admin> '(.*)'\r?$/m)![1]!;
   const stand = `cd '${dir.replaceAll("\\", "/")}'; touch calls; cd() { [ "$*" = /etc/sandbox-broker ]; }; systemctl() { echo "$*" >> calls; }
     install() { local to=\${*: -1}; echo "$to: \${*:1:$#-1}" >> calls; cat > "\${to##*/}"; }
     `;
