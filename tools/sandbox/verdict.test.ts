@@ -45,7 +45,7 @@ test.each<[string, unknown]>([
   ["another version", job({ version: 2 })], ["an exit code no process has", job({ check: 256 })], ["an exit code under -1", job({ agentExit: -2 })], ["half an exit code", job({ check: 0.5 })],
   ["a count under 0", job({ toolCalls: -1 })], ["a count too large to be exact", job({ toolDenied: 2 ** 53 })], ["null as an exit code", job({ check: null })],
   ["a stage named like a built-in", job({ stage: "constructor" })], ["a list", [job()]], ["null", null],
-  ["a repeated key, of which JSON.parse would keep the last", JSON.stringify(job({ check: 1 })).replace("}", ',"check":0}')],
+  ["a repeated key, of which JSON.parse would keep the last", `${JSON.stringify(job({ check: 1 })).slice(0, -1)},"check":0}`],
   ["nesting too deep to walk", `{"version":${"[".repeat(32_000)}${"]".repeat(32_000)}}`],
 ])("%s is no status", (_name, value) => expect(parse(value)).toBeNull());
 test("bytes that are not UTF-8 are no status", () => expect(parseJobStatus(Uint8Array.of(0x22, 0xff, 0x22))).toBeNull());
