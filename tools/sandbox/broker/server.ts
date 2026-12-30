@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { isRecord } from "../json";
 import { LeaseError, parseOpen, type Lease } from "./lease";
 import { checkRequest, type Price, type Rules } from "./rules";
@@ -19,12 +20,15 @@ const READ_MS = 60_000;
 // Bun's own error page shows the error to the client, and it is on unless development is false.
 export const SERVER = { idleTimeout: 0, development: false, error: () => new Response(null, { status: 500 }) } as const;
 
-// Reads what gateway-setup.sh wrote, already parsed. Without an address Bun would listen on every card, the home
-// network's included, and without a port it would pick one.
+// The address that means every card, in all its spellings, the IPv6 form of the IPv4 one included. For text that isIP took.
+const EVERY_CARD = /^[0:.]+(ffff:[0:.]+)?(%.*)?$/i;
+
+// Reads what gateway-setup.sh wrote, already parsed. Without an address, or with the one above, Bun would listen on every
+// card, the home network's included. A name could turn into any address. Without a port Bun would pick one.
 export function parseConfig(value: unknown, rules: Rules): GatewayConfig {
   const { listen, port, kind, builtAt } = isRecord(value) ? value : {};
   const built = typeof builtAt === "string" ? Date.parse(builtAt) : NaN;
-  if (typeof listen !== "string" || listen === "" || !Number.isInteger(port) || (port as number) < 1 || (port as number) > 65535 ||
+  if (typeof listen !== "string" || isIP(listen) === 0 || EVERY_CARD.test(listen) || !Number.isInteger(port) || (port as number) < 1 || (port as number) > 65535 ||
     (kind !== "api-key" && kind !== "subscription") || Number.isNaN(built)) throw new Error("the gateway's config is not usable");
   if (kind === "subscription" && rules.oauthBeta === "") throw new Error("subscription mode needs oauthBeta in rules.json");
   return { listen, port: port as number, kind, builtAt: built };
@@ -84,11 +88,14 @@ function tap(body: ReadableStream<Uint8Array>, onChunk: (c: Uint8Array) => void,
   });
 }
 
-export function brokerFetch(o: BrokerOptions): (req: Request) => Promise<Response> {
+// The one thing that brokerFetch needs from Bun's server, which Bun hands to fetch as its second argument.
+type Timeouts = { timeout(req: Request, seconds: number): void };
+
+export function brokerFetch(o: BrokerOptions): (req: Request, server?: Timeouts) => Promise<Response> {
   // A space or line break inside it would make every request throw later, and that error can quote the value.
   if (!/^[!-~]+$/.test(o.secret)) throw new Error("the credential is not one printable word");
   let reading = 0;
-  return async (req) => {
+  return async (req, server) => {
     const url = new URL(req.url);
     const known = o.rules.endpoints.some((e) => e.path === url.pathname);
     const log = (status: number, code: string, bytes: number) => o.log({ at: new Date().toISOString(), path: known ? url.pathname : "other", status, code, bytes });
@@ -104,7 +111,13 @@ export function brokerFetch(o: BrokerOptions): (req: Request) => Promise<Respons
     try {
       const read = await Promise.race([req.arrayBuffer(), late.promise]);
       // Not counted by the lease, because the upload may have begun under an earlier one.
-      if (read === null) return deny(o.rules.refusalStatus, "slow-body", 0);
+      if (read === null) {
+        // The answer frees the body, but SERVER has no idle limit, so the connection would stay open until its client
+        // ends it. Bun 1.3.14 ends it a few seconds after this, also while bytes still trickle in, and no other
+        // connection is touched. A "connection: close" header was rejected, because Bun sends it and does not close.
+        server?.timeout(req, 1);
+        return deny(o.rules.refusalStatus, "slow-body", 0);
+      }
       body = new Uint8Array(read);
     } finally { clearTimeout(timer); reading--; }
 
@@ -115,8 +128,8 @@ export function brokerFetch(o: BrokerOptions): (req: Request) => Promise<Respons
     const checked = checkRequest({ method: req.method, path: url.pathname, query: url.search, headers: req.headers, body }, o.rules);
     if (!checked.ok) { o.lease.refused(); return deny(o.rules.refusalStatus, checked.code, body.length); }
     const price = o.rules.models[checked.model]!;
-    // Three bytes a token is low for text, so this errs high. A small image or document can cost more than its size
-    // suggests. Nothing here can tell how much, and its real cost is counted when the answer ends.
+    // Three bytes a token is low for text, so this errs high. It would not for a picture or a document, where a small
+    // file can cost many times its size, so rules.json lists neither.
     const worst = checked.kind === "count" ? 0 : Math.ceil((body.length / 3) * price.cacheWrite + checked.maxTokens * price.output);
     const ticket = o.lease.admit(checked.kind, worst);
     if (ticket === "busy") return deny(429, "busy", body.length);
