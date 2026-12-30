@@ -11,7 +11,7 @@ import { agentSeconds, type Borrowed, type SandboxConfig } from "./config";
 import { SandboxError, SandboxRefusal } from "./errors";
 import { checkCommit, hasHiddenCharacter, stripHidden } from "./gate/gate";
 import { filesHash } from "./files";
-import { childEnv, containsTerm, holdsToken, loadTerms, plain } from "./guard";
+import { childEnv, containsTerm, holdsToken, loadTerms, searched } from "./guard";
 import { hasRepeatedKey, hasShape, type Test } from "./json";
 import type { CoordinatorLine } from "./line";
 import { runBounded } from "./proc";
@@ -190,10 +190,10 @@ function newRun(task: Task, pr: number | null, pull: PullRecord | null, source: 
 function refusePrivate(d: Deps, before: RunRecord | null, { id, title, why, prompt, check }: Task): void {
   const list = loadTerms(d.borrowed.termsFile);
   if (!list.ok) throw new SandboxRefusal("config-invalid");
-  // A blank or hidden character around a term must not hide the bare word.
-  const terms = list.terms.map((term) => stripHidden(term).trim());
+  // A blank or hidden character in or around a term must not hide the bare words.
+  const terms = list.terms.flatMap(searched);
   // The pull request shows the command as one text.
-  const texts = [id, title, why, prompt, check.command.join(" "), ...check.files].flatMap((text) => [text, plain(text)]);
+  const texts = [id, title, why, prompt, check.command.join(" "), ...check.files].flatMap(searched);
   if (!texts.some((text) => holdsToken(text) || terms.some((term) => containsTerm(text, term)))) return;
   log(d, before, "the task holds a listed term or a token");
   throw new SandboxRefusal("task-invalid");
