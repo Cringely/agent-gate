@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { LeaseStatus, OpenArgs } from "./broker/lease";
 import { agentSeconds, type Borrowed, type SandboxConfig } from "./config";
+import { checkTexts } from "./checks";
 import example from "./config.example.json";
 import { SandboxError, SandboxRefusal } from "./errors";
 import { FakeProxmox } from "./fakes";
@@ -279,6 +280,21 @@ describe("start", () => {
     await start(d, task, null);
     expect(seen).toEqual([[task.title, task.why, task.prompt, task.check.command.join(" ")], [task.id, ...task.check.files]]);
   });
+  // With the real search, on copies of the operator's hooks and a made-up list.
+  test.each<[string, (name: string) => Partial<Task>]>([
+    ["title", (name) => ({ title: `docs: thank ${name}` })], ["reason", (name) => ({ why: `${name.replace(" ", LF)} asked for it.` })], ["prompt", (name) => ({ prompt: `Ask${LF}${name.replace(" ", LF)}.` })],
+    ["command", (name) => ({ check: { ...task.check, command: ["echo", ...name.split(" ")] } })], ["id", (name) => ({ id: name.toLowerCase().replace(" ", "-") })], ["check files", (name) => ({ check: { ...task.check, files: [...task.check.files, `docs/${name.replace(" ", "_")}.md`] } })],
+  ])("a listed name in the %s refuses before anything is fetched, and no output holds it", async (_field, change) => {
+    const home = folder(), NAME = "Zebulon Quince";
+    writeFileSync(join(home, ".claude-account-identity.json"), JSON.stringify({ names: [NAME], emails: ["zq@example.invalid"] }));
+    d.checkTexts = (texts, named) => checkTexts({ hooks: join(import.meta.dir, "fixtures", "hooks"), owner: { gitName: "Fixture Owner", gitEmail: "owner@example.invalid", ghUser: "fixture-owner" }, termsFile: TERMS, identityHome: home }, texts, named);
+    let isFetched = false;
+    d.repo = { export: async () => { isFetched = true; throw new Error("fetched"); } };
+    const error = await errorOf(start(d, { ...task, ...change(NAME) }, null));
+    expect(error).toBeInstanceOf(SandboxRefusal); expect(error.code).toBe("task-invalid"); expect(isFetched).toBe(false);
+    const logged = readFileSync(join(d.config.paths.stateDir, "runner.log"), "utf8");
+    expect(logged).toEndWith(`Z the task holds a listed name or email${LF}`); expect(`${logged}${error.stack}`).not.toMatch(/zebulon|quince/i);
+  }, 60_000);
   test.each([["identity", "task-invalid", "the task holds a listed name or email"], ["term", "task-invalid", "the task holds a listed term"], ["canary-missed", "canary-missed", "the hooks could not search the task: canary-missed"], ["check-setup", "check-setup", "the hooks could not search the task: check-setup"]] as const)(
     "a search of the task that ends with %s refuses with %s before anything is fetched or saved", async (said, code, words) => {
       d.checkTexts = async () => { throw new SandboxRefusal(said); }; let isFetched = false;
