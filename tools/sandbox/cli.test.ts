@@ -88,6 +88,14 @@ const RUN: RunRecord = { id: "0123456789ab", task: "harness-123", state: "runnin
   startedAt: "2026-12-29T01:02:03.004Z", checkBefore: null, resetOk: null, lease: null, gate: null };
 const SLOW = 60_000;
 
+// A program in place of ssh that runs this script. The last argument is the word for the far side.
+function sshThat(does: string): string {
+  const dir = folder(), script = join(dir, "ssh.js"), windows = process.platform === "win32", program = join(dir, windows ? "ssh.cmd" : "ssh");
+  writeFileSync(script, does);
+  writeFileSync(program, windows ? `@"${process.execPath}" "${script}" %*` : `#!/bin/sh${LF}exec '${process.execPath}' '${script}' "$@"${LF}`, { mode: 0o755 });
+  return program;
+}
+
 describe("before anything is read or called", () => {
   test.each<[string, string, () => string]>([
     ["a folder that holds bunfig.toml", "cwd", () => { const dir = folder(); writeFileSync(join(dir, "bunfig.toml"), ""); return dir; }],
@@ -171,13 +179,6 @@ describe("the command line", () => {
     const store = Store.open(state);
     try { expect(await cli(["status"])).toMatchObject({ code: 2, line: { code: "locked", state: "none", run: null } }); } finally { store.close(); }
   }, SLOW);
-  // A program in place of ssh that runs this script. The last argument is the word for the far side.
-  function sshThat(does: string): string {
-    const dir = folder(), script = join(dir, "ssh.js"), windows = process.platform === "win32", program = join(dir, windows ? "ssh.cmd" : "ssh");
-    writeFileSync(script, does);
-    writeFileSync(program, windows ? `@"${process.execPath}" "${script}" %*` : `#!/bin/sh${LF}exec '${process.execPath}' '${script}' "$@"${LF}`, { mode: 0o755 });
-    return program;
-  }
   // Answers as a gateway and a worker whose job is done.
   function answeringSsh(check: number): string {
     const lease = { state: "closed", run: RUN.id, reason: "runner", cutOff: false, succeeded: 3, refused: 0, errors: 0, spentMicroUsd: 51_234.5, minutesLeft: 0 }, get = "/opt/sandbox/sbx get ";
@@ -383,6 +384,19 @@ describe("publish", () => {
     expect(inStore((store) => store.read().failedInARow)).toBe(3);
     expect(read("gh.jsonl")).toBe(""); expect(read("tool.jsonl")).toBe(""); expect(headOf(BRANCH)).toBeNull();
     expect(asked.some(({ path }) => path.includes("receive-pack"))).toBe(false);
+  }, LONG);
+
+  // The hooks look for the names. The gateway answers, and the home device behind the config's address does not.
+  test("a start whose task holds a listed name in its prompt ends before the target is fetched, and says no name", async () => {
+    inStore((store) => store.write({ ...store.read(), run: { ...store.read().run!, state: "failed", code: "abandoned" } }));
+    const lease = { state: "closed", run: null, reason: "never-opened", cutOff: false, succeeded: 0, refused: 0, errors: 0, spentMicroUsd: 0, minutesLeft: 0, gatewayAgeDays: 3, kind: "api-key", files: filesHash("gateway"), probe: config.probe };
+    config.ssh.program = sshThat(`process.stdout.write(${JSON.stringify(JSON.stringify(lease))});`);
+    const begin = (prompt: string) => { files(join(state, "tasks"), { [`${task.id}.json`]: JSON.stringify({ ...task, prompt }) }); return cli(["start", "--task", task.id], { env: environment(), limit: LONG }); };
+    const { code, line } = await begin(`Ask Zebulon${LF}Quagmire.`);
+    expect({ code, word: line.code }).toEqual({ code: 2, word: "task-invalid" }); expect(asked).toEqual([]);
+    const log = read(join("state", "runs", RUN.id, "runner.log"));
+    expect(log).toMatch(/^[-0-9T:.]+Z the task holds a listed name or email\n$/); expect(JSON.stringify(line)).not.toMatch(/quagmire/i);
+    expect((await begin("Describe it.")).line.code).toBe("probe-target"); expect(asked.length).toBeGreaterThan(0);
   }, LONG);
 
   test("a push that fails leaves its exit code in the log and nothing it said", async () => {

@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { tcpProbe } from "./broker/probe";
-import { runChecks } from "./checks";
+import { checkTexts, runChecks } from "./checks";
 import { loadConfig, readBorrowed, type Borrowed, type SandboxConfig } from "./config";
 import { SandboxError, SandboxRefusal } from "./errors";
 import { runGateChild } from "./gate/cli";
@@ -69,6 +69,7 @@ export function openDeps(config: SandboxConfig, borrowed: Borrowed, store: Store
     homeProbe: () => tcpProbe(config.probe.host, config.probe.port),
     // So a start with --pr fails here and counts as a failed run.
     feedback: async () => { throw new SandboxError("internal", "nothing reads the feedback of a pull request yet"); },
+    checkTexts: (texts, named) => checkTexts({ hooks: hooksOf(borrowed.toolClone), owner: borrowed.owner, termsFile: borrowed.termsFile, identityHome: homedir() }, texts, named),
     runDir: (run) => join(stateDir, "runs", run),
   };
 }

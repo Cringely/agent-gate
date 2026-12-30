@@ -24,7 +24,7 @@ import { parseJobStatus, verdict } from "./verdict";
 export interface Task { id: string; title: string; why: string; prompt: string; check: { command: string[]; files: string[] }; closes: number[] }
 export interface Export { gitDir: string; base: string; onto: string; tar: Uint8Array; files: string[] }
 export interface RepoSource { export(branch: string | null): Promise<Export> }   // null: the default branch
-export interface Deps { config: SandboxConfig; borrowed: Borrowed; store: Store; proxmox: Pick<Proxmox, "needUnlocked" | "rollback" | "start" | "stop">; remote: Remote; repo: RepoSource; homeProbe: () => Promise<ProbeWord>; feedback: (pr: number, head: string) => Promise<Uint8Array>; runDir: (run: string) => string }
+export interface Deps { config: SandboxConfig; borrowed: Borrowed; store: Store; proxmox: Pick<Proxmox, "needUnlocked" | "rollback" | "start" | "stop">; remote: Remote; repo: RepoSource; homeProbe: () => Promise<ProbeWord>; feedback: (pr: number, head: string) => Promise<Uint8Array>; checkTexts: (texts: string[], named: string[]) => Promise<void>; runDir: (run: string) => string }
 
 const MAX_GATEWAY_AGE_DAYS = 35;
 const WORKER_START_LIMIT_MS = 180_000;
@@ -212,16 +212,25 @@ function newRun(task: Task, pr: number | null, pull: PullRecord | null, source: 
 }
 
 // The worker and the model provider get the task, and its title, reason and command become public later.
-function refusePrivate(d: Deps, before: RunRecord | null, { id, title, why, prompt, check }: Task): void {
+async function refusePrivate(d: Deps, before: RunRecord | null, { id, title, why, prompt, check }: Task): Promise<void> {
   const list = loadTerms(d.borrowed.termsFile);
   if (!list.ok) throw new SandboxRefusal("config-invalid");
   // A blank or hidden character in or around a term must not hide the bare words.
   const terms = list.terms.flatMap(searched);
   // The pull request shows the command as one text.
-  const texts = [id, title, why, prompt, check.command.join(" "), ...check.files].flatMap(searched);
-  if (!texts.some((text) => holdsToken(text) || terms.some((term) => containsTerm(text, term)))) return;
-  log(d, before, "the task holds a listed term or a token");
-  throw new SandboxRefusal("task-invalid");
+  const texts = [title, why, prompt, check.command.join(" ")], named = [id, ...check.files];
+  if ([...texts, ...named].flatMap(searched).some((text) => holdsToken(text) || terms.some((term) => containsTerm(text, term)))) {
+    log(d, before, "the task holds a listed term or a token");
+    throw new SandboxRefusal("task-invalid");
+  }
+  // Only the hooks read the operator's list of names, and they take some seconds.
+  try {
+    await d.checkTexts(texts, named);
+  } catch (error) {
+    const found = ({ identity: "name or email", term: "term", secret: "token" } as Partial<Record<Code, string>>)[codeOf(error)];
+    log(d, before, found === undefined ? `the hooks could not search the task: ${codeOf(error)}` : `the task holds a listed ${found}`);
+    throw found === undefined ? error : new SandboxRefusal("task-invalid");
+  }
 }
 
 // The device the gateway's probe calls. If it is silent from here too, "blocked" would prove nothing.
@@ -250,7 +259,7 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
   if (pull === undefined) throw new SandboxRefusal("unknown-pr");
   // publish writes the pull request's text from the task, so another task may not take it over.
   if (pull !== null && pull.task !== task.id) throw new SandboxRefusal("task-invalid");
-  refusePrivate(d, data.run, task);
+  await refusePrivate(d, data.run, task);
   const source = await d.repo.export(pull?.branch ?? null);
   if (pull !== null && source.onto !== pull.head) throw new SandboxRefusal("head-mismatch");   // somebody else pushed
   if (!task.check.files.every((f) => source.files.some((p) => (f.endsWith("/") ? p.startsWith(f) : p === f)))) throw new SandboxRefusal("task-invalid");

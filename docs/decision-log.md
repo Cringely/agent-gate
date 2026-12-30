@@ -448,3 +448,12 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: the commit's time is in UTC, so that a public commit does not show the time zone of the operator's machine.
 - Rejected: a home folder of its own for the push, because `pre-push` finds the list of names in the real one.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-30: start looks for listed names as well (agent-harness-core #236)
+
+- Choice: `start` has the hooks search every text of the task for the operator's names and emails before the target repository is fetched, and refuses with `task-invalid`. This replaces what the entry on the term list rejected.
+- Why: a name was found only by the checks before the push. The run was paid for by then, and the worker and the model provider had read it. The reason against it was a second reader of the operator's list, and the hooks' own search needs none.
+- Accepted: a start takes some seconds longer, and it needs a pinned clone whose hooks work.
+- Accepted: the login name and the machine name refuse too, because the hooks look for them, so a prompt cannot hold them as plain words.
+- Rejected: a demand that the clone is current at a start, because `publish` asks for that and searches again.
+- Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.

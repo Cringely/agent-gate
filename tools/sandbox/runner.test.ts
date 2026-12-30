@@ -97,7 +97,7 @@ beforeEach(() => {
   stores.push(store);
   d = {
     config: { ...config, paths: { stateDir: dir, publishHome: dir } }, borrowed: { maxDiffBytes: 600, termsFile: TERMS } as Borrowed, store, proxmox: new Proxmox(host.options), remote, repo: sharedRepo,
-    homeProbe: async () => { order.push("homeProbe"); return device; }, feedback: async () => bytes("feedback"), runDir: (run) => join(dir, "runs", run),
+    homeProbe: async () => { order.push("homeProbe"); return device; }, feedback: async () => bytes("feedback"), checkTexts: async () => {}, runDir: (run) => join(dir, "runs", run),
   };
 });
 afterEach(async () => {
@@ -272,6 +272,21 @@ describe("start", () => {
     await refuses(start(d, task, null), "config-invalid");
     expect(posts()).toEqual([]); expect(run()).toBeNull();
   });
+
+  test("every text of the task is held against the names, the id and the files as ones without blanks", async () => {
+    const seen: string[][] = [];
+    d.checkTexts = async (texts, named) => { seen.push([...texts], [...named]); };
+    await start(d, task, null);
+    expect(seen).toEqual([[task.title, task.why, task.prompt, task.check.command.join(" ")], [task.id, ...task.check.files]]);
+  });
+  test.each([["identity", "task-invalid", "the task holds a listed name or email"], ["term", "task-invalid", "the task holds a listed term"], ["canary-missed", "canary-missed", "the hooks could not search the task: canary-missed"], ["check-setup", "check-setup", "the hooks could not search the task: check-setup"]] as const)(
+    "a search of the task that ends with %s refuses with %s before anything is fetched or saved", async (said, code, words) => {
+      d.checkTexts = async () => { throw new SandboxRefusal(said); }; let isFetched = false;
+      d.repo = { export: async () => { isFetched = true; throw new Error("fetched"); } };
+      await refuses(start(d, task, null), code);
+      expect(isFetched).toBe(false); expect(order).toEqual(["leaseStatus"]); expect(d.store.read()).toMatchObject({ run: null, failedInARow: 0 });
+      expect(readFileSync(join(d.config.paths.stateDir, "runner.log"), "utf8")).toEndWith(`Z ${words}${LF}`);
+    });
 
   test("a rollback that fails ends the start there", async () => {
     host.exit = "no space";
