@@ -35,3 +35,6 @@ OUT ACCEPT -i net0 -source @GATEWAY_HOME_IP@ -dest 153.61.224.0/22 -p tcp -dport
 IN ACCEPT -i net0 -source @WORKSTATION@ -p tcp -dport 22
 IN ACCEPT -i net1 -source @WORKER_IP@ -p tcp -dport @BROKER_PORT@
 OUT ACCEPT -i net1 -dest @WORKER_IP@ -p tcp -dport 22
+# The policy alone would let some ICMP through.
+OUT DROP
+IN DROP
