@@ -227,3 +227,16 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Why: what the agent leaves in such a place could change how the check runs, and it is not in the patch.
 - Rejected: emptying the two folders before each check, because closing them takes less and nothing in a job needs them.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: the host scripts after a comparison with Proxmox's own code (agent-harness-core #236)
+
+- Choice: the watch, the start check and `vm-build.sh` want Proxmox's rule as the first one in the chain `FORWARD` of iptables, ip6tables and ebtables. Proxmox only looks whether it is there, so an accept of another program in front of it would let everything past while the firewall reads as running.
+- Rejected: looking for an accept only, because a jump to a chain with one does the same. Looking at other tables, because an accept there ends nothing but that table.
+- Accepted: a host on which another program puts a harmless rule first starts neither machine until that is changed.
+- Choice: every firewall file ends with a drop for each direction. The policy alone lets two kinds of ICMP through.
+- Choice: the host's table also drops what comes from one of the three firewall bridges and would leave by another interface. The input rule covers only what is for the host itself. In network namespaces such a packet was routed on before and is dropped now.
+- Choice: `start-check.sh` starts with an empty environment, and `vm-finish.sh` names a phase of its own, `finish`. Before, a variable in the caller's environment could switch off the question about the timer for a real start.
+- Choice: a stop gets 20 seconds before the kill, and one that fails counts as not stopped. A machine that is only starting holds back the stop and still reads as stopped.
+- Choice: `vm-build.sh` refuses while the runner's user or token has a right to anything but the worker, or is in a group. Rejected: looking for everybody's rights on `/` and on pools, because administrators have those.
+- Accepted: the runner's token can name another machine type for one start, and the check does not see that. No filter depends on it. Reading it from the running process afterward was not built for that reason.
+- Drafted by: worker agent. Decided by: coordinator for the outcome, worker agent for the form, as reversible defaults the operator may overturn.

@@ -54,6 +54,22 @@ To undo it, give the same command the old types alone. Do that only when both ma
 
 They print `OK` or `STOP` and no name or address of the host, except that `preflight.sh` gives the numbers of guests to restart and `api-token.sh` ends with the token's rights. What Proxmox itself printed is in `host.log` in that folder. `host-watch.sh` compares the machines' firewall files, the host's own rule and the machines' settings in Proxmox with the rendered ones, so a change has to be made in both places. A change to a finished machine on Proxmox's web page, one to its cards, memory or processor for example, stops both machines within a minute or two. Only notes and tags are free. Nothing but the two machines may be attached to the sandbox bridge. After a render with another machine number or bridge, run `net-down.sh` and `net-up.sh` again. `vm-finish.sh` refuses a worker that it finished before, so to change one, destroy it and build it again.
 
+To destroy a finished machine, run these as root on the host. Check the number first, because the last line deletes every disk with it on every storage, along with the firewall file and all rights to the machine:
+
+```bash
+bash /root/sandbox/host-watch.sh timer-off
+qm stop <number>
+qm destroy <number> --purge 1 --destroy-unreferenced-disks 1
+```
+
+Do not put either machine under Proxmox's High Availability. A stop only asks that service then and comes back at once, so the watch cannot tell when the machine is off.
+
+`vm-build.sh`, the watch and the start check also refuse when a rule of another program stands in front of Proxmox's own in the chain `FORWARD`. An accept there would let the machines past every rule, and Proxmox would still say that its firewall runs. This shows the first rule of each, which has to be `-A FORWARD -j PVEFW-FORWARD`:
+
+```bash
+for tables in iptables ip6tables; do $tables-save -t filter | grep -m1 '^-A FORWARD'; done; ebtables-save | grep -m1 '^-A FORWARD'
+```
+
 `vm-finish.sh` sets the start check first of all. From then on the machine starts only when the host's own rule, the sandbox bridge, the firewall, its final firewall file and its settings are as the scripts made them, whether the runner, a person or Proxmox itself starts it. The worker also needs the timer of `host-watch.sh`, so run `host-watch.sh timer-on` again after a rebuild. A refused start names what is wrong in Proxmox's task log, and `qm config <number>` shows the settings. Before that, while a machine is being built, there is no such check, and the watch is off. In that time `vm-build.sh` holds back the first start until the preflight, the host's rule and the firewall with the build's file are right. The build's file lets the machine out to public addresses only and lets in only the workstation. A later start by hand during the build is not checked, so do not leave a machine half built.
 
 ## Run a capture
