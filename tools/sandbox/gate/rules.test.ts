@@ -43,6 +43,14 @@ test("every hidden character is caught, and ordinary text is not", () => {
   for (const [from, to] of HIDDEN) for (let c = from; c <= to; c++) if (!hasHiddenCharacter(`a${String.fromCodePoint(c)}b`)) throw new Error(c.toString(16));
   expect(hasHiddenCharacter("\tplain text, naïve, 漢字")).toBe(false);
 });
+// Private use, the blank braille pattern and every space other than the plain one.
+const ODD: [number, number][] = [[0xe000, 0xf8ff], [0xf0000, 0xffffd], [0x100000, 0x10fffd], [0x2800, 0x2800], [0xa0, 0xa0], [0x1680, 0x1680], [0x2000, 0x200a], [0x202f, 0x202f], [0x205f, 0x205f], [0x3000, 0x3000]];
+test("private-use characters and odd spaces are caught, and stay in text that is only cleaned", () => {
+  for (const [from, to] of ODD) for (let c = from; c <= to; c++) if (!hasHiddenCharacter(`a${String.fromCodePoint(c)}b`)) throw new Error(c.toString(16));
+  expect(hasHiddenCharacter(" a b\tc ")).toBe(false);
+  expect(hasHiddenCharacter(String.fromCodePoint(0x2801))).toBe(false); // Braille with a dot can be seen.
+  expect(stripHidden(`a${String.fromCodePoint(0xa0)}b`)).toBe(`a${String.fromCodePoint(0xa0)}b`);
+});
 test("a terminal sequence is taken out of text, and tabs and lines stay", () => {
   expect(stripHidden(`a${String.fromCodePoint(0x1b)}[2J\tb\nc`)).toBe("a[2J\tb\nc");
 });

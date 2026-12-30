@@ -18,13 +18,16 @@ export function pathProblem(path: string): "path-unsafe" | "path-refused" | null
 }
 
 // Control and format characters, line and paragraph separators, and everything Unicode says to ignore.
-// Tab and line feed are the exceptions. A superset of the reviewer's UNSAFE_CHARS (tools/pr-review/types.ts).
+// Tab and line feed are the exceptions. A superset of the reviewer's UNSAFE_CHARS (tools/pr-review/types.ts in agent-harness-core).
 const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
 export function stripHidden(text: string): string {
   return text.replace(HIDDEN, (c) => (c === "\t" || c === "\n" ? c : ""));
 }
+// Private use, the blank braille pattern and every space but the plain one look like nothing or like something else.
+// stripHidden leaves them in, because text that lost a space would join two words.
+const ODD = /[\p{Co}\u2800]|(?! )\p{Zs}/u;
 export function hasHiddenCharacter(line: string): boolean {
-  return stripHidden(line) !== line;
+  return stripHidden(line) !== line || ODD.test(line);
 }
 
 export function* addedLines(diff: string): Generator<string> {

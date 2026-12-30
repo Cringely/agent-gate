@@ -61,6 +61,8 @@ test.each([
   ["a new file under a check folder", () => gate(patchOf([{ path: "test/helper.ts", content: "x\n" }]), { checkFiles: ["test/"] }), "check-file-changed"],
   ["a new file that would load in place of a check file", () => gate(patchOf([{ path: "test/check.test.tsx", content: "x\n" }])), "check-file-changed"],
   ["a hidden character in an added line", () => gate(patchOf([{ path: "docs/a.md", content: `a${String.fromCodePoint(0x202e)}b\n` }])), "hidden-character"],
+  ["a private-use character in an added line", () => gate(patchOf([{ path: "docs/a.md", content: `a${String.fromCodePoint(0xe0b0)}b\n` }])), "hidden-character"],
+  ["a space in an added line that is not the plain one", () => gate(patchOf([{ path: "docs/a.md", content: `a${String.fromCodePoint(0xa0)}b\n` }])), "hidden-character"],
   ["a carriage return in an added line", () => gate(patchOf([{ path: "docs/a.md", content: "one\r\n" }])), "hidden-character"],
   ["more than 100 files", () => gate(patchOf(Array.from({ length: 101 }, (_, i) => ({ path: `docs/f${i}.md`, content: "x\n" })))), "file-count"],
   ["a change over the reviewer's limit", () => gate(patchOf([{ path: "docs/big.md", content: "line\n".repeat(50) }]), { maxDiffBytes: 200 }), "patch-size"],
