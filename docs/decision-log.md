@@ -322,6 +322,7 @@ One entry per consequential choice, written when the choice is made. Entries nam
 
 - Choice: `start` refuses with `task-invalid` when the id, the title, the reason, the prompt, the command or a check file holds a listed term or a token of a known form. `runner.log` says that much and not the word.
 - Why: the worker and the model provider get the whole task, and its title, reason and command become public later. Nothing looked at any of it before.
+- Choice: each text is searched as it is and once more with one plain blank for any white space and wide letters made plain. A term of several words would otherwise pass when a line break stands in it.
 - Choice: a term list that cannot be read refuses with `config-invalid`, because a check that finds nothing would look like a clean task.
 - Rejected: a look for the listed names and emails as well. The operator's git hooks do that for the pushed commit, whose message is the title, and this would be a second reader of their identity file. No git hook sees the text of the pull request, where the reason stands, so the change that adds `publish` has to look for them there itself, before it pushes. A code of its own, because the list of codes is fixed.
 - Drafted by: coordinator. Decided by: coordinator for the refusal, worker agent for the log line and the code of a missing list, as reversible defaults the operator may overturn.

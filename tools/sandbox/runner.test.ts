@@ -222,11 +222,17 @@ describe("start", () => {
     ["title", (title) => ({ title })], ["reason", (why) => ({ why })], ["prompt", (prompt) => ({ prompt: `Do this:${LF}${prompt}${LF}and no more.` })],
     ["command", (word) => ({ check: { ...task.check, command: ["bun", "test", word] } })], ["check files", (file) => ({ check: { ...task.check, files: [...task.check.files, file] } })],
   ];
+  const wide = (words: string) => words.replace(/[a-z0-9]/gi, (c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0));
+  const between = (blank: string) => TERM.split(" ").join(blank);
   const split = (words: string) => words.replace("a", `a${String.fromCharCode(0x200b)}`);
   test.each(fields.flatMap(([field, put]): [string, string, Partial<Task>][] => [
     ["a listed term", field, put(`the ${TERM} here`)], ["a listed term in capitals", field, put(TERM.toUpperCase())], ["a token", field, put(TOKEN)],
     ["a term split by a hidden character", field, put(split(TERM))], ["a token split by a hidden character", field, put(split(TOKEN))],
+    ["a term split by a line break", field, put(between(LF))], ["a term split by a Windows line break", field, put(between(CR + LF))], ["a term split by a tab", field, put(between("\t"))],
+    ["a term split by two blanks", field, put(between("  "))], ["a term in wide letters", field, put(wide(TERM))], ["a token in wide letters", field, put(wide(TOKEN))],
   ]).concat([
+    // Found only in the text as it is, because the plain form has no line ends.
+    ["the first line of a private key", "prompt", { prompt: `${"-".repeat(5)}BEGIN PRIVATE KEY${"-".repeat(5)}${LF}and more` }],
     ["a term in one word", "id", { id: "the-quagmire-1" }], ["a term over two words", "command", { check: { ...task.check, command: ["echo", ...TERM.split(" ")] } }],
   ]))("%s in the %s refuses before anything is asked or saved, and the answer names neither", async (_name, _field, change) => {
     // A check file that the commit does not have refuses with the same code, so here it has every one.

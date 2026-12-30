@@ -11,7 +11,7 @@ import { agentSeconds, type Borrowed, type SandboxConfig } from "./config";
 import { SandboxError, SandboxRefusal } from "./errors";
 import { checkCommit, hasHiddenCharacter, stripHidden } from "./gate/gate";
 import { filesHash } from "./files";
-import { childEnv, containsTerm, holdsToken, loadTerms } from "./guard";
+import { childEnv, containsTerm, holdsToken, loadTerms, plain } from "./guard";
 import { hasRepeatedKey, hasShape, type Test } from "./json";
 import type { CoordinatorLine } from "./line";
 import { runBounded } from "./proc";
@@ -193,7 +193,8 @@ function refusePrivate(d: Deps, before: RunRecord | null, { id, title, why, prom
   // A blank or hidden character around a term must not hide the bare word.
   const terms = list.terms.map((term) => stripHidden(term).trim());
   // The pull request shows the command as one text.
-  if (![id, title, why, prompt, check.command.join(" "), ...check.files].some((text) => holdsToken(text) || terms.some((term) => containsTerm(text, term)))) return;
+  const texts = [id, title, why, prompt, check.command.join(" "), ...check.files].flatMap((text) => [text, plain(text)]);
+  if (!texts.some((text) => holdsToken(text) || terms.some((term) => containsTerm(text, term)))) return;
   log(d, before, "the task holds a listed term or a token");
   throw new SandboxRefusal("task-invalid");
 }
