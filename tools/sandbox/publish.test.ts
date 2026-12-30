@@ -425,6 +425,7 @@ describe("the body", () => {
     expect(body).toContain(`${LF}Docs: README updated: see its part of the diff${LF}`); expect(body).not.toContain("still accurate");
     expect(body).toContain("Before the change it also passed."); expect(body).not.toContain("Closes");
     expect(buildBody(task, gate({ "README.md": false }), null)).toContain("Before the change it was not measured.");
+    expect(buildBody(task, gate({ "README.md": false }), null, true)).toContain("Before this round, on the pull request's last commit, it was not measured.");
   });
 });
 

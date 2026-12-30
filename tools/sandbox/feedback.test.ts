@@ -300,7 +300,7 @@ describe("a whole second round", () => {
     return git(dir, "rev-parse", "HEAD");
   }
 
-  let dir: string, clone: string, far: string, state: string, base: string, store: Store, d: Deps, tools: PublishTools, sent: Map<string, Uint8Array>, edits: Record<string, string>, made: string[][], opened: number;
+  let dir: string, clone: string, far: string, state: string, base: string, store: Store, d: Deps, tools: PublishTools, sent: Map<string, Uint8Array>, edits: Record<string, string>, made: string[][], bodies: string[], opened: number, checkBefore: number;
   beforeEach(async () => {
     dir = mkdtempSync(join(root, "case-")); clone = join(dir, "clone"); far = join(dir, "far.git"); state = join(dir, "state");
     const home = join(dir, "home"), hooks = join(clone, "core", "claude", "hooks");
@@ -314,7 +314,7 @@ describe("a whole second round", () => {
     writeFileSync(join(home, ".claude-account-identity.json"), JSON.stringify({ names: [OWNER], emails: [] }));
     writeFileSync(join(dir, "terms.json"), JSON.stringify({ terms: ["moonflower annex"] }));
 
-    store = Store.open(state); sent = new Map(); made = []; opened = 0;
+    store = Store.open(state); sent = new Map(); made = []; bodies = []; opened = 0; checkBefore = 1;
     const config = { ...structuredClone(example), agent: { ...example.agent, model: "claude-opus-5-6" }, paths: { stateDir: state, publishHome: dir } } as unknown as SandboxConfig;
     const borrowed: Borrowed = { owner: { gitName: "Fixture Owner", gitEmail: "owner@example.invalid", ghUser: "fixture-owner" }, toolClone: clone, termsFile: join(dir, "terms.json"), hubConfig: "", maxDiffBytes: 5000, requiredChecks: ["test"], botUserId: BOT };
     let lease: LeaseStatus = { state: "closed", run: null, reason: "never-opened", cutOff: false, succeeded: 0, refused: 0, errors: 0, spentMicroUsd: 0, minutesLeft: 0 }, results: Record<string, Uint8Array> = {};
@@ -330,7 +330,7 @@ describe("a whole second round", () => {
         git(at, "init", "-q"); commit(at, {}); write(at, edits); git(at, "add", "-A");
         const say = (words: string) => new TextEncoder().encode(words);
         results = { "patch.diff": gitEnd(at, "diff", "--cached", "--binary", "--full-index", "HEAD").stdout, "report.txt": say(ORDER), "check.log": say(ORDER),
-          "status.json": say(JSON.stringify({ version: 1, stage: "done", agentExit: 0, toolCalls: 3, toolDenied: 0, checkBefore: 1, check: 0 })) };
+          "status.json": say(JSON.stringify({ version: 1, stage: "done", agentExit: 0, toolCalls: 3, toolDenied: 0, checkBefore, check: 0 })) };
       },
     };
     d = { config, borrowed, store, remote, repo: openRepo(state, far), runDir: (run) => join(state, "runs", run), homeProbe: async () => "answered",
@@ -346,7 +346,7 @@ describe("a whole second round", () => {
         try { return await real.push(...args); } finally { for (const [name, value] of Object.entries(old)) if (value === undefined) delete process.env[name]; else process.env[name] = value; }
       },
       findPull: async () => opened === 0 ? null : { number: PR, head: git(far, "rev-parse", `refs/heads/${branch()}`) },
-      publishTool: async (args) => { made.push(args); opened = 1; return { code: 0, stdout: ORDER }; },
+      publishTool: async (args) => { made.push(args); bodies.push(readFileSync(args[args.indexOf("--body-file") + 1]!, "utf8")); opened = 1; return { code: 0, stdout: ORDER }; },
     };
   });
   afterEach(() => store.close());
@@ -395,6 +395,17 @@ describe("a whole second round", () => {
     expect(lines).toHaveLength(7); expect(printed).toEqual([]);
     const logs = readdirSync(state, { recursive: true }).map(String).filter((name) => name.endsWith("runner.log")).map((name) => readFileSync(join(state, name), "utf8"));
     for (const words of [...lines, ...logs, JSON.stringify(made)]) expect(words).not.toContain("IGNORE");
+  });
+  test("the text of a later round says that the check before it ran on the pull request's last commit", async () => {
+    edits = { [NEW]: `new${LF}` };
+    await start(d, task, null); expect((await collect(d)).checkBefore).toBe("fail"); await published();
+    github.pull = { state: "open", head: { sha: store.read().run!.commit } };
+    // The first round made the check pass, so it passes at the start of the second. On the base it still fails.
+    edits = { "docs/a.md": `two${LF}` }; checkBefore = 0;
+    await start(d, task, PR); expect((await collect(d)).checkBefore).toBe("pass"); await published();
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]).toContain("Before the change it failed."); expect(bodies[0]).not.toContain("last commit");
+    expect(bodies[1]).toContain("Before this round, on the pull request's last commit, it also passed."); expect(bodies[1]).not.toContain("Before the change");
   });
   test("one whose pull request was closed never touches the worker, and one that is closed during the run never reaches the branch", async () => {
     edits = { [NEW]: `new${LF}` };

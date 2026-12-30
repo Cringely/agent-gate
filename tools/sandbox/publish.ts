@@ -37,12 +37,13 @@ const ABOUT_THE_CHANGE: readonly Code[] = ["secret", "identity", "term", "attrib
 const BEFORE = { fail: "failed", pass: "also passed", unknown: "was not measured" };
 
 // Written from the task and from numbers. Nothing the worker chose goes in, not even a file's name.
-export function buildBody(task: Task, gate: Extract<GateResult, { ok: true }>, checkBefore: "pass" | "fail" | null): string {
+// In a later round the worker starts from the pull request's last commit, so what the check said before says nothing about the base.
+export function buildBody(task: Task, gate: Extract<GateResult, { ok: true }>, checkBefore: "pass" | "fail" | null, isLaterRound = false): string {
   const added = gate.files.filter((file) => file.isNew).length;
   return [
     task.why, "",
     "**Changed**", `- ${gate.files.length - added} files changed, ${added} new`, "",
-    "**Tested**", `- \`${task.check.command.join(" ")}\` passed in the sandbox after the change. Before the change it ${BEFORE[checkBefore ?? "unknown"]}. CI runs the suites again.`, "",
+    "**Tested**", `- \`${task.check.command.join(" ")}\` passed in the sandbox after the change. ${isLaterRound ? "Before this round, on the pull request's last commit," : "Before the change"} it ${BEFORE[checkBefore ?? "unknown"]}. CI runs the suites again.`, "",
     "**Known gaps**", "- Written by an unattended agent. No person has read the change.", "",
     ...(task.closes.length === 0 ? [] : [...task.closes.map((issue) => `Closes #${issue}`), ""]),
     // The two forms that agent-harness-core's CONTRIBUTING.md allows here.
@@ -140,7 +141,7 @@ async function prepare(d: Deps, tools: PublishTools, found: RunRecord, task: Tas
   run = { ...run, gate: { changed: old.length, added: gate.files.length - old.length, diffBytes: gate.diffBytes, paths: old } };
   save(d, run);
 
-  const body = buildBody(task, gate, run.checkBefore);
+  const body = buildBody(task, gate, run.checkBefore, run.onto !== run.base);
   let commit: string;
   try {
     ({ commit } = await tools.checks({

@@ -443,3 +443,10 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Assumed: 300,000 bytes fit beside the task and the tools. Nobody has counted the tokens of a real log.
 - Rejected: a smaller limit for each log, because one failed job is the usual case and the end of its log is what the agent needs.
 - Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: what a later round says about the check before it (agent-harness-core #236)
+
+- Choice: in a later round the text of the pull request says that the check before the round ran on the pull request's last commit. A first round still says "Before the change".
+- Why: a later round starts from that commit and not from the base. The check normally passes there, so the text of the whole change claimed that its check had passed all along.
+- Rejected: keeping the answer of the first round, because the store holds no field for it and the text is about the last run. Running the check on the base in every round, because that costs up to one more check limit out of the lease.
+- Drafted by: coordinator. Decided by: coordinator for the outcome, worker agent for the wording, as reversible defaults the operator may overturn.
