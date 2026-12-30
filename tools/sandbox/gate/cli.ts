@@ -7,8 +7,11 @@ import { hasRepeatedKey, isRecord } from "../json";
 import { GATE_CODES, pathProblem, runGate, type GateFile, type GateInput, type GateResult } from "./gate";
 import refused from "./refused.json";
 
+// Room for about 300 check files with names of 200 characters, and an end to a first line that never ends.
 const HEADER_BYTES = 65_536;
+// The longest true answer, 100 files with names of 200 characters, has about 23 KB. More would only fill the caller's memory.
 const ANSWER_BYTES = 1_048_576;
+// A patch of 100 files and 500 KB took just over a second on Windows. The rest is room for a slow machine, not for a git that hangs.
 const LIMIT_MS = 60_000;
 
 const isId = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{40}$/.test(v);
@@ -89,7 +92,8 @@ export async function askGate(command: string[], input: GateInput, patch: Uint8A
   try {
     const child = Bun.spawn(command, {
       cwd: dir,
-      // Named one by one, so a token in this process cannot reach the one that reads the patch.
+      // Named one by one, so the child does not inherit a token. That is all the separation there is: it runs as the same
+      // user, so code that a patch got to run in git could still read this process or a stored login. See the README.
       env: { PATH: process.env.PATH ?? "", SYSTEMROOT: process.env.SYSTEMROOT ?? "", TMPDIR: dir, TEMP: dir, TMP: dir },
       stdin: Buffer.concat([Buffer.from(`${JSON.stringify(input)}\n`), patch]),
       stdout: "pipe", stderr: "ignore",

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,6 +34,13 @@ test("a good patch and a refused one get their answers through the child", async
   expect(good.tree).toMatch(/^[0-9a-f]{40}$/);
   expect(await runGateChild({ ...input, checkFiles: ["docs/"] }, edit("two"))).toEqual({ ok: false, code: "check-file-changed" });
   expect(await runGateChild(input, new Uint8Array())).toEqual({ ok: false, code: "empty-patch" });
+});
+test("the child gets 60 seconds and 1 MiB for its answer", async () => {
+  const spawn = spyOn(Bun, "spawn");
+  try {
+    expect(await runGateChild(input, new Uint8Array())).toEqual({ ok: false, code: "empty-patch" });
+    expect(spawn.mock.calls.map((call) => call[1])).toMatchObject([{ timeout: 60_000, killSignal: "SIGKILL", maxBuffer: 1_048_576 }]);
+  } finally { spawn.mockRestore(); }
 });
 test("a patch far over the limit is refused by its size, though the child stops reading", async () => {
   expect(await runGateChild({ ...input, maxDiffBytes: 1000 }, new Uint8Array(20_000_000).fill(0x61))).toEqual({ ok: false, code: "patch-size" });

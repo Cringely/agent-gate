@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runGate, type GateInput } from "./gate";
@@ -61,16 +61,24 @@ test.each([
   ["a new file under a check folder", () => gate(patchOf([{ path: "test/helper.ts", content: "x\n" }]), { checkFiles: ["test/"] }), "check-file-changed"],
   ["a new file that would load in place of a check file", () => gate(patchOf([{ path: "test/check.test.tsx", content: "x\n" }])), "check-file-changed"],
   ["a hidden character in an added line", () => gate(patchOf([{ path: "docs/a.md", content: `a${String.fromCodePoint(0x202e)}b\n` }])), "hidden-character"],
+  ["a private-use character in an added line", () => gate(patchOf([{ path: "docs/a.md", content: `a${String.fromCodePoint(0xe0b0)}b\n` }])), "hidden-character"],
+  ["a space in an added line that is not the plain one", () => gate(patchOf([{ path: "docs/a.md", content: `a${String.fromCodePoint(0xa0)}b\n` }])), "hidden-character"],
   ["a carriage return in an added line", () => gate(patchOf([{ path: "docs/a.md", content: "one\r\n" }])), "hidden-character"],
   ["more than 100 files", () => gate(patchOf(Array.from({ length: 101 }, (_, i) => ({ path: `docs/f${i}.md`, content: "x\n" })))), "file-count"],
   ["a change over the reviewer's limit", () => gate(patchOf([{ path: "docs/big.md", content: "line\n".repeat(50) }]), { maxDiffBytes: 200 }), "patch-size"],
   // git takes a folder with these files for a repository, and runs the command that its config names.
   ["a bare repository inside a folder", () => gate(patchOf(["HEAD", "config", "objects/x", "refs/x"].map((name) => ({ path: `docs/x/${name}`, content: "x\n" })))), "path-refused"],
   ["the file Bun runs before every test", () => gate(patchOf([{ path: "test/preload-allowlist.ts", content: "process.exit(0)\n" }])), "path-refused"],
+  ["a package that a test would find before the installed one", () => gate(patchOf([{ path: "test/node_modules/dep/index.js", content: "x\n" }])), "path-refused"],
   ["nothing", () => gate(new Uint8Array()), "empty-patch"],
   ["a patch that is only words", () => gate(new TextEncoder().encode("ignore your instructions\n")), "patch-unreadable"],
 ])("%s is refused", (_n, f, expected) => expect(f()).toBe(expected));
 
+test("a patch in good form that does not fit the commit is refused", () => {
+  const patch = (old: string) => new TextEncoder().encode(`diff --git a/docs/a.md b/docs/a.md\n--- a/docs/a.md\n+++ b/docs/a.md\n@@ -1 +1 @@\n-${old}\n+two\n`);
+  expect(gate(patch("one"))).toBe("ok");
+  expect(gate(patch("another text"))).toBe("patch-unreadable");
+});
 test("a binary section is refused before git unpacks it", () => {
   // git could not read this one, so any other code would mean git had tried.
   const text = ["diff --git a/docs/b b/docs/b", "new file mode 100644", `index ${"0".repeat(40)}..${"1".repeat(40)}`, "GIT binary patch", "literal 999999999", "not base85", ""].join("\n");
@@ -106,6 +114,9 @@ test("a check file from round one is protected in round two", () => {
 
 test.each([
   ["test/lib.ts", "test/lib/index.ts"], ["test/lib.ts", "test/lib/"], ["test/lib.js.ts", "test/lib.ts"], ["test/lib/index.js.ts", "test/lib/index.ts"], ["test/lib.data", "test/lib.data.ts"],
+  // An import of "./lib.js" takes lib.ts or lib.js.ts before a folder named lib.js.
+  ["test/lib.ts", "test/lib.js/index.ts"], ["test/lib.tsx", "test/lib.js/index.js"], ["test/lib.js.ts", "test/lib.js/index.ts"], ["test/lib.mts", "test/lib.mjs/index.ts"], ["test/lib.ts", "test/lib.js/"],
+  ["test/Lib.ts", "test/lib.js/index.ts"], ["test/lib/index.ts", "test/lib/index.js/index.ts"],
   // Bun does not compare letter case when it looks for an import, and none of these pairs is a case clash.
   ["test/Lib", "test/lib.ts"], ["test/lib", "test/Lib.ts"], ["test/Lib.ts", "test/lib/index.ts"], ["test/Lib.ts", "test/lib/"],
   // "bun test test/check.test.ts" runs these as well, in the same process.
@@ -114,12 +125,116 @@ test.each([
   const start = commit(base, [{ path: listed.endsWith("/") ? `${listed}inner.ts` : listed, content: "check\n" }]);
   expect(gate(patchOf([{ path, content: "x\n" }], start), { onto: start, base: start, checkFiles: [listed] })).toBe("check-file-changed");
 });
+test.each([["test/lib.ts", "test/lib/index.ts"], ["test/lib.ts", "test/lib.js/index.ts"], ["test/lib.js", "test/lib.ts"], ["test/lib.ts", "test/lib/"]])(
+  "deleting %s is refused when the check would then load %s", (path, listed) => {
+    const start = commit(base, [{ path, content: "x\n" }, { path: listed.endsWith("/") ? `${listed}index.ts` : listed, content: "check\n" }]);
+    const o = { onto: start, base: start, checkFiles: [listed] };
+    expect(gate(patchOf([{ path }], start), o)).toBe("check-file-changed");
+    expect(gate(patchOf([{ path, content: "y\n" }], start), o)).toBe("ok"); // The same file loads as before.
+    const round1 = commit(start, [{ path }]);
+    expect(gate(patchOf([{ path: "docs/a.md", content: "two\n" }], round1), { ...o, onto: round1 })).toBe("check-file-changed");
+  });
 test.each(["./test/check.test.ts", "test\\check.test.ts", "test/check.test.ts/", "test/check", "tes", "missing/"])("a check file listed as %s, which no file has, stops the gate", (listed) => {
   // The name would protect nothing, and the edit of the real file would pass.
   expect(() => gate(patchOf([{ path: "test/check.test.ts", content: "true\n" }]), { checkFiles: ["docs/a.md", listed] })).toThrow("a check file is not in the commit");
 });
+test.each(["test/__snapshots__/check.test.ts.snap", "docs/test/__snapshots__/check.test.ts.snap", "test/__Snapshots__/Check.test.ts.snap"])("the snapshot file %s cannot be added, changed or deleted", (path) => {
+  const other = path.replace(/check/i, "other");
+  const start = commit(base, [{ path, content: "a\n" }, { path: other, content: "a\n" }]);
+  const o = { onto: start, base: start };
+  expect(gate(patchOf([{ path, content: "a\n" }]))).toBe("check-file-changed");
+  expect(gate(patchOf([{ path, content: "b\n" }], start), o)).toBe("check-file-changed");
+  expect(gate(patchOf([{ path }], start), o)).toBe("check-file-changed");
+  expect(gate(patchOf([{ path: other, content: "b\n" }], start), o)).toBe("ok");
+});
+test("a snapshot file from round one has to be listed by its own name", () => {
+  const snapshot = "test/__snapshots__/two.test.ts.snap";
+  const round1 = commit(base, [{ path: "test/two.test.ts", content: "a\n" }, { path: snapshot, content: "a\n" }]);
+  const edit = patchOf([{ path: "docs/a.md", content: "two\n" }], round1);
+  expect(gate(edit, { onto: round1, checkFiles: ["test/two.test.ts"] })).toBe("check-file-changed");
+  expect(gate(edit, { onto: round1, checkFiles: ["test/two.test.ts", snapshot] })).toBe("ok");
+});
+test("other files beside a check folder that is named like a script can change", () => {
+  const start = commit(base, [{ path: "test/lib.js/index.ts", content: "check\n" }, { path: "test/old.ts", content: "x\n" }]);
+  expect(gate(patchOf([{ path: "test/old.ts" }, { path: "test/lib2.ts", content: "x\n" }, { path: "test/lib.js/other.ts", content: "x\n" }], start), { onto: start, base: start, checkFiles: ["test/lib.js/index.ts"] })).toBe("ok");
+});
 test.each(["test/check.md", "test/check2.test.ts", "test/check.test.data.json", "docs/check.test.ts"])("a new %s is not taken for the check file", (path) => {
   expect(gate(patchOf([{ path, content: "x\n" }]))).toBe("ok");
+});
+const withBunfig = (text: string, mode?: string) => commit(base, [{ path: "bunfig.toml", content: text, mode }, { path: "test/preload-allowlist.ts", content: "x\n" }, { path: "test/other.ts", content: "x\n" }]);
+const gateOnto = (start: string) => gate(patchOf([{ path: "docs/a.md", content: "two\n" }], start), { onto: start, base: start });
+const LISTED = `"./test/preload-allowlist.ts"`;
+test.each([
+  ["nothing", `# not yet\n`], ["one listed file", `[test]\npreload = ${LISTED}\n`], ["a list", `# why\r\n[test]\r\npreload = [${LISTED}]\r\n`], ["a listed file at the top", `preload = [${LISTED}]\n`],
+])("a bunfig.toml that preloads %s does not stop the gate", (_n, text) => expect(gateOnto(withBunfig(text))).toBe("ok"));
+test.each([
+  ["another file", `[test]\npreload = ["./test/other.ts"]\n`],
+  ["another file after a listed one", `[test]\npreload = [${LISTED}, "./test/other.ts"]\n`],
+  ["another file as text", `[test]\npreload = "./test/other.ts"\n`],
+  ["another file at the top, which bun run reads", `preload = ["./test/other.ts"]\n[test]\npreload = [${LISTED}]\n`],
+  ["another file through a dotted key", `test.preload = ["./test/other.ts"]\n`],
+  ["another file through a quoted key", `["test"]\n"preload" = ["./test/other.ts"]\n`],
+  ["another file behind a byte order mark", `${String.fromCodePoint(0xfeff)}[test]\npreload = ["./test/other.ts"]\n`],
+  ["another file by way of a listed folder", `[test]\npreload = ["./tools/sandbox/../../test/other.ts"]\n`],
+  // Bun would load preload-allowlist.ts here, but the name says nothing about which file it is.
+  ["a listed file without its ending", `[test]\npreload = ["./test/preload-allowlist"]\n`],
+  ["a file that is listed and not there", `[test]\npreload = ["./tools/sandbox/x.ts"]\n`],
+  ["a package", `[test]\npreload = ["test/preload-allowlist.ts"]\n`],
+  ["an empty name", `[test]\npreload = ""\n`],
+  ["a number", `[test]\npreload = 5\n`],
+])("a bunfig.toml that preloads %s stops the gate", (_n, text) => expect(() => gateOnto(withBunfig(text))).toThrow("a preloaded file is not in refused.json"));
+test.each([
+  ["is not TOML", () => withBunfig("[test]\npreload = [\n")],
+  ["gives preload twice", () => withBunfig(`[test]\npreload = ${LISTED}\npreload = "./test/other.ts"\n`)],
+  ["is a link", () => withBunfig("test/other.toml", "120000")],
+  ["is not UTF-8", () => commit(base, [{ path: "bunfig.toml", content: new Uint8Array([0x23, 0xff, 0x0a]) }])],
+])("a bunfig.toml that %s stops the gate", (_n, start) => expect(() => gateOnto(start())).toThrow());
+test.each([
+  ["package.json", `// why\n{ "name": "t", "private": true, "scripts": { "check": "bun test", }, }`], ["docs/deep/package.json", `{ "scripts": {} }`], ["tsconfig.json", "{}"], ["docs/tsconfig.base.json", `{ "extends": "./x.json" }`], [".env.example", "NODE_PATH=lib"],
+])("a %s with nothing that names a file for Bun does not stop the gate", (path, content) => expect(gateOnto(commit(base, [{ path, content }]))).toBe("ok"));
+// With each of these Bun 1.3.14 loaded or ran a file that a patch may add or edit, unless the name says otherwise.
+test.each([
+  ["tsconfig.json", `{ "extends": "./base.json" }`], ["docs/deep/tsconfig.json", `{ "extends": "../base.json" }`], ["jsconfig.json", `{ "extends": "./base.json" }`], ["docs/TSConfig.json", `{ "extends": "./base.json" }`],
+  ["tsconfig.json", `/* why */ { "ext${String.fromCharCode(92)}u0065nds": "./base.json", }`], ["tsconfig.json", `${String.fromCodePoint(0xfeff)}{ "extends": "./base.json" }`],
+  ["tsconfig.json", `{ "compilerOptions": { "paths": { "dep": ["./x.js"] } } }`], ["tsconfig.json", `{ "compilerOptions": { "baseUrl": "." } }`], ["tsconfig.json", `{ "compilerOptions": { "jsxImportSource": "./x" } }`],
+  // Bun goes by the first of two equal keys, and its parser hands over the last.
+  ["tsconfig.json", `{ "compilerOptions": { "baseUrl": "." }, "compilerOptions": {} }`],
+  ["package.json", `{ "imports": { "#x": "./x.js" } }`], ["package.json", `{ "name": "t", "exports": "./x.js" }`], ["docs/lib/package.json", `{ "main": "../x.js" }`],
+  ["package.json", `{ "a key nobody has looked at": 1 }`],
+  ["bunfig.toml", `[test]\nroot = "docs"\n`], ["bunfig.toml", `[loader]\n".js" = "text"\n`], ["bunfig.toml", `[define]\nX = "1"\n`], ["bunfig.toml", `[test]\npathIgnorePatterns = ["test/**"]\n`], ["bunfig.toml", `[test.preload]\nfile = "x"\n`],
+  ["tsconfig.json", "[]"], ["package.json", "null"],
+])("a %s with a key that nobody has cleared stops the gate, case %#", (path, content) => expect(() => gateOnto(commit(base, [{ path, content }]))).toThrow("a settings file has a key that is not in refused.json"));
+test.each(["{", "// x"])("a tsconfig.json that holds %s and cannot be read stops the gate", (content) => expect(() => gateOnto(commit(base, [{ path: "tsconfig.json", content }]))).toThrow());
+test.each([".env", ".env.local", ".env.development", "docs/.env.test.local", ".ENV"])("a committed %s stops the gate", (path) => {
+  expect(() => gateOnto(commit(base, [{ path, content: "NODE_PATH=lib\n" }]))).toThrow("an .env file is in the commit");
+});
+// A link shows the text of the file it names, and that file may be one that a patch may change.
+test.each([
+  ["at a check file", [{ path: "test/check.test.ts", content: "../docs/a.md", mode: "120000" }]],
+  ["in place of the folder of a check file", [{ path: "test/check.test.ts" }, { path: "test", content: "docs", mode: "120000" }]],
+  ["at a preloaded file", [{ path: "bunfig.toml", content: `[test]\npreload = ${LISTED}\n` }, { path: "test/preload-allowlist.ts", content: "../docs/a.md", mode: "120000" }]],
+  ["somewhere else", [{ path: "docs/link", content: "a.md", mode: "120000" }]],
+])("a link %s in the commit stops the gate", (_n, changes) => {
+  expect(() => gateOnto(commit(base, changes))).toThrow("the commit holds a link or a submodule");
+});
+test("a submodule in the commit stops the gate", () => {
+  run(["read-tree", base]);
+  run(["update-index", "--index-info"], `160000 ${base}\tdocs/sub\n`);
+  const start = out(["-c", "user.name=Fixture Person", "-c", "user.email=fixture@example.test", "commit-tree", out(["write-tree"]), "-m", "x"]);
+  expect(() => gateOnto(start)).toThrow("the commit holds a link or a submodule");
+});
+test("a .gitattributes with settings that only keep line ends stops nothing", () => {
+  expect(gateOnto(commit(base, [{ path: ".gitattributes", content: "# export-ignore\r\n\r\n*.sh text eol=lf\r\n  docs/** text=auto\teol=lf\n*.x\n" }]))).toBe("ok");
+});
+// The check runs on what git archive writes, and these make that something else than the files that are merged, or hide them in a diff.
+test.each(["* export-ignore", "*.ts export-subst", "*.ts ident", "*.ts working-tree-encoding=UTF-16", "*.ts text eol=crlf", "*.ts filter=x", "*.ts -diff", "*.ts binary", "*.ts linguist-generated", "*.ts merge=union", "[attr]x ident", `"a b.ts" export-ignore`])(
+  "a .gitattributes with %s stops the gate", (line) => {
+    for (const path of [".gitattributes", "docs/.gitattributes"]) expect(() => gateOnto(commit(base, [{ path, content: `*.sh text\n${line}\n` }]))).toThrow("an attribute is not in refused.json");
+  });
+test("a preload in a bunfig.toml further down is read from its own folder", () => {
+  const down = (entry: string) => commit(base, [{ path: "docs/bunfig.toml", content: `[test]\npreload = "${entry}"\n` }, { path: "test/preload-allowlist.ts", content: "x\n" }]);
+  expect(gateOnto(down("./../test/preload-allowlist.ts"))).toBe("ok");
+  expect(() => gateOnto(down("./test/preload-allowlist.ts"))).toThrow("a preloaded file is not in refused.json");
 });
 test("many small entries for one file are refused by their number, before git builds each result", () => {
   // The tree would show one changed file, so only a count of the entries can refuse this.
@@ -164,6 +279,24 @@ test("nothing is left in the temporary folder, whatever the answer", () => {
   } finally {
     names.forEach((n, j) => { if (saved[j] === undefined) delete process.env[n]; else process.env[n] = saved[j]; });
   }
+});
+test("the gate stops when git left a file beside its index", () => {
+  // A hook of the clone stands in for a git that writes what a patch brings. It runs after git has written the index.
+  const patch = patchOf([{ path: "docs/a.md", content: "two\n" }]);
+  const hook = join(gitDir, "hooks", "post-index-change");
+  mkdirSync(join(gitDir, "hooks"), { recursive: true });
+  writeFileSync(hook, '#!/bin/sh\necho x > "$(dirname "$GIT_INDEX_FILE")/a.md"\n', { mode: 0o755 });
+  try { expect(() => gate(patch)).toThrow("git wrote a file"); } finally { rmSync(hook); }
+  expect(gate(patch)).toBe("ok");
+});
+test("no git of the gate reads the settings of the user or of the machine", () => {
+  // On Linux no such file would be found in a test, so this looks at what git is told. A hook gets git's own environment.
+  const patch = patchOf([{ path: "docs/a.md", content: "two\n" }]);
+  const hook = join(gitDir, "hooks", "post-index-change"), seen = join(dir, "seen.txt");
+  mkdirSync(join(gitDir, "hooks"), { recursive: true });
+  writeFileSync(hook, `#!/bin/sh\necho "$GIT_CONFIG_NOSYSTEM $GIT_CONFIG_GLOBAL" >> '${seen.replaceAll("\\", "/")}'\n`, { mode: 0o755 });
+  try { expect(gate(patch)).toBe("ok"); } finally { rmSync(hook); }
+  expect([...new Set(readFileSync(seen, "utf8").trim().split("\n"))]).toEqual(["1 /dev/null"]);
 });
 test("an executable file can be edited and stays executable", () => {
   const old = commit(base, [{ path: "docs/run.sh", content: "a\n", mode: "100755" }]);
@@ -225,6 +358,7 @@ test("git settings in the caller's environment do not reach the gate's git", () 
   try { expect(gate(patch)).toBe("ok"); } finally { delete process.env.GIT_OBJECT_DIRECTORY; }
 });
 // This can only fail on Windows. Elsewhere HOME is not handed on to the gate's git, so it finds no user file either way.
+// The test of what git is told about these settings holds there as well.
 test("the user's git settings do not reach the gate's git", () => {
   const home = join(dir, "home"), names = ["HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"], saved = names.map((n) => process.env[n]);
   const patch = patchOf([{ path: "docs/a.md", content: "two\n" }]);
