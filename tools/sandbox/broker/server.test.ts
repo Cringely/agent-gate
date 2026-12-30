@@ -7,6 +7,7 @@ import { SERVER, brokerFetch, controlFetch, parseConfig, type BrokerOptions, typ
 
 const MODEL = Object.keys(RULES.models)[0]!;
 const ARGS = { run: "a".repeat(12), minutes: 60, budgetUsd: 1, maxInFlight: 2, maxFailures: 3 };
+const FILES = "0a".repeat(32);
 const SECRET = ["planted", "credential"].join("-");
 let provider: FakeProvider, lease: Lease, log: LogEntry[], untouched: boolean;
 beforeEach(() => { provider = new FakeProvider(); lease = new Lease(); log = []; untouched = false; });
@@ -119,11 +120,12 @@ test("an unexpected error answers 500 with nothing in it", async () => {
 });
 test("the control socket opens, reports and closes", async () => {
   untouched = true;
-  const control = controlFetch(lease, { kind: "api-key", ageDays: () => 3 });
+  const probe = { host: "192.0.2.9", port: 443 };
+  const control = controlFetch(lease, { kind: "api-key", ageDays: () => 3, files: FILES, probe: () => probe });
   const post = (path: string, body: object = {}) => control(new Request(`http://x/${path}`, { method: "POST", body: JSON.stringify(body) }));
   expect(await (await post("open", ARGS)).json()).toMatchObject({ state: "open" });
   expect((await post("open", ARGS)).status).toBe(409);
-  expect(await (await control(new Request("http://x/status"))).json()).toMatchObject({ state: "open", gatewayAgeDays: 3, kind: "api-key" });
+  expect(await (await control(new Request("http://x/status"))).json()).toMatchObject({ state: "open", gatewayAgeDays: 3, kind: "api-key", files: FILES, probe });
   expect(await (await post("close")).json()).toMatchObject({ state: "closed", reason: "runner" });
   expect((await post("reopen", ARGS)).status).toBe(404);
 });
@@ -283,7 +285,7 @@ test("a path the broker does not know is not written to the log", async () => {
 });
 test("a control request that is not JSON or has wrong values is refused and opens nothing", async () => {
   untouched = true;
-  const control = controlFetch(lease, { kind: "api-key", ageDays: () => 0 });
+  const control = controlFetch(lease, { kind: "api-key", ageDays: () => 0, files: FILES, probe: () => ({ host: "192.0.2.9", port: 443 }) });
   for (const body of ["{", "null", JSON.stringify({ ...ARGS, budgetUsd: 1000 })]) {
     const res = await control(new Request("http://x/open", { method: "POST", body }));
     expect(res.status).toBe(409); expect(await res.json()).toEqual({ error: "bad-request" });
@@ -309,10 +311,10 @@ test("what hostile bodies need while they are checked does not add up", async ()
   expect(Math.max(...seen)).toBeLessThan(1_500_000);
 });
 
-const CONFIG = { listen: "192.0.2.1", port: 8787, kind: "api-key", builtAt: "2026-12-29T00:00:00Z" };
+const CONFIG = { listen: "192.0.2.1", port: 8787, kind: "api-key", builtAt: "2026-12-29T00:00:00Z", files: FILES };
 test("a good gateway config is read, in either mode", () => {
   untouched = true;
-  expect(parseConfig(CONFIG, RULES)).toEqual({ listen: "192.0.2.1", port: 8787, kind: "api-key", builtAt: Date.parse(CONFIG.builtAt) });
+  expect(parseConfig(CONFIG, RULES)).toEqual({ listen: "192.0.2.1", port: 8787, kind: "api-key", builtAt: Date.parse(CONFIG.builtAt), files: FILES });
   expect(parseConfig({ ...CONFIG, kind: "subscription" }, RULES).kind).toBe("subscription");
   for (const listen of ["10.0.0.0", "::1", "2001:db8::", "::ffff:192.0.2.1"]) expect(parseConfig({ ...CONFIG, listen }, RULES).listen).toBe(listen);
 });
@@ -333,6 +335,8 @@ test.each([
   ["no build time", { ...CONFIG, builtAt: undefined }],
   ["a build time that is no time", { ...CONFIG, builtAt: "soon" }],
   ["a build time that is not text", { ...CONFIG, builtAt: 1 }],
+  ["no hash of its files", { ...CONFIG, files: undefined }],
+  ["a hash of its files that is none", { ...CONFIG, files: "" }],
 ])("a gateway config is refused: %s", (_, value) => {
   untouched = true;
   expect(() => parseConfig(value, RULES)).toThrow("config is not usable");

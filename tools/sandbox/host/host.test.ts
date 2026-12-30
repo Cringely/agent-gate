@@ -62,6 +62,25 @@ test.each(["0.0.0.0", "0.0.0.0/0", "192.0.2.0/24", "192.0.2.256", "example", "::
 test.each(["", "0", "x", "9 02", "-1", "902:"])("render refuses %p where a number belongs", (value) => {
   for (const name of ["WORKER_ID", "BROKER_PORT", "SBX_PREFIX", "VLAN_TAG", "WORKER_DISK_GB"]) expect(() => render(`@${name}@`, { [name]: value })).toThrow(`${name} has a value that is not allowed`);
 });
+test.each(["nic0", "enp2s0f1np1", "eno1.30", ""])("render takes %p for the router's card", (value) => expect(render("@ROUTER_CARD@", { ROUTER_CARD: value })).toBe(value));
+test.each(["nic0 nic1", "nic0,nic1", "*", "-nic0", "x".repeat(16), "nic0/1"])("render refuses %p for the router's card", (value) => expect(() => render("@ROUTER_CARD@", { ROUTER_CARD: value })).toThrow("ROUTER_CARD has a value that is not allowed"));
+test.each(["router.example", "0.0.0.0", "127.0.0.1", "224.0.0.1", "255.255.255.255", "2001:db8::9"])("render refuses %s for the device to probe, although no template holds it", (value) =>
+  expect(() => renderAll({ ...VALUES, PROBE_HOST: value })).toThrow("PROBE_HOST has a value that is not allowed"));
+// The home network of the example is 192.0.2.0/24. A router between the gateway and the device could be what drops the call.
+const NOT_THERE = "PROBE_HOST is not another device in the home network";
+test.each<[string, Record<string, string>]>([
+  ["in another network", { PROBE_HOST: "198.51.100.9" }], ["just past the network", { PROBE_HOST: "192.0.3.1" }], ["just past a smaller network", { HOME_PREFIX: "28", PROBE_HOST: "192.0.2.17" }],
+  ["that is the network", { PROBE_HOST: "192.0.2.0" }], ["that is everybody in the network", { PROBE_HOST: "192.0.2.255" }], ["that is everybody in a smaller one", { HOME_PREFIX: "28", PROBE_HOST: "192.0.2.15" }],
+  ["that is the gateway", { PROBE_HOST: VALUES.GATEWAY_HOME_IP! }], ["that is the worker while it is built", { PROBE_HOST: VALUES.BUILD_IP! }], ["that is the workstation", { PROBE_HOST: VALUES.WORKSTATION! }],
+  ["in a network without room for one", { HOME_PREFIX: "31" }], ["in a network of a length that no network has", { HOME_PREFIX: "33" }],
+])("render refuses a device to probe %s", (_what, change) => expect(() => renderAll({ ...VALUES, ...change })).toThrow(NOT_THERE));
+test("render takes the first and the last device of the network, and one in a wide network", () => {
+  for (const change of [{ PROBE_HOST: "192.0.2.1" }, { PROBE_HOST: "192.0.2.254" }, { HOME_PREFIX: "28", PROBE_HOST: "192.0.2.14" }, { HOME_PREFIX: "16", PROBE_HOST: "192.0.200.0" }]) expect(() => renderAll({ ...VALUES, ...change })).not.toThrow();
+});
+test.each(["PROBE_HOST", "HOME_PREFIX", "GATEWAY_HOME_IP", "BUILD_IP", "WORKSTATION"])("render refuses a host.env without %s", (name) => {
+  const { [name]: _, ...rest } = VALUES;
+  expect(() => renderAll(rest as Record<string, string>)).toThrow(`${name} has no value`);
+});
 test("host.env may have comments and Windows line ends, but no name twice", () => {
   expect(readValues("# x\r\nA=1 # one\r\n\r\nB=2\r\n")).toEqual({ A: "1", B: "2" });
   expect(() => readValues("A=1\nB=2\nA=3\n")).toThrow("A is there twice");
@@ -74,7 +93,7 @@ test.each([...templates, ...scripts])("%s renders with host.env.example", (name)
 test("host.env.example has the names of the plan and only documentation addresses", () => {
   expect(Object.keys(VALUES).sort()).toEqual(["HOME_BRIDGE", "SBX_BRIDGE", "VLAN_TAG", "NODE", "STORAGE", "SNIPPETS", "MACHINE", "NIC_MODEL", "GATEWAY_ID", "WORKER_ID",
     "GATEWAY_HOME_IP", "BUILD_IP", "HOME_PREFIX", "ROUTER", "GATEWAY_SBX_IP", "WORKER_IP", "SBX_PREFIX", "WORKSTATION", "RESOLVER", "BROKER_PORT",
-    "WORKER_DISK_GB", "PROBE_HOST", "PROBE_PORT", "RUNNER_USER", "RUNNER_TOKEN_NAME"].sort());
+    "WORKER_DISK_GB", "ROUTER_CARD", "PROBE_HOST", "PROBE_PORT", "RUNNER_USER", "RUNNER_TOKEN_NAME"].sort());
   for (const address of read("host.env.example").match(/\d+\.\d+\.\d+\.\d+/g)!) expect(address).toMatch(/^(192\.0\.2|198\.51\.100|203\.0\.113)\./);
 });
 test("a run of render.ts writes a new folder and never into an old one", () => {
@@ -150,10 +169,11 @@ test("the host drops what comes from the sandbox bridge and from the firewall br
   expect(nft.slice(0, 3)).toEqual(["table inet sandbox_host", "delete table inet sandbox_host", "table inet sandbox_host {"]);
   expect(nft.slice(nft.indexOf("chain input {"), nft.indexOf("chain forward {"))).toEqual(["chain input {", "type filter hook input priority -300; policy accept;",
     `iifname { "${b}", "fwbr${w}i0", "fwbr${g}i0", "fwbr${g}i1" } counter drop`, "}"]);
-  expect(nft.slice(nft.indexOf("chain forward {"), nft.indexOf("chain forward {") + 8)).toEqual(["chain forward {", "type filter hook forward priority -300; policy accept;",
+  expect(nft.slice(nft.indexOf("chain forward {"), nft.indexOf("chain forward {") + 11)).toEqual(["chain forward {", "type filter hook forward priority -300; policy accept;",
     `iifname "${b}" oifname != "${b}" counter drop`, `oifname "${b}" iifname != "${b}" counter drop`,
     // What a machine sends to the hardware address of its own firewall bridge, which the host would route.
-    ...[`fwbr${w}i0`, `fwbr${g}i0`, `fwbr${g}i1`].map((c) => `iifname "${c}" oifname != "${c}" counter drop`), "}"]);
+    ...[`fwbr${w}i0`, `fwbr${g}i0`, `fwbr${g}i1`].map((c) => `iifname "${c}" oifname != "${c}" counter drop`),
+    ...[`fwbr${w}i0`, `fwbr${g}i0`, `fwbr${g}i1`].map((c) => `oifname "${c}" iifname != "${c}" counter drop`), "}"]);
 });
 test.skipIf(process.platform !== "linux" || Bun.which("nft") === null || process.getuid!() !== 0)("nft can read the file", () => {
   const at = folder({ "x.nft": FILES["sandbox-host.nft"]! });
@@ -196,7 +216,8 @@ qm() { case "$1" in
 esac; }
 readlink() { case "$1" in "$proc/41/exe") echo "${o.exe ?? "/usr/bin/qemu-system-x86_64"}" ;; "$proc/42/exe") echo 'x (deleted)' ;; esac; }
 uname() { echo ${o.kernel ?? "6.17.2-1-pve"}; }
-ifquery() { echo 'iface x 192.0.2.1'; return ${o.drift ?? 0}; }
+ifquery() { [ "$*" = "--check -a" ] || return 2; ${o.drift ? `cat "$at/drift"; ${o.drift}` : "echo 'iface x 192.0.2.1'"}; }
+ip() { cat > /dev/null; case "$*" in "-6 -o addr show dev nic0" | "-6 -o addr show dev ") cat "$at/nic0" ;; "-6 -o addr show dev nic1") cat "$at/nic1" ;; *) return 1 ;; esac; ${o.ip ?? ":"}; }
 pve-firewall() { ${o.firewall ?? "echo 'Status: enabled/running'"}; }
 lvs() { [ "\${!#}" = pve/data ] && echo "  ${o.pool ?? `${400 * GIB} 50.00 ${4 * GIB} 3.00 65536`}"; }
 `;
@@ -237,7 +258,7 @@ test.each([
   ["a newer kernel that waits for a reboot", {}, { "boot/vmlinuz-6.17.10-1-pve": "" }, "kernel"],
   ["a processor without AVX2", {}, { "proc/cpuinfo": "flags\t\t: fpu avx\n" }, "AVX2"],
   ["a staged network change", {}, { "network/interfaces.new": "" }, "interfaces.new"],
-  ["network drift", { drift: "1" }, {}, "network"],
+  ["network drift", { drift: "return 1" }, { drift: "iface x 192.0.2.1\n" }, "network"],
   ["a firewall that is off", { firewall: "echo 'Status: disabled/running'" }, {}, "firewall"],
   ["a firewall with changes to come", { firewall: "echo 'Status: enabled/running (pending changes)'" }, {}, "firewall"],
   ["a firewall that warns", { firewall: "echo 'errors in rule' >&2; echo 'Status: enabled/running'" }, {}, "firewall"],
@@ -253,6 +274,61 @@ test.each([
   const stopped = stops(preflight(o, files));
   expect(stopped).toHaveLength(1);
   expect(stopped[0]).toContain(said);
+});
+// ifquery's own columns. A card that is set to nothing took an address from a router, which fails the card as well.
+const state = (what: string, how: string, tab = "") => `${tab}${tab ? what.padEnd(55) : what.padEnd(65)} ${`[${how}]`.padStart(tab ? 10 : 8)}\n`;
+const card = (name: string, how: string, ...addresses: string[]) => `auto ${name}\n${state(`iface ${name} inet manual`, how)}${addresses.map((a) => state(`address ${a}`, "fail", "\t")).join("")}\n`;
+const FINE = `auto lo\n${state("iface lo inet loopback", "pass")}\nauto br0\n${state("iface br0 inet static", "pass")}${state("bridge-ports nic0", "pass", "\t")}${state("bridge-ageing 10", "", "\t")}\tmtu 1500\n${state("address 192.0.2.2/24", "pass", "\t")}\n`;
+const held = (address: string, flags: string) => `2: nic0    inet6 ${address} scope global ${flags} \\       valid_lft 86000sec preferred_lft 14000sec\n`;
+const A = "2001:db8::5/64", B = "2001:db8:1::5/64";
+const ROUTED = { drift: FINE + card("nic0", "fail", A), nic0: held(A, "dynamic mngtmpaddr noprefixroute") + held("fe80::5/64", "proto kernel_ll"), nic1: held(B, "dynamic") };
+const WITH_CARD = { ...VALUES, ROUTER_CARD: "nic0" };
+const NAMED = held(A, "dynamic mngtmpaddr proto kernel_ra"), DRIFT = "STOP the network is not what its files say";
+test("an address whose maker is named needs no card in host.env", () => expect(stops(preflight({ drift: "return 1" }, { ...ROUTED, nic0: NAMED }))).toEqual([]));
+test.each([["no card", ""], ["another card", "nic1"], ["a card whose name begins the same", "nic"]])("an address that nobody can tell the maker of stops when host.env names %s, and the reason names the key", (_what, ROUTER_CARD) =>
+  expect(stops(preflight({ drift: "return 1" }, ROUTED, { ...VALUES, ROUTER_CARD }))).toEqual([`${DRIFT}: ip does not say who made an address, see ROUTER_CARD in host.env`]));
+test("the card in host.env does not speak for another one", () =>
+  expect(stops(preflight({ drift: "return 1" }, { ...ROUTED, drift: card("nic0", "fail", A) + card("nic1", "fail", B) + FINE }, WITH_CARD))).toHaveLength(1));
+test.each([
+  ["an address on the card that host.env names, although nothing says who made it", {}],
+  ["an address whose maker is named", { nic0: held(A, "dynamic mngtmpaddr proto kernel_ra") }],
+  ["two of them on one card", { drift: card("nic0", "fail", A, B) + FINE, nic0: held(A, "dynamic") + held(B, "temporary dynamic") }],
+  ["one on each of two cards", { drift: card("nic0", "fail", A) + card("nic1", "fail", B) + FINE, nic1: held(B, "dynamic proto kernel_ra") }],
+])("preflight takes %s for no drift", (_what, files) => {
+  const run = preflight({ drift: "return 1" }, { ...ROUTED, ...files }, WITH_CARD);
+  expect(stops(run)).toEqual([]);
+  expect(run.out).not.toMatch(/2001:db8|nic0/);
+});
+test.each<[string, Record<string, string>, Record<string, string>?]>([
+  ["an address that somebody set by hand", { nic0: held(A, "noprefixroute") }],
+  ["an address that is only marked mngtmpaddr", { nic0: held(A, "mngtmpaddr") }],
+  ["an address that is only marked mngtmpaddr, and whose maker is named", { nic0: held(A, "mngtmpaddr proto kernel_ra") }],
+  ["an address with a lifetime from another maker", { nic0: held(A, "dynamic proto 4") }],
+  ["an address with a lifetime from another maker, named first", { nic0: held(A, "proto kernel_ll dynamic") }],
+  ["a second address that somebody set by hand", { drift: card("nic0", "fail", A, B), nic0: held(A, "dynamic") + held(B, "") }],
+  ["an address that the card does not have", { nic0: held("2001:db8::55/64", "dynamic") }],
+  ["the same address with another prefix", { nic0: held("2001:db8::5/128", "dynamic") }],
+  ["an address of another card", { nic0: "", nic1: held(A, "dynamic") }],
+  ["an IPv4 address", { drift: card("nic0", "fail", "192.0.2.7/24"), nic0: held("192.0.2.7/24", "dynamic") }],
+  ["another setting of the same card", { drift: ROUTED.drift.trimEnd() + `\n${state("mtu 9000", "fail", "\t")}` }],
+  ["another failing card", { drift: ROUTED.drift + `auto br1\n${state("iface br1 inet static", "fail")}${state("bridge-ports nic1", "fail", "\t")}` }],
+  ["a card that is not there, last", { drift: ROUTED.drift + card("nic1", "fail") }],
+  ["a card that is not there, first", { drift: card("nic1", "fail") + ROUTED.drift }],
+  ["a card that is set to an address", { drift: ROUTED.drift.replace("nic0 inet manual", "nic0 inet static") }],
+  ["a failing card with a remark", { drift: ROUTED.drift.replace("nic0 inet manual", "nic0 inet manual (down)") }],
+  ["an address below a card that passes", { drift: card("nic0", "pass", A) }],
+  ["an error beside it", { drift: `error: /x/interfaces: line3: iface br0: bad\n${ROUTED.drift}` }],
+  ["an error beside it on stderr", {}, { drift: "echo 'error: /x/interfaces: line3: iface br0: bad' >&2; return 1" }],
+  ["a word for a state that is not known", { drift: ROUTED.drift + state("iface br1 inet static", "changed") }],
+  ["a failure that is not at the end of its line", { drift: `${ROUTED.drift}\tmtu 9000 [fail] (1500)\n` }],
+  ["output in another form", { drift: `[{ "name": "nic0", "status": "fail", "address": "${A}" }]\n` }],
+  ["no output", { drift: "" }],
+  ["output without a failure", { drift: FINE }],
+  ["a check that was cut off", {}, { drift: "return 137" }],
+  ["addresses that cannot be read", {}, { drift: "return 1", ip: "return 1" }],
+])("preflight calls it drift with %s", (_what, files, o = { drift: "return 1" }) => {
+  // With the card named, so that each case fails for its own reason.
+  expect(stops(preflight(o, { ...ROUTED, ...files }, WITH_CARD))).toEqual([DRIFT]);
 });
 test("with the other card the two version checks do not stop, but a guest on an older QEMU does", () => {
   const files = { "boot/vmlinuz-6.8.12-40-pve": "" }, old = { pve: "8.4.16", qemu: "9.2.0-8", running: "9.2.0" };
@@ -464,8 +540,8 @@ const WRONG_RULE: [string, Record<string, string>][] = [
   ] as [string, [string, string]][]).map(([what, [from, to]]): [string, Record<string, string>] => [`the loaded table has ${what}`, { ...HOST_RULE, table: listed(NFT.replace(from, to)) }]),
   ["the file the host loads the rule from is an older one", { ...HOST_RULE, "nftables.d/sandbox-host.nft": older("WORKER_ID", "903") }],
 ];
-test("there is a wrong rule for each of the four names, two for each of the six lines and eight more, and none is the right one", () => {
-  expect(WRONG_RULE).toHaveLength(28);
+test("there is a wrong rule for each of the four names, two for each of the nine lines and eight more, and none is the right one", () => {
+  expect(WRONG_RULE).toHaveLength(34);
   for (const [, files] of WRONG_RULE) expect(files).not.toEqual(HOST_RULE);
 });
 // The real nft in a network namespace of its own, which the kernel drops with the last process in it.
@@ -478,6 +554,37 @@ test.skipIf(process.platform !== "linux" || Bun.which("nft") === null || Bun.whi
     expect([change, run(`nft ${change} || exit 9`)]).toEqual([change, 1]);
 });
 const USER = `${VALUES.RUNNER_USER}@pve`, TOKEN = `${USER}!${VALUES.RUNNER_TOKEN_NAME}`;
+// Real packets: a machine and its neighbor on a firewall bridge, and a third behind another card of the host. The host
+// would route between the two sides, because the machine knows the bridge's own hardware address and the host the way.
+const canRoute = process.platform === "linux" && ["nft", "unshare", "ip", "ping"].every((name) => Bun.which(name) !== null) && process.getuid!() === 0 && existsSync("/proc/sys/net/bridge/bridge-nf-call-iptables");
+test.skipIf(!canRoute)("the host's rule lets a firewall bridge's own traffic pass and routes nothing from it or to it", () => {
+  const at = folder(renderAll(VALUES)), fwbr = `fwbr${VALUES.WORKER_ID}i0`;
+  writeFileSync(join(at, "trial.sh"), `set -e
+mount -t tmpfs none /run; mkdir /run/netns
+for n in machine near far; do ip netns add $n; ip link add v$n type veth peer name e netns $n; ip -n $n link set e up; ip link set v$n up; done
+ip link add ${fwbr} type bridge; ip link set ${fwbr} up; ip link set vmachine master ${fwbr}; ip link set vnear master ${fwbr}
+ip -n machine addr add 192.0.2.1/24 dev e; ip -n near addr add 192.0.2.2/24 dev e; ip -n far addr add 198.51.100.2/24 dev e; ip addr add 198.51.100.1/24 dev vfar
+sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.${fwbr}.rp_filter=0 net.bridge.bridge-nf-call-iptables=1
+# address <card> [-n <namespace>]
+address() { local card=$1; shift; ip "$@" -o link show "$card" | sed 's/.*ether \\([0-9a-f:]*\\).*/\\1/'; }
+ip -n machine route add 198.51.100.0/24 via 192.0.2.9; ip -n machine neigh add 192.0.2.9 lladdr "$(address ${fwbr})" dev e
+ip -n far route add 192.0.2.0/24 via 198.51.100.1; ip route add 192.0.2.0/24 dev ${fwbr}; ip neigh add 192.0.2.1 lladdr "$(address e -n machine)" dev ${fwbr}
+for n in machine far; do ip netns exec $n nft 'add table ip t; add chain ip t c { type filter hook input priority 0; }; add rule ip t c icmp type echo-request counter'; done
+# try <from> <to> <address>: whether the packet arrived, whatever became of the answer
+try() {
+  local before after
+  before=$(ip netns exec "$2" nft list table ip t | grep -o 'packets [0-9]*'); ip netns exec "$1" ping -c 1 -W 0.2 "$3" > /dev/null || true
+  after=$(ip netns exec "$2" nft list table ip t | grep -o 'packets [0-9]*'); [ "$before" = "$after" ] && echo "$1 to $2: dropped" || echo "$1 to $2: arrived"
+}
+look() { try machine far 198.51.100.2; try far machine 192.0.2.1; ip netns exec machine ping -c 1 -W 1 192.0.2.2 > /dev/null && echo "on the bridge: arrived" || echo "on the bridge: dropped"; }
+for i in {1..50}; do ! ip netns exec machine ping -c 1 -W 0.1 192.0.2.2 > /dev/null || break; done   # the bridge needs a moment
+look; nft -f "$1"; look
+`);
+  const run = Bun.spawnSync(["unshare", "-n", "-m", "bash", join(at, "trial.sh"), join(at, "sandbox-host.nft")]);
+  expect(run.stderr.toString()).toBe("");
+  const lines = (what: string) => [`machine to far: ${what}`, `far to machine: ${what}`, "on the bridge: arrived"];
+  expect(rows(run.stdout.toString())).toEqual([...lines("arrived"), ...lines("dropped")]);
+});
 const PINS = `UBUNTU_RELEASE=release-1\nUBUNTU_SHA256=${new Bun.CryptoHasher("sha256").update(IMAGE).digest("hex")}\n`;
 const KEYS = "-----BEGIN SSH HOST KEY KEYS-----\nssh-ed25519 AAAA root@x\n-----END SSH HOST KEY KEYS-----\n";
 const VM = `
@@ -554,6 +661,13 @@ test("a right to another machine whose number begins alike does not stop the bui
 test("the runner's right to the worker does not stop a new gateway, and neither do other users' rights", () => {
   const others = `user:${USER}:1:0:::::\ngroup:x:a@pve,${USER}2:${USER}:\nacl:1:/:a@pve,${USER}2,@x:Administrator:\nacl:0:/vms/${VALUES.WORKER_ID}:${USER},${TOKEN}:SandboxRunner:\n`;
   expect(play("vm-build.sh", "gateway", VM, { ...VM_FILES, "user.cfg": others })).toMatchObject({ code: 0, err: "" });
+});
+test("the machine does not start when another program's rule came in front while it was being made", () => {
+  const files = { ...VM_FILES, "saved/late": SAVED.replace(JUMP, `-A FORWARD -i br0 -j ACCEPT\n${JUMP}`) };
+  const run = play("vm-build.sh", "worker", `${VM}iptables-save() { if grep -q "^qm create" "$at/calls"; then cat "$at/saved/late"; else cat "$at/saved/iptables"; fi; }`, files);
+  expect(run).toMatchObject({ code: 1, out: "", err: expect.stringContaining("do not all reach") });
+  expect(run.calls.some((c) => c.startsWith("qm create"))).toBe(true);
+  expect(run.calls.some((c) => c.startsWith("qm start"))).toBe(false);
 });
 test("the machine does not start when its disk kept its size, although Proxmox reported no error", () => {
   const run = play("vm-build.sh", "worker", `${VM}qm() { echo "qm $*" >> "$at/calls"; [ "$1" != config ] || echo 'scsi0: x:vm-1-disk-0,size=3584M'; }`, VM_FILES);

@@ -43,10 +43,28 @@ network:
 END
 }
 
+# broker_config <credential kind> <hash of the files this machine is built from>
 broker_config() {
-  printf '{"listen":"%s","port":%s,"kind":"%s","builtAt":"%s"}\n' "$GATEWAY_SBX_IP" "$BROKER_PORT" "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf '{"listen":"%s","port":%s,"kind":"%s","builtAt":"%s","files":"%s"}\n' "$GATEWAY_SBX_IP" "$BROKER_PORT" "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2"
 }
 probe_config() { printf '{"host":"%s","port":%s}\n' "$PROBE_HOST" "$PROBE_PORT"; }
+
+# need_probe_in_home: the probe shows the firewall only when nothing else could stop the call. A router on the way could,
+# so the device has to stand in the home network. ../host/render.ts has the same check.
+need_probe_in_home() {
+  local size=$((1 << (32 - HOME_PREFIX))) probe home place
+  probe=$(address_number "$PROBE_HOST") home=$(address_number "$GATEWAY_HOME_IP")
+  place=$((probe % size))   # the first address of a network is its own, and the last one is everybody's
+  if [ $((probe / size)) != $((home / size)) ] || [ "$place" = 0 ] || [ "$place" = $((size - 1)) ] ||
+    [ "$PROBE_HOST" = "$GATEWAY_HOME_IP" ] || [ "$PROBE_HOST" = "$WORKSTATION" ]; then
+    stop "PROBE_HOST in gateway.env is not another device in the home network"
+  fi
+}
+address_number() {
+  local a b c d
+  IFS=. read -r a b c d <<< "$1"
+  echo $(((a << 24) + (b << 16) + (c << 8) + d))
+}
 
 sshd_file() {
   local text name
@@ -79,7 +97,8 @@ check_broker() {
 }
 
 install_broker() {
-  local file dir
+  local file dir hash
+  hash=$(files_hash gateway)
   dir=$(mktemp -d -p /var/tmp)
   install_bun "$dir"
   install -d "$opt" "$etc"
@@ -87,7 +106,7 @@ install_broker() {
     case "$file" in *.test.ts) ;; *) install -m 644 "$file" "$opt/" ;; esac
   done
   install -m 644 "$here/../json.ts" "$opt/../json.ts"
-  broker_config "$1" > "$etc/config.json"
+  broker_config "$1" "$hash" > "$etc/config.json"
   probe_config > "$etc/probe.json"
   check_broker "$dir/built"
   rm -rf "$dir"
@@ -138,6 +157,7 @@ main() {
   fi
   read_pins
   read_env gateway.env "${gateway_names[@]}"
+  need_probe_in_home
   need_files admin.pub runner.pub sshd-gate.conf broker.service ../broker/main.ts ../broker/gatectl.ts ../json.ts
   need_one_key admin.pub
   need_one_key runner.pub

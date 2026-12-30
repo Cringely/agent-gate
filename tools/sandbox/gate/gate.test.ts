@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runGate, type GateInput } from "./gate";
+import { checkCommit, runGate, type GateInput } from "./gate";
 
 let dir: string, gitDir: string, base: string;
 const run = (args: string[], stdin: string | Uint8Array = "") => {
@@ -222,6 +222,19 @@ test("a submodule in the commit stops the gate", () => {
   run(["update-index", "--index-info"], `160000 ${base}\tdocs/sub\n`);
   const start = out(["-c", "user.name=Fixture Person", "-c", "user.email=fixture@example.test", "commit-tree", out(["write-tree"]), "-m", "x"]);
   expect(() => gateOnto(start)).toThrow("the commit holds a link or a submodule");
+});
+// The same stops without a patch, for a look at the commit before anything is paid for.
+test("the look at a commit alone says what the gate would say, and leaves nothing behind", () => {
+  const look = (onto: string, checkFiles = ["test/check.test.ts"]) => () => checkCommit({ gitDir, onto, checkFiles });
+  const before = readdirSync(tmpdir()).filter((name) => name.startsWith("sandbox-gate-"));
+  expect(look(base)).not.toThrow();
+  expect(look(commit(base, [{ path: "docs/link", content: "../x", mode: "120000" }]))).toThrow("the commit holds a link or a submodule");
+  expect(look(commit(base, [{ path: "tsconfig.json", content: '{"extends":"./x.json"}' }]))).toThrow("a settings file has a key");
+  expect(look(commit(base, [{ path: "docs/.gitattributes", content: "* export-ignore\n" }]))).toThrow("an attribute is not in refused.json");
+  expect(look(commit(base, [{ path: "bunfig.toml", content: 'preload = ["./docs/x.ts"]\n' }]))).toThrow("a preloaded file");
+  expect(look(commit(base, [{ path: "docs/A.md", content: "x\n" }]))).toThrow("two names in the commit differ only in letter case");
+  expect(look(base, ["test/missing.test.ts"])).toThrow("a check file is not in the commit");
+  expect(readdirSync(tmpdir()).filter((name) => name.startsWith("sandbox-gate-") && !before.includes(name))).toEqual([]);
 });
 test("a .gitattributes with settings that only keep line ends stops nothing", () => {
   expect(gateOnto(commit(base, [{ path: ".gitattributes", content: "# export-ignore\r\n\r\n*.sh text eol=lf\r\n  docs/** text=auto\teol=lf\n*.x\n" }]))).toBe("ok");

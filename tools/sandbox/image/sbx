@@ -108,6 +108,7 @@ case "${1:-} ${2:-}" in
   "start ") systemd-run --quiet --unit=sandbox-job --collect /opt/sandbox/sbx job ;;
   "done ") if [ -f "$out/done" ]; then echo yes; else echo no; fi ;;
   "probe ") read -r host port < /opt/sandbox/probe.target; exec /usr/local/bin/bun /opt/sandbox/probe.ts "$host" "$port" ;;
+  "files ") cat /opt/sandbox/files.sha256 ;;
   "job ") job ;;
   *) echo unknown >&2; exit 2 ;;
 esac

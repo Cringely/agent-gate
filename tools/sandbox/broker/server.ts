@@ -6,8 +6,9 @@ import { checkRequest, type Price, type Rules } from "./rules";
 export type CredentialKind = "api-key" | "subscription";
 export interface LogEntry { at: string; path: string; status: number; code: string; bytes: number }
 export interface BrokerOptions { rules: Rules; lease: Lease; upstream: string; kind: CredentialKind; secret: string; log: (entry: LogEntry) => void; readMs?: number }
-export interface GatewayFacts { kind: CredentialKind; ageDays: () => number }
-export interface GatewayConfig { listen: string; port: number; kind: CredentialKind; builtAt: number }
+export interface ProbeTarget { host: string; port: number }
+export interface GatewayFacts { kind: CredentialKind; ageDays: () => number; files: string; probe: () => ProbeTarget }
+export interface GatewayConfig { listen: string; port: number; kind: CredentialKind; builtAt: number; files: string }
 
 const RESPONSE_HEADERS = ["content-type", "retry-after", "x-should-retry", "request-id"];
 // Bodies being read at once. Eight of the largest size are 32 MiB, and the broker may use 700 MB.
@@ -26,12 +27,12 @@ const EVERY_CARD = /^[0:.]+(ffff:[0:.]+)?(%.*)?$/i;
 // Reads what gateway-setup.sh wrote, already parsed. Without an address, or with the one above, Bun would listen on every
 // card, the home network's included. A name could turn into any address. Without a port Bun would pick one.
 export function parseConfig(value: unknown, rules: Rules): GatewayConfig {
-  const { listen, port, kind, builtAt } = isRecord(value) ? value : {};
+  const { listen, port, kind, builtAt, files } = isRecord(value) ? value : {};
   const built = typeof builtAt === "string" ? Date.parse(builtAt) : NaN;
   if (typeof listen !== "string" || isIP(listen) === 0 || EVERY_CARD.test(listen) || !Number.isInteger(port) || (port as number) < 1 || (port as number) > 65535 ||
-    (kind !== "api-key" && kind !== "subscription") || Number.isNaN(built)) throw new Error("the gateway's config is not usable");
+    (kind !== "api-key" && kind !== "subscription") || Number.isNaN(built) || typeof files !== "string" || !/^[0-9a-f]{64}$/.test(files)) throw new Error("the gateway's config is not usable");
   if (kind === "subscription" && rules.oauthBeta === "") throw new Error("subscription mode needs oauthBeta in rules.json");
-  return { listen, port: port as number, kind, builtAt: built };
+  return { listen, port: port as number, kind, builtAt: built, files };
 }
 
 function refuse(status: number, code: string): Response {
@@ -196,7 +197,7 @@ export function controlFetch(lease: Lease, facts: GatewayFacts): (req: Request) 
   return async (req) => {
     const route = `${req.method} ${new URL(req.url).pathname}`;
     try {
-      if (route === "GET /status") return Response.json({ ...lease.status(), gatewayAgeDays: facts.ageDays(), kind: facts.kind });
+      if (route === "GET /status") return Response.json({ ...lease.status(), gatewayAgeDays: facts.ageDays(), kind: facts.kind, files: facts.files, probe: facts.probe() });
       if (route === "POST /open") return Response.json(lease.open(parseOpen(await req.json())));
       if (route === "POST /close") return Response.json(lease.close());
     } catch (error) {

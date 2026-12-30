@@ -123,6 +123,45 @@ function checkSettings(given: string[], read: (path: string) => string): void {
   }
 }
 
+// Names and removed lines may be old text that is not UTF-8. A name like that then fails pathProblem.
+const loose = new TextDecoder();
+const list = (bytes: Uint8Array) => loose.decode(bytes).split("\0").filter((s) => s !== "");
+
+// git on a bare clone, in a new empty folder that the caller deletes.
+function openGit(gitDir: string) {
+  const dir = mkdtempSync(join(tmpdir(), "sandbox-gate-"));
+  const env = { PATH: process.env.PATH ?? "", SYSTEMROOT: process.env.SYSTEMROOT ?? "", GIT_INDEX_FILE: join(dir, "index"), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_NO_REPLACE_OBJECTS: "1", LC_ALL: "C" };
+  // Windows sets core.ignorecase in a new clone, which could fold the very names caseClash() looks for.
+  const spawn = (args: string[], stdin?: Uint8Array) => Bun.spawnSync(["git", "--git-dir", gitDir, "-c", "core.ignorecase=false", ...args], { cwd: dir, env, stdin: stdin ?? "ignore" });
+  const git = (args: string[]): Uint8Array => {
+    const p = spawn(args);
+    if (p.exitCode !== 0) throw new Error(`git ${args[0]} exited ${p.exitCode}`);
+    return new Uint8Array(p.stdout);
+  };
+  return { dir, spawn, git };
+}
+
+type Commit = Pick<GateInput, "onto" | "checkFiles">;
+function checkTree({ onto, checkFiles }: Commit, git: (args: string[]) => Uint8Array): string[] {
+  // "<mode> <type> <id>", a tab and the path. A link at a protected name would show the text of a file that a patch may change.
+  const listing = list(git(["ls-tree", "-r", "-z", onto]));
+  if (!listing.every((entry) => /^100(644|755) /.test(entry))) throw new Error("the commit holds a link or a submodule");
+  const given = listing.map((entry) => entry.slice(entry.indexOf("\t") + 1));
+  // An entry that names nothing, such as "./a.test.ts", would protect nothing, and no rule below would say so.
+  if (!checkFiles.every((c) => given.some((p) => (c.endsWith("/") ? p.startsWith(c) : p === c)))) throw new Error("a check file is not in the commit");
+  checkSettings(given, (path) => new TextDecoder("utf-8", { fatal: true }).decode(git(["cat-file", "blob", `${onto}:${path}`])));
+  return given;
+}
+
+// Throws when the gate would stop at the commit itself, whatever the patch. start asks this before a run is paid for.
+export function checkCommit({ gitDir, ...commit }: Commit & Pick<GateInput, "gitDir">): void {
+  const { dir, git } = openGit(gitDir);
+  try {
+    // runGate gives this one a code of its own, because a patch can cause it too.
+    if (caseClash(checkTree(commit, git))) throw new Error("two names in the commit differ only in letter case");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
 export function runGate(input: GateInput, patch: Uint8Array): GateResult {
   const no = (code: GateCode) => ({ ok: false, code }) as const;
   if (patch.length === 0) return no("empty-patch");
@@ -130,29 +169,12 @@ export function runGate(input: GateInput, patch: Uint8Array): GateResult {
   // Only text may come back. Refused before git reads it, because a small binary patch can unpack to a huge file.
   // Every line inside a text change starts with a space, a plus, a minus or a backslash, so this is never one.
   if (Buffer.from(patch).includes("\nGIT binary patch")) return no("binary");
-  const dir = mkdtempSync(join(tmpdir(), "sandbox-gate-"));
-  const env = { PATH: process.env.PATH ?? "", SYSTEMROOT: process.env.SYSTEMROOT ?? "", GIT_INDEX_FILE: join(dir, "index"), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_NO_REPLACE_OBJECTS: "1", LC_ALL: "C" };
-  // Windows sets core.ignorecase in a new clone, which could fold the very names caseClash() looks for.
-  const spawn = (args: string[], stdin?: Uint8Array) => Bun.spawnSync(["git", "--git-dir", input.gitDir, "-c", "core.ignorecase=false", ...args], { cwd: dir, env, stdin: stdin ?? "ignore" });
-  const git = (args: string[]): Uint8Array => {
-    const p = spawn(args);
-    if (p.exitCode !== 0) throw new Error(`git ${args[0]} exited ${p.exitCode}`);
-    return new Uint8Array(p.stdout);
-  };
+  const { dir, spawn, git } = openGit(input.gitDir);
   const utf8 = new TextDecoder("utf-8", { fatal: true });
-  // Names and removed lines may be old text that is not UTF-8. A name like that then fails pathProblem.
-  const loose = new TextDecoder();
-  const list = (bytes: Uint8Array) => loose.decode(bytes).split("\0").filter((s) => s !== "");
   const names = (id: string) => list(git(["ls-tree", "-r", "-z", "--name-only", id]));
   try {
     git(["read-tree", input.onto]);
-    // "<mode> <type> <id>", a tab and the path. A link at a protected name would show the text of a file that a patch may change.
-    const listing = list(git(["ls-tree", "-r", "-z", input.onto]));
-    if (!listing.every((entry) => /^100(644|755) /.test(entry))) throw new Error("the commit holds a link or a submodule");
-    const given = listing.map((entry) => entry.slice(entry.indexOf("\t") + 1));
-    // An entry that names nothing, such as "./a.test.ts", would protect nothing, and no rule below would say so.
-    if (!input.checkFiles.every((c) => given.some((p) => (c.endsWith("/") ? p.startsWith(c) : p === c)))) throw new Error("a check file is not in the commit");
-    checkSettings(given, (path) => utf8.decode(git(["cat-file", "blob", `${input.onto}:${path}`])));
+    checkTree(input, git);
     // Counted before git builds anything, because each short entry can copy or edit a large file again.
     // maxFiles is 100, as the approved design has it: more than a person reads with care in one change, and the gate starts a git for each file.
     const entries = spawn(["apply", "--numstat", "-z", "-"], patch);

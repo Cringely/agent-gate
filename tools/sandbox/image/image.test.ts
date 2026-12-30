@@ -4,6 +4,8 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { posixBash } from "../../../test/posix-sh";
+import { isDevice } from "../broker/probe";
+import { filesHash, filesOf } from "../files";
 
 // Most tests start a shell, which can take many seconds on a busy Windows machine.
 setDefaultTimeout(60_000);
@@ -140,8 +142,9 @@ test("the job's files are put in place, and a probe that does not work stops the
   folders.push(dir);
   const job = (setup = "") => call(`opt='${dir}/sandbox' GATEWAY_SBX_IP=192.0.2.1; ${setup} install_job; echo done`);
   expect(job()).toEqual({ code: 0, out: "done\n", err: "" });
-  expect(readdirSync(`${dir}/sandbox`).sort()).toEqual(["claude.args", "preamble.txt", "probe.target", "probe.ts", "sbx"]);
+  expect(readdirSync(`${dir}/sandbox`).sort()).toEqual(["claude.args", "files.sha256", "preamble.txt", "probe.target", "probe.ts", "sbx"]);
   expect(readFileSync(`${dir}/sandbox/probe.target`, "utf8")).toBe("192.0.2.1 22\n");
+  expect(readFileSync(`${dir}/sandbox/files.sha256`, "utf8")).toBe(`${filesHash("worker")}\n`);
   expect(job("bun() { echo answered; };")).toEqual({ code: 1, out: "", err: "STOP probe.ts does not work\n" });
 });
 
@@ -169,6 +172,59 @@ test.skipIf(Bun.which("jq") === null)("managed settings carry claude.env, the br
     allowedProviders: ["customEndpoint"],
     skipWebFetchPreflight: true,
   });
+});
+// One list for each machine, which the build and the runner both read. What is on no list can change unnoticed.
+const MACHINES = ["gateway", "worker"] as const;
+const sandbox = join(import.meta.dir, "..");
+const shipped = (dir: string) => readdirSync(join(sandbox, dir)).filter((f) => !f.endsWith(".test.ts") && !f.endsWith(".files")).map((f) => `${dir}/${f}`);
+test("every file of the images and the broker is on a list, and the gateway's holds the whole broker", () => {
+  const [gateway, worker] = MACHINES.map((machine) => filesOf(machine));
+  expect(shipped("image").filter((f) => !gateway!.includes(f) && !worker!.includes(f))).toEqual([]);
+  expect(shipped("broker").filter((f) => !gateway!.includes(f))).toEqual([]);
+});
+test.each(MACHINES)("the %s's list holds each file of the repository that its build asks for", (machine) => {
+  const asked = read(`${machine}-setup.sh`).match(/^  need_files ([a-z].*)$/m)![1]!.split(" ").map((f) => (f.startsWith("../") ? f.slice(3) : `image/${f}`));
+  const ours = asked.filter((f) => existsSync(join(sandbox, f)));
+  expect(ours.length).toBeGreaterThan(3);
+  expect(filesOf(machine)).toEqual(expect.arrayContaining([...ours, `image/${machine}-setup.sh`, "image/worker-setup.sh", "image/pins.env"]));
+});
+// A copy of what the two lists name, so that a test can change it.
+function sandboxCopy(change: (text: string, name: string) => string): string {
+  const dir = mkdtempSync(join(tmpdir(), "files-"));
+  folders.push(dir);
+  for (const name of new Set(MACHINES.flatMap((machine) => [`image/${machine}.files`, ...filesOf(machine)]))) {
+    mkdirSync(join(dir, name, ".."), { recursive: true });
+    writeFileSync(join(dir, name), change(readFileSync(join(sandbox, name), "utf8"), name));
+  }
+  return dir;
+}
+const builtHash = (machine: string, dir = sandbox) => call(`here='${dir.replaceAll("\\", "/")}/image'; files_hash ${machine}`);
+test.each(MACHINES)("the %s's build and the runner get the same hash, whatever the line ends", (machine) => {
+  const hash = filesHash(machine);
+  expect(hash).toMatch(/^[0-9a-f]{64}$/);
+  expect(builtHash(machine)).toEqual({ code: 0, out: `${hash}\n`, err: "" });
+  const windows = sandboxCopy((text) => text.replaceAll("\n", "\r\n"));
+  expect(filesHash(machine, windows)).toBe(hash);
+  expect(builtHash(machine, windows).out).toBe(`${hash}\n`);
+});
+test.each(MACHINES)("an empty line on the list of the %s changes neither hash", (machine) => {
+  const list = `image/${machine}.files`;
+  expect(filesOf(machine)).not.toContain(list);
+  const spaced = sandboxCopy((text, name) => (name === list ? `\n${text.replaceAll("\n", "\n\r\n")}\n` : text));
+  expect(filesHash(machine, spaced)).toBe(filesHash(machine));
+  expect(builtHash(machine, spaced)).toEqual({ code: 0, out: `${filesHash(machine)}\n`, err: "" });
+});
+test.each(MACHINES)("a change to any one file of the %s changes its hash", (machine) => {
+  const seen = filesOf(machine).map((changed) => filesHash(machine, sandboxCopy((text, name) => (name === changed ? `${text}#` : text))));
+  expect(new Set([filesHash(machine), ...seen]).size).toBe(filesOf(machine).length + 1);
+  const copy = sandboxCopy((text, name) => (name === filesOf(machine)[0] ? `${text}#` : text));
+  expect(builtHash(machine, copy).out).toBe(`${seen[0]}\n`);
+});
+test.each(MACHINES)("the build of the %s stops when a file on its list is missing", (machine) => {
+  const copy = sandboxCopy((text) => text), name = filesOf(machine)[1]!;
+  rmSync(join(copy, name));
+  expect(builtHash(machine, copy)).toEqual({ code: 1, out: "", err: `STOP ../${name} is missing\n` });
+  expect(() => filesHash(machine, copy)).toThrow();
 });
 test.skipIf(Bun.which("jq") === null)("the payload is quieted and otherwise kept", () => {
   const dir = mkdtempSync(join(tmpdir(), "settings-"));
@@ -231,11 +287,23 @@ test.each([
   ["a home prefix over 32", GATE.replace("HOME_PREFIX=24", "HOME_PREFIX=33"), "HOME_PREFIX in gateway.env is not valid"],
   ["port 0", GATE.replace("8787", "0"), "BROKER_PORT in gateway.env is not valid"],
   ["a probe host that would end the JSON string", GATE.replace("PROBE_HOST=192.0.2.9", "PROBE_HOST=x\",\"port\":1"), "PROBE_HOST in gateway.env is not valid"],
+  ...["router.example", "localhost", "0.0.0.0", "127.0.0.1", "224.0.0.1", "255.255.255.255", "192.0.2", "192.0.2.256", "192.0.2.09", "2001:db8::9"].map((host): [string, string, string] =>
+    [`${host} as the probe host`, GATE.replace("PROBE_HOST=192.0.2.9", `PROBE_HOST=${host}`), "PROBE_HOST in gateway.env is not valid"]),
+  ...([["another network", "198.51.100.9", 24], ["the address just past the network", "192.0.3.1", 24], ["the address just past a smaller network", "192.0.2.17", 28], ["the network's own address", "192.0.2.0", 24],
+    ["everybody in the network", "192.0.2.255", 24], ["everybody in a smaller network", "192.0.2.15", 28], ["the gateway itself", "192.0.2.10", 24], ["the workstation", "192.0.2.20", 24], ["a network without room for one", "192.0.2.11", 31], ["a network of one address", "192.0.2.10", 32],
+  ] as const).map(([what, host, prefix]): [string, string, string] =>
+    [`a probe host that is ${what}`, GATE.replace("PROBE_HOST=192.0.2.9", `PROBE_HOST=${host}`).replace("HOME_PREFIX=24", `HOME_PREFIX=${prefix}`), "PROBE_HOST in gateway.env is not another device in the home network"]),
   ["a missing name", GATE.replace(/RESOLVER=.*\n/, ""), "RESOLVER in gateway.env is not valid"],
 ])("the gateway build refuses gateway.env with %s", (_what, env, said) => {
   expect(buildGateway(env)).toEqual({ code: 1, out: "", err: `STOP ${said}\n` });
 });
-test("a good gateway.env is taken", () => expect(buildGateway(GATE).err).toBe("STOP admin.pub is missing\n"));
+test("the build takes the same first numbers for a probe host as the runner does", () => {
+  const firsts = Array.from({ length: 256 }, (_, i) => i), taken = firsts.filter((i) => isDevice(`${i}.0.2.9`));
+  const run = gate(`for i in ${firsts.join(" ")}; do printf 'PROBE_HOST=%s.0.2.9' $i > "$here/one.env"; (read_env one.env PROBE_HOST) 2> /dev/null && echo $i || true; done`);
+  expect(run).toEqual({ code: 0, out: taken.map((i) => `${i}\n`).join(""), err: "" });
+});
+test.each([["192.0.2.9", 24], ["192.0.2.1", 24], ["192.0.2.254", 24], ["192.0.2.14", 28], ["192.0.200.0", 16]])("a good gateway.env is taken, with %s to probe and the prefix %d", (host, prefix) =>
+  expect(buildGateway(GATE.replace("PROBE_HOST=192.0.2.9", `PROBE_HOST=${host}`).replace("HOME_PREFIX=24", `HOME_PREFIX=${prefix}`)).err).toBe("STOP admin.pub is missing\n"));
 
 // Runs main as the given user, and stops it at the first step that would change the machine.
 function gatewayAs(uid: number, admin: string, runner: string) {
@@ -347,8 +415,8 @@ test.each([["ens18", ["home"]], ["enp2s18", ["home"]], ["ens19", ["sandbox"]], [
   expect(Object.keys(cards).filter((side) => new Bun.Glob(cards[side]!.match?.name ?? side).match(name))).toEqual(sides);
 });
 test.each(["api-key", "subscription"])("the broker listens on the sandbox side and knows the kind %s", (kind) => {
-  const { builtAt, ...config } = JSON.parse(gate(`broker_config ${kind}`).out);
-  expect(config).toEqual({ listen: "198.51.100.1", port: 8787, kind });
+  const { builtAt, ...config } = JSON.parse(gate(`broker_config ${kind} ${"0a".repeat(32)}`).out);
+  expect(config).toEqual({ listen: "198.51.100.1", port: 8787, kind, files: "0a".repeat(32) });
   expect(builtAt).toEndWith("Z");
   expect(Math.abs(Date.parse(builtAt) - Date.now())).toBeLessThan(60_000);
 });
@@ -375,7 +443,7 @@ test("the build puts the broker in place without its tests, and stops when its c
   const broker = readdirSync(join(import.meta.dir, "../broker"));
   expect(readdirSync(`${dir}/opt/broker`).sort()).toEqual(broker.filter((f) => !f.endsWith(".test.ts")).sort());
   expect(readdirSync(`${dir}/opt`).sort()).toEqual(["broker", "json.ts"]);
-  expect(JSON.parse(readFileSync(`${dir}/etc/config.json`, "utf8"))).toMatchObject({ listen: "198.51.100.1", kind: "api-key" });
+  expect(JSON.parse(readFileSync(`${dir}/etc/config.json`, "utf8"))).toMatchObject({ listen: "198.51.100.1", kind: "api-key", files: filesHash("gateway") });
   expect(JSON.parse(readFileSync(`${dir}/etc/probe.json`, "utf8"))).toEqual({ host: "192.0.2.9", port: 443 });
   expect(readdirSync(`${dir}/units`)).toEqual(["broker.service"]);
   expect(build("")).toMatchObject({ code: 1, out: "", err: "STOP gatectl.ts does not work\n" });
@@ -440,6 +508,8 @@ const README = readFileSync(join(import.meta.dir, "../README.md"), "utf8");
 test("the credential goes only to a machine whose key is on file under the gateway's name", () => {
   const options = README.match(/^op read --no-newline <reference> \| ssh (.*) <gateway-admin> '/m)?.[1];
   expect(options).toBe("-o StrictHostKeyChecking=yes -o UserKnownHostsFile=<known hosts file> -o HostKeyAlias=sandbox-gateway");
+  // The runner looks the gateway up under the same name, so one line in the file serves both.
+  expect(readFileSync(join(import.meta.dir, "../remote.ts"), "utf8")).toContain('GATEWAY = "sandbox-gateway"');
 });
 
 // The part of the README's command that runs on the gateway, in a folder of its own. install and systemctl are stand-ins,
