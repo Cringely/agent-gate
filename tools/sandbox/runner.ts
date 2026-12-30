@@ -115,12 +115,17 @@ export function startedTask(d: Pick<Deps, "runDir">, run: Pick<RunRecord, "id" |
 
 const FETCH_LIMIT_MS = 600_000, GIT_LIMIT_MS = 60_000, MAX_TAR_BYTES = 512 * MB;
 
+// What the user's own settings of git may not change for this address: the certificate is checked, no header logs in, and git does not
+// follow GitHub from a repository that was renamed or given away to another one. Of the settings for an address git takes the one
+// with the longest address that fits, so these name the whole one.
+export const ownSettings = (address: string): string[] => ["sslVerify=true", "extraHeader=", "followRedirects=false"].flatMap((setting) => ["-c", `http.${address}.${setting}`]);
+
 // The target repository as a bare clone in the state folder. It is public, so git gets no credential helper and may not
 // prompt. Every step can be repeated, so a clone that was cut off is finished by the next export.
 export function openRepo(stateDir: string, address: string): RepoSource {
   // The settings of the workstation's git may ask for CRLF, which archive follows.
   const run = (args: string[], timeoutMs: number) =>
-    runBounded(["git", "--git-dir", join(stateDir, "repo.git"), "-c", "credential.helper=", "-c", "core.autocrlf=false", "-c", "core.eol=lf", ...args],
+    runBounded(["git", "--git-dir", join(stateDir, "repo.git"), "-c", "credential.helper=", ...ownSettings(address), "-c", "core.autocrlf=false", "-c", "core.eol=lf", ...args],
       { cwd: stateDir, env: childEnv(process.env, { GIT_TERMINAL_PROMPT: "0" }), timeoutMs, maxBytes: MAX_TAR_BYTES });
   async function git(args: string[], timeoutMs = GIT_LIMIT_MS): Promise<Buffer> {
     const end = await run(args, timeoutMs);

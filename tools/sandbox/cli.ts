@@ -10,7 +10,7 @@ import { tcpProbe } from "./broker/probe";
 import { runChecks } from "./checks";
 import { loadConfig, readBorrowed, type Borrowed, type SandboxConfig } from "./config";
 import { SandboxError, SandboxRefusal } from "./errors";
-import { checkResults, readFeedback, type GhRead } from "./feedback";
+import { checkResults, readFeedback, requireSamePull, type GhRead } from "./feedback";
 import { runGateChild } from "./gate/cli";
 import { childEnv, cwdHasAutoloadFile, requireCurrentCheckout, requireQuietFetch, toolState } from "./guard";
 import { hasShape, isWhole, parseStrict } from "./json";
@@ -19,7 +19,7 @@ import { runBounded } from "./proc";
 import { Proxmox } from "./proxmox";
 import { DEFAULT_BRANCH, hooksOf, publish, type PublishTools } from "./publish";
 import { openRemote } from "./remote";
-import { abandon, clearFailures, codeOf, collect, log, openRepo, readTask, start, status, type Deps } from "./runner";
+import { abandon, clearFailures, codeOf, collect, log, openRepo, ownSettings, readTask, start, status, type Deps } from "./runner";
 import { Store } from "./store";
 
 const TOOL_REPO = "Cringely/agent-gate";
@@ -112,7 +112,10 @@ function openGhRead(d: Deps): GhRead {
 async function pullStatus(d: Deps, pr: number): Promise<CoordinatorLine> {
   const pull = d.store.read().pulls[String(pr)];
   if (pull === undefined) throw new SandboxRefusal("unknown-pr");
-  const found = await checkResults(d.config.repo, pull.head, d.borrowed.requiredChecks, openGhRead(d));
+  const gh = openGhRead(d);
+  // Checks of a commit that the pull request no longer stands at would say nothing about it.
+  await requireSamePull(d.config.repo, pr, pull.head, gh);
+  const found = await checkResults(d.config.repo, pull.head, d.borrowed.requiredChecks, gh);
   return { ...(await status(d)), pr, head: pull.head, ...found };
 }
 
@@ -123,13 +126,11 @@ export function openPublishTools(config: SandboxConfig, borrowed: Borrowed, note
   const { repo, paths: { stateDir, publishHome } } = config, { owner, toolClone } = borrowed;
   const run = (cmd: string[], timeoutMs: number, extra: Record<string, string> = {}, cwd = stateDir) =>
     runBounded(cmd, { cwd, env: childEnv(process.env, extra), timeoutMs, maxBytes: MAX_ANSWER_BYTES });
-  // The user's own settings of git stay in force, because a proxy or a certificate of the network stands there. These may not: another
-  // helper, an unchecked certificate, a header that logs in as somebody else, and following GitHub from the address of a repository
-  // that was renamed or given away to another one. Of the settings for an address git takes the one with the longest address that
-  // fits, so they name the whole one.
+  // The user's own settings of git stay in force, because a proxy or a certificate of the network stands there. Another helper
+  // may not, nor what ownSettings names.
   const address = `https://github.com/${repo}.git`;
   const git = (settings: string[]) =>
-    ["git", "--git-dir", join(stateDir, "repo.git"), ...["credential.helper=", ...["sslVerify=true", "extraHeader=", "followRedirects=false"].map((setting) => `http.${address}.${setting}`), ...settings].flatMap((setting) => ["-c", setting])];
+    ["git", "--git-dir", join(stateDir, "repo.git"), "-c", "credential.helper=", ...ownSettings(address), ...settings.flatMap((setting) => ["-c", setting])];
   const failed = (what: string, end: { code: number | null; failure?: string | null }) => new SandboxError("publish-failed", `${what}: ${end.failure ?? `exit ${end.code}`}`);
   const token = () => ghToken(config, borrowed);
   return {

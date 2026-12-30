@@ -459,6 +459,16 @@ describe("publish", () => {
     expect(await tools.push(base, BRANCH, true, TOKEN)).toBe(false);
     expect(headOf(BRANCH)).toBeNull(); expect(asked.length).toBeGreaterThan(0); expect(asked.every(({ login }) => login === null)).toBe(true);
   }), LONG);
+  test("start fetches from no other repository than the config's, and from no server that nobody vouches for", () => inside(async () => {
+    const detail = () => openRepo(state, ADDRESS).export(null).then(() => null, (e) => e.detail);
+    userSetting(`[http "${ADDRESS}"]`, "followRedirects = true", "sslVerify = false");
+    expect(await detail()).toBeNull(); asked.length = 0;
+    writeFileSync(join(dir, "moved"), "");
+    expect(await detail()).toBe("git fetch: exit 128"); expect(asked.length).toBeGreaterThan(0); expect(asked.some(({ path }) => path.includes("Another"))).toBe(false);
+    rmSync(join(dir, "moved")); asked.length = 0;
+    writeFileSync(join(home, ".gitconfig"), read("home/.gitconfig").replace(/^sslCAInfo.*$/m, ""));
+    expect(await detail()).toBe("git fetch: exit 128"); expect(asked).toEqual([]);
+  }), LONG);
   test.each([null, "https://github.com/Cringely/", ADDRESS])("a server whose certificate nobody vouches for gets no token, also when the user's git would not mind, for %s", (address) => inside(async (tools) => {
     writeFileSync(join(home, ".gitconfig"), read("home/.gitconfig").replace(/^sslCAInfo.*$/m, "sslVerify = false"));
     if (address !== null) userSetting(`[http "${address}"]`, "sslVerify = false");
@@ -535,9 +545,15 @@ describe("publish", () => {
       const { code, line } = await command(["status", "--pr", "7"]);
       expect(line).toMatchObject({ code: "ok", state: "published", pr: 7, head, checks: [{ name: "test", result: "failure" }], others: 1 }); expect(code).toBe(0);
       expect(JSON.stringify(line)).not.toContain("IGNORE");
-      const [auth, asked, ...more] = lines("gh.jsonl");
-      expect(auth.args).toEqual(["auth", "token", "-u", "example-login"]); expect(more).toEqual([]);
+      const [auth, looked, asked, ...more] = lines("gh.jsonl");
+      expect(auth.args).toEqual(["auth", "token", "-u", "example-login"]); expect(looked.args.at(-1)).toBe(`${at}/pulls/7`); expect(more).toEqual([]);
       expect(asked).toEqual({ args: ["api", "--method", "GET", `${at}/commits/${head}/check-runs`, "-f", "filter=latest", "-f", "per_page=100", "-f", "page=1"], right: true, any: true });
+    }, LONG);
+    test("status of one that was closed or moved on names no check", async () => {
+      api[`${at}/pulls/7`] = [JSON.stringify({ number: 7, state: "closed", base: place, head: { ...place, sha: head } })];
+      expect(await command(["status", "--pr", "7"])).toMatchObject({ code: 2, line: { code: "unknown-pr", checks: [], others: 0 } });
+      api[`${at}/pulls/7`] = [JSON.stringify({ number: 7, state: "open", base: place, head: { ...place, sha: ANOTHER } })];
+      expect(await command(["status", "--pr", "7"])).toMatchObject({ code: 2, line: { code: "head-mismatch", checks: [], others: 0 } });
     }, LONG);
     test("status of one that is not on file refuses, and GitHub is not asked", async () => {
       expect(await command(["status", "--pr", "8"])).toMatchObject({ code: 2, line: { code: "unknown-pr", state: "published", checks: [], others: 0 } });

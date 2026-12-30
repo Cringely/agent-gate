@@ -486,6 +486,14 @@ One entry per consequential choice, written when the choice is made. Entries nam
 
 - Choice: `start --pr` refuses with `unknown-pr` when the pull request no longer goes to the default branch, or when it or its branch lies in another repository than the config's. The run would be paid for before `publish` finds the first, and nothing found the second.
 - Why: GitHub answers a question about a repository that was renamed or given away with the one that it is now, so the feedback of another project could have come back, and git's push would have followed too.
-- Choice: git follows no redirect from github.com. After a rename every publish stops until the one name that `config.ts` accepts is changed there, in the runner's config and in the two files it borrows from.
+- Choice: git follows no redirect from github.com, neither in the push nor in the fetch of `start`. After a rename every publish stops until the one name that `config.ts` accepts is changed there, in the runner's config and in the two files it borrows from.
 - Rejected: asking for the repository's numeric id once and keeping it, because the config and the files it borrows from name it by its name.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: what the worker reads as the reviewer's word (agent-harness-core #236)
+
+- Choice: each line of a log, a review or a comment in the feedback gets `| ` in front, and the first line of the text says so. The author of a review is told by number, but a log could print the heading of a review, and the worker's own code writes that log.
+- Rejected: a random word in each heading, because the agent would have to compare words, and a mark in front of each line is plain to see. Leaving the logs out, because a failed job's log is the most useful part.
+- Choice: `status` with a pull request number looks at the pull request first and refuses with the codes that `start` has. A success of a commit that the pull request has left says nothing about it.
+- Accepted: a mark only helps an agent that heeds it. The sandbox and the patch gate hold the rest.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
