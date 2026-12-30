@@ -1,7 +1,7 @@
 import { isIP } from "node:net";
 import { isRecord } from "../json";
 import { LeaseError, cost as priced, parseOpen, type Lease } from "./lease";
-import type { RequestLine, RunLines } from "./log";
+import { REQUEST_ID, type RequestLine, type RunLines } from "./log";
 import { checkRequest, type Price, type Rules } from "./rules";
 
 export type CredentialKind = "api-key" | "subscription";
@@ -11,8 +11,6 @@ export interface GatewayFacts { kind: CredentialKind; ageDays: () => number; fil
 export interface GatewayConfig { listen: string; port: number; kind: CredentialKind; builtAt: number; files: string }
 
 const RESPONSE_HEADERS = ["content-type", "retry-after", "x-should-retry", "request-id"];
-// The provider's own number for a request, which it asks for when somebody reports one.
-const REQUEST_ID = /^[A-Za-z0-9_-]{1,100}$/;
 // Bodies being read at once. Eight of the largest size are 32 MiB, and the broker may use 700 MB.
 const MAX_READING = 8;
 // The longest one body may take to arrive. A worker that is cut off in the middle of an upload sends no end, so without
@@ -104,7 +102,7 @@ export function brokerFetch(o: BrokerOptions): (req: Request, server?: Timeouts)
     // A request that was turned away belongs to the run whose lease is open or was the last one.
     const log = (line: Pick<RequestLine, "status" | "code" | "bytes"> & Partial<RequestLine>) =>
       o.log({ at: new Date().toISOString(), run: o.lease.status().run, path: known ? url.pathname : "other", model: null, microUsd: 0, sent: false, requestId: null, ...line });
-    const deny = (status: number, code: string, bytes: number, model: string | null = null) => { log({ status, code, bytes, model }); return refuse(status, code); };
+    const deny = (status: number, code: RequestLine["code"], bytes: number, model: string | null = null) => { log({ status, code, bytes, model }); return refuse(status, code); };
 
     // Both before the body is read, so a hostile worker cannot fill the gateway's memory.
     if (o.lease.turnedAway()) return deny(o.rules.refusalStatus, "lease-closed", 0);
@@ -153,7 +151,7 @@ export function brokerFetch(o: BrokerOptions): (req: Request, server?: Timeouts)
     let res: Response | null = null;
     let meter: UsageMeter | null = null;
     let settled = false;
-    const settle = (status: number, code: string, cost: number, ok: boolean) => {
+    const settle = (status: number, code: RequestLine["code"], cost: number, ok: boolean) => {
       if (settled) return;
       settled = true;
       for (const signal of ends) signal.removeEventListener("abort", stop);

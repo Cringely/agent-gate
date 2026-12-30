@@ -1,11 +1,11 @@
 import { beforeEach, expect, test } from "bun:test";
 import { Lease } from "./lease";
-import { RunLog, type LeaseLine, type LogLine, type RequestLine } from "./log";
+import { RunLog, type JournalLine, type LeaseLine, type RequestLine } from "./log";
 
 const RUN = "a".repeat(12), LATER = "b".repeat(12), AT = "2026-12-30T00:00:00.000Z";
 const request = (line: Partial<RequestLine> = {}): RequestLine => ({ at: AT, run: RUN, path: "/v1/messages", model: "m", status: 200, code: "ok", bytes: 1, microUsd: 1, sent: true, requestId: null, ...line });
 const open = (run = RUN): LeaseLine => ({ at: AT, run, lease: "open", reason: null, microUsd: 0 });
-let journal: LogLine[], log: RunLog;
+let journal: JournalLine[], log: RunLog;
 beforeEach(() => { journal = []; log = new RunLog((line) => void journal.push(line)); });
 
 test("before the first lease there is nothing to hand out", () => {
@@ -20,17 +20,37 @@ test("the lines of a run are kept in order, and a new lease takes their place", 
   expect(log.ofLastRun()).toEqual({ run: LATER, left: 0, lines: [open(LATER), request({ run: LATER })] });
   expect(journal).toHaveLength(7);
 });
-test("requests that cost nothing cannot push out the ones that do, and what is left out is counted and in the journal", () => {
+const flood = (line: RequestLine, count = 4001) => { for (let i = 0; i < count; i++) log.add(line); };
+const requests = () => log.ofLastRun().lines.filter((line): line is RequestLine => !("lease" in line));
+test("no number of requests that cost nothing pushes out one that does, also when they were sent", () => {
   log.add(open());
-  const free = [request({ sent: false, code: "busy" }), request({ path: "/v1/messages/count_tokens" }), request({ sent: false, path: "other", code: "endpoint" })];
-  for (let i = 0; i < 4001; i++) for (const line of free) log.add(line);
-  const costly = request({ microUsd: 7 }), end: LeaseLine = { ...open(), lease: "end", reason: "budget" };
+  const free = [request({ sent: false, microUsd: 0, code: "busy" }), request({ microUsd: 0, status: 400, code: "upstream" }), request({ path: "/v1/messages/count_tokens", microUsd: 0 }), request({ sent: false, microUsd: 0, path: "other", code: "endpoint" })];
+  for (const line of free) flood(line);
+  const costly = request({ microUsd: 5_000_000 }), end: LeaseLine = { ...open(), lease: "end", reason: "budget" };
   log.add(costly); log.add(end);
   const { left, lines } = log.ofLastRun();
-  expect(left).toBe(3); expect(lines).toHaveLength(12_003); expect(lines.slice(-2)).toEqual([costly, end]); expect(journal).toHaveLength(12_006);
+  expect(left).toBe(4); expect(lines).toHaveLength(16_003); expect(lines.slice(-2)).toEqual([costly, end]);
   // The next run has all the places again.
   log.add(open(LATER)); log.add({ ...free[0]!, run: LATER });
   expect(log.ofLastRun()).toMatchObject({ run: LATER, left: 0, lines: [{ lease: "open" }, { code: "busy" }] });
+});
+test("of more paid requests than there are places the dearest stay, in the order they came", () => {
+  log.add(open()); log.add(request({ microUsd: 9, bytes: 1 })); flood(request({ microUsd: 2 }), 3999);
+  log.add(request({ microUsd: 7, bytes: 2 })); log.add(request({ microUsd: 1, bytes: 3 })); log.add(request({ microUsd: 8, bytes: 4 }));
+  const kept = requests();
+  expect(kept).toHaveLength(4000); expect(kept.filter((line) => line.microUsd !== 2).map((line) => line.bytes)).toEqual([1, 2, 4]); expect(log.ofLastRun().left).toBe(3);
+});
+test("lines that were not sent stop filling the journal, which gets their number instead", () => {
+  const busy = request({ sent: false, microUsd: 0, code: "busy" }), end: LeaseLine = { ...open(), lease: "end", reason: "runner" };
+  log.add(open()); flood(busy, 4010); flood(request(), 4010); log.add(end);
+  expect(journal).toHaveLength(1 + 4000 + 4010 + 2); expect(journal.slice(-2)).toEqual([end, { at: AT, run: RUN, leftOut: 10 }]);
+  // The worker goes on after the end, and the next lease is the last chance to say so.
+  flood(busy, 5); log.add(open(LATER)); log.add(open("c".repeat(12)));
+  expect(journal.slice(-3)).toEqual([{ at: AT, run: RUN, leftOut: 5 }, open(LATER), open("c".repeat(12))]);
+});
+test("before the first lease the same limit holds for the journal", () => {
+  flood(request({ run: null, sent: false, microUsd: 0, code: "lease-closed" }), 4010); log.add(open());
+  expect(journal).toHaveLength(4002); expect(journal.at(-2)).toEqual({ at: AT, run: null, leftOut: 10 }); expect(log.ofLastRun().lines).toEqual([open()]);
 });
 
 const ARGS = { run: RUN, minutes: 60, budgetUsd: 1, maxInFlight: 2, maxFailures: 1 };
@@ -62,4 +82,17 @@ test("a second open that is refused leaves no line", () => {
   const { lease, ends } = leased();
   expect(() => lease.open({ ...ARGS, run: LATER })).toThrow("already-open");
   expect(ends()).toEqual([]);
+});
+test("a spend over the largest whole number is written as that number, which the runner takes", () => {
+  // The first ends the lease by its budget, and the second shows a provider's tool after that.
+  const l = leased(), [first, second] = [admit(l.lease), admit(l.lease)];
+  l.lease.settle(first, NaN, true); l.lease.settle(second, NaN, true, true);
+  expect(l.ends()).toEqual(["budget", "server-tool"].map((reason) => ({ reason, microUsd: Number.MAX_SAFE_INTEGER })));
+});
+test("a running request is cut also when the end cannot be written down", () => {
+  const lease = new Lease(() => 0, ({ lease }) => { if (lease === "end") throw new Error("no journal"); });
+  lease.open(ARGS);
+  const ticket = admit(lease);
+  expect(() => lease.close()).toThrow("no journal");
+  expect(ticket.signal.aborted).toBe(true); expect(lease.status().state).toBe("closed");
 });

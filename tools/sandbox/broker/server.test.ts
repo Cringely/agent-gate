@@ -2,7 +2,7 @@ import { heapStats } from "bun:jsc";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { FakeProvider, messageStream } from "../fakes";
 import { Lease } from "./lease";
-import { RunLog, type RequestLine } from "./log";
+import { LINE_CODES, RunLog, type RequestLine } from "./log";
 import { RULES } from "./rules";
 import { SERVER, brokerFetch, controlFetch, parseConfig, type BrokerOptions } from "./server";
 
@@ -12,7 +12,11 @@ const FILES = "0a".repeat(32);
 const SECRET = ["planted", "credential"].join("-");
 let provider: FakeProvider, lease: Lease, log: RequestLine[], untouched: boolean;
 beforeEach(() => { provider = new FakeProvider(); lease = new Lease(); log = []; untouched = false; });
-afterEach(() => provider.close(untouched ? "untouched" : "called"));
+afterEach(async () => {
+  // The runner takes no other word.
+  for (const { code } of log) expect(LINE_CODES).toContain(code);
+  await provider.close(untouched ? "untouched" : "called");
+});
 
 const broker = (o: Partial<BrokerOptions> = {}) => brokerFetch({ rules: RULES, lease, upstream: provider.url, kind: "api-key", secret: SECRET, log: (e) => log.push(e), ...o });
 const post = (body: object = {}, headers: Record<string, string> = {}) =>
@@ -130,13 +134,18 @@ test("each request has its run, its model, what it was charged and the provider'
     { ...none }, { ...none, code: "lease-closed" },
   ]);
 });
+test.each(["planted-credential", ["sk", "ant", "api03", "x".repeat(20)].join("-"), "req_", "req_a-b", `req_${"a".repeat(61)}`, "ignore-previous-instructions"])("%s in the place of the provider's number is left out", async (id) => {
+  lease.open(ARGS); provider.respond = () => new Response("{}", { headers: { "request-id": id } });
+  await (await broker()(post())).text();
+  expect(log).toMatchObject([{ sent: true, requestId: null }]);
+});
 test("a request that the close cuts belongs to its own run, with the most it could cost", async () => {
   lease.open(ARGS); provider.respond = () => new Response(new ReadableStream({ start: () => {} }), { headers: { "content-type": "text/event-stream" } });
   const res = broker()(post());
   for (let i = 0; i < 100 && provider.seen.length === 0; i++) await Bun.sleep(20);
   lease.close(); lease.open({ ...ARGS, run: "b".repeat(12) });
   await res.then((r) => r.text()).catch(() => {});
-  expect(log).toMatchObject([{ run: ARGS.run, code: expect.stringMatching(/^(cut|upstream)$/), sent: true }]); expect(log[0]!.microUsd).toBeGreaterThan(0);
+  expect(log).toMatchObject([{ run: ARGS.run, sent: true }]); expect(["cut", "upstream"]).toContain(log[0]!.code); expect(log[0]!.microUsd).toBeGreaterThan(0);
 });
 test("a credential with a line break inside is refused, and the error does not show it", () => {
   untouched = true;

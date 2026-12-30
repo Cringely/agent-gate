@@ -77,8 +77,8 @@ test("the running broker reads the pair anew for each status", async () => {
     expect({ exit, run: answer.run, left: answer.left, lines: answer.lines.length }).toEqual({ exit: 0, run, left: 10, lines: 4002 });
     expect(answer.lines.slice(0, 3)).toMatchObject([{ lease: "open", run, reason: null }, { lease: "end", run, reason: "runner" }, { run, code: "lease-closed", sent: false }]);
     broker.kill();
-    // The journal gets every line, the ones the list has no place for as well.
-    expect((await new Response(broker.stdout).text()).trim().split(String.fromCharCode(10)).map((text) => JSON.parse(text))).toHaveLength(4012);
+    // Nor does the journal get more of what was turned away. The number comes with the next lease, and there was none.
+    expect((await new Response(broker.stdout).text()).trim().split(String.fromCharCode(10)).map((text) => JSON.parse(text))).toHaveLength(4002);
   } finally {
     broker.kill();
     await broker.exited;
