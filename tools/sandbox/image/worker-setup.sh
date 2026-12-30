@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # worker-setup.sh <api-key | subscription>
 # Turns a fresh Ubuntu 24.04 machine into the worker and shuts it down. Runs once, as root, while the machine is
-# still on the build network. The argument is the kind of credential the broker holds, and only decides which variable
-# holds the dummy here.
+# still on the build network. The argument is the kind of credential the broker holds, the same word that
+# gateway-setup.sh gets. It changes nothing here: the dummy is in ANTHROPIC_AUTH_TOKEN for both kinds.
 #
 # Needs tools/sandbox as it is in the repository, with three more files beside this script:
 #   worker.env    GATEWAY_SBX_IP, BROKER_PORT, WORKER_IP and SBX_PREFIX (a length, such as 24), one NAME=value a line.
@@ -73,14 +73,14 @@ fetch() {
   echo "$2  $3" | sha256sum --check --quiet - || stop "$1 is not the pinned file"
 }
 
-# managed_settings <credential kind> <broker address>
+# managed_settings <broker address>
+# The dummy stays in ANTHROPIC_AUTH_TOKEN, where claude.env has it. With CLAUDE_CODE_OAUTH_TOKEN the client sends the
+# OAuth beta itself, and the broker refuses that from the worker.
 managed_settings() {
-  local dummy=ANTHROPIC_AUTH_TOKEN
-  [ "$1" = api-key ] || dummy=CLAUDE_CODE_OAUTH_TOKEN
-  jq -n --rawfile env "$here/claude.env" --arg dummy "$dummy" --arg base "$2" '
+  jq -n --rawfile env "$here/claude.env" --arg base "$1" '
     [$env | splits("\n") | select(. != "") | capture("^(?<name>[A-Z0-9_]+)=(?<value>.*)$") // error("claude.env has a line that is no NAME=value")]
     | from_entries
-    | . as $all | del(.ANTHROPIC_AUTH_TOKEN) | .[$dummy] = $all.ANTHROPIC_AUTH_TOKEN | .ANTHROPIC_BASE_URL = $base
+    | .ANTHROPIC_BASE_URL = $base
     | {env: ., allowedProviders: ["customEndpoint"], skipWebFetchPreflight: true}'
 }
 
@@ -177,7 +177,7 @@ install_payload() {
 
 write_settings() {
   local text
-  text=$(managed_settings "$1" "http://$GATEWAY_SBX_IP:$BROKER_PORT")
+  text=$(managed_settings "http://$GATEWAY_SBX_IP:$BROKER_PORT")
   install -d /etc/claude-code
   echo "$text" > /etc/claude-code/managed-settings.json
 }
@@ -234,7 +234,7 @@ main() {
   install_tools
   add_users
   install_job
-  write_settings "$1"
+  write_settings
   install_payload
   lock_ssh
   network_file | set_network

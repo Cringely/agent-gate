@@ -119,3 +119,11 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: taking the right away at the start of a second finish, because that adds a step that can fail. Putting the old firewall file back when the compiler warns, because the cards have been set again by then and nobody has checked the two together.
 - Accepted: a change to a finished worker's cards or firewall file means a new build.
 - Drafted by: task worker. Decided by: task worker within the coordinator's brief, as a reversible default the coordinator or operator may overturn.
+
+## 2026-12-29: one variable for the worker's dummy (agent-harness-core #236)
+
+- Choice: the worker holds its dummy in `ANTHROPIC_AUTH_TOKEN` for both kinds of credential. `worker-setup.sh` still takes the kind, because the two setup scripts are called alike, but it changes nothing there.
+- Why: with `CLAUDE_CODE_OAUTH_TOKEN` the client sends the OAuth beta itself. The broker refuses that from the worker, so every request of a subscription run would have been refused.
+- Rejected: letting the worker send that beta value, because the broker adds it.
+- Accepted: a subscription token has not been tried, so this may still change.
+- Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.

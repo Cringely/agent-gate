@@ -123,18 +123,16 @@ test.each([
   writeFileSync(file, `processor\t: 0\nflags\t\t: ${flags}\n`);
   expect(call(`check_cpu '${file}'`)).toEqual({ code: said === "" ? 0 : 1, out: "", err: said });
 });
-test.skipIf(Bun.which("jq") === null)("managed settings carry claude.env, the broker's address and one dummy", () => {
+// CLAUDE_CODE_OAUTH_TOKEN would make the client send the OAuth beta, which the broker refuses from the worker.
+test.skipIf(Bun.which("jq") === null)("managed settings carry claude.env, the broker's address and the dummy in ANTHROPIC_AUTH_TOKEN, whatever the credential kind", () => {
   const shared = Object.fromEntries(lines("claude.env").map((l) => l.split(/=(.*)/s).slice(0, 2)));
-  delete shared.ANTHROPIC_AUTH_TOKEN;
-  for (const [kind, name] of [["api-key", "ANTHROPIC_AUTH_TOKEN"], ["subscription", "CLAUDE_CODE_OAUTH_TOKEN"]]) {
-    const run = call(`managed_settings ${kind} http://192.0.2.1:8080`);
-    expect(run.err).toBe("");
-    expect(JSON.parse(run.out)).toEqual({
-      env: { ...shared, [name!]: "sandbox-dummy", ANTHROPIC_BASE_URL: "http://192.0.2.1:8080" },
-      allowedProviders: ["customEndpoint"],
-      skipWebFetchPreflight: true,
-    });
-  }
+  const run = call("managed_settings http://192.0.2.1:8080");
+  expect(run.err).toBe("");
+  expect(JSON.parse(run.out)).toEqual({
+    env: { ...shared, ANTHROPIC_AUTH_TOKEN: "sandbox-dummy", ANTHROPIC_BASE_URL: "http://192.0.2.1:8080" },
+    allowedProviders: ["customEndpoint"],
+    skipWebFetchPreflight: true,
+  });
 });
 test.skipIf(Bun.which("jq") === null)("the payload is quieted and otherwise kept", () => {
   const dir = mkdtempSync(join(tmpdir(), "settings-"));
