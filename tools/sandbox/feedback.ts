@@ -72,14 +72,15 @@ export async function requireSamePull(repo: string, pr: number, head: string, gh
 }
 
 // Whether a workflow run belongs to this pull request. Anybody can fork the repository and open another one at the same commit,
-// and GitHub names its runs too. A repository that is null is a fork that was deleted.
-function isRunOf(run: Entry, repo: string, branch: string): boolean {
+// and GitHub names its runs too. A repository that is null is a fork that was deleted. A run of CodeQL's default setup has the
+// number of its pull request in place of the branch.
+function isRunOf(run: Entry, repo: string, pr: number, branch: string): boolean {
   const from = run.head_repository;
   if (from === null) return false;
   if (!isRecord(from) || typeof from.full_name !== "string") throw unreadable("the workflow runs");
   if (!isRepo(from, repo)) return false;
   if (typeof run.head_branch !== "string") throw unreadable("the workflow runs");
-  return run.head_branch === branch;
+  return run.head_branch === branch || run.head_branch === `refs/pull/${pr}/head`;
 }
 
 // The logs come first and the newest review last, because a text that is too long loses its beginning.
@@ -88,7 +89,7 @@ export async function readFeedback(repo: string, pr: number, head: string, botUs
 
   const all = await list(gh, "the workflow runs", `repos/${repo}/actions/runs`, "workflow_runs", [`head_sha=${head}`]);
   if (all.some((run) => run.head_sha !== head)) throw unreadable("the workflow runs");
-  const runs = all.filter((run) => isRunOf(run, repo, branch));
+  const runs = all.filter((run) => isRunOf(run, repo, pr, branch));
   const failed: Entry[] = [], canceled: Entry[] = [], parts: string[] = [];
   // A run that has not ended can hold a job that failed already.
   for (const run of runs.filter((run) => run.conclusion !== "success")) {

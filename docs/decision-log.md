@@ -531,7 +531,8 @@ One entry per consequential choice, written when the choice is made. Entries nam
 
 - Choice: the name of a job and the place of a comment stand behind the mark, as the first line of the quoted part. The worker chooses the names of its files, and the first line of the text says that only lines without a mark are the runner's.
 - Choice: logs and counts come only from workflow runs whose repository is the target and whose branch is the pull request's. GitHub finds runs by commit, and anybody can open a pull request from a fork at the same commit.
-- Not checked: which branch GitHub names for a run that no push and no pull request started, such as one of CodeQL's default setup. If it is another one, that run is left out of the feedback. Its check still counts in `status --pr`.
+- Choice: a run of CodeQL's default setup counts when its branch reads `refs/pull/<n>/head` with the number of this pull request. GitHub's API gave that form, with the repository itself as the run's own, for this repository and for agent-harness-core on 2026-12-30.
+- Not seen: what the API gives for the CodeQL run of a pull request from a fork.
 - Choice: a review or comment without a readable author, text or commit is an error. It used to be left out, and the text could then say that the reviewer wrote nothing. An author that is null is an account that is gone and is left out.
 - Rejected: the same filter for `status --pr`, because a check does not name its branch, and a stranger's result can only make it look worse.
 - Accepted: enough reviews or comments of strangers stop the later rounds of a pull request, because a list has to be read whole before anybody's words in it count. Closing it and starting without `--pr` is the way out.

@@ -137,6 +137,15 @@ describe("the feedback of a pull request", () => {
     for (const id of [2, 3, 4]) expect(all).not.toContain(`log of run ${id}`);
     expect(all).toContain(`The workflow runs on this commit:${LF}2 ended as failure${LF}`);
   });
+  // As GitHub names the branch of a run that CodeQL's default setup started.
+  test("takes a CodeQL run of this pull request and not the one of another number on the same commit", async () => {
+    const refs = [`refs/pull/${PR}/head`, `refs/pull/${PR + 1}/head`, `refs/pull/${PR}1/head`, `refs/pull/${PR}/merge`];
+    github.runs = refs.map((ref, n) => ({ ...run(n + 1, "failure"), event: "dynamic", head_branch: ref }));
+    github.jobs = Object.fromEntries(refs.map((_, n) => [n + 1, [job(11 + n, "failure")]])); github.logs = Object.fromEntries(refs.map((_, n) => [11 + n, `log of run ${n + 1}`]));
+    const all = await feedback();
+    expect(all).toContain("log of run 1"); expect(all).toContain(`The workflow runs on this commit:${LF}1 ended as failure${LF}`);
+    for (const id of [2, 3, 4]) expect(all).not.toContain(`log of run ${id}`);
+  });
   test("says so when there is nothing", async () => {
     github.reviews = [review(1, ""), { ...review(2, ""), body: null }];
     expect(behind(await feedback())).toBe(["The workflow runs on this commit:", "There are none.", "", "The reviewer wrote nothing.", ""].join(LF));
