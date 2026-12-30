@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runGate, type GateInput } from "./gate";
@@ -261,6 +261,15 @@ test("the gate stops when git left a file beside its index", () => {
   try { expect(() => gate(patch)).toThrow("git wrote a file"); } finally { rmSync(hook); }
   expect(gate(patch)).toBe("ok");
 });
+test("no git of the gate reads the settings of the user or of the machine", () => {
+  // On Linux no such file would be found in a test, so this looks at what git is told. A hook gets git's own environment.
+  const patch = patchOf([{ path: "docs/a.md", content: "two\n" }]);
+  const hook = join(gitDir, "hooks", "post-index-change"), seen = join(dir, "seen.txt");
+  mkdirSync(join(gitDir, "hooks"), { recursive: true });
+  writeFileSync(hook, `#!/bin/sh\necho "$GIT_CONFIG_NOSYSTEM $GIT_CONFIG_GLOBAL" >> '${seen.replaceAll("\\", "/")}'\n`, { mode: 0o755 });
+  try { expect(gate(patch)).toBe("ok"); } finally { rmSync(hook); }
+  expect([...new Set(readFileSync(seen, "utf8").trim().split("\n"))]).toEqual(["1 /dev/null"]);
+});
 test("an executable file can be edited and stays executable", () => {
   const old = commit(base, [{ path: "docs/run.sh", content: "a\n", mode: "100755" }]);
   expect(gate(patchOf([{ path: "docs/run.sh", content: "b\n", mode: "100755" }], old), { onto: old, base: old })).toBe("ok");
@@ -321,6 +330,7 @@ test("git settings in the caller's environment do not reach the gate's git", () 
   try { expect(gate(patch)).toBe("ok"); } finally { delete process.env.GIT_OBJECT_DIRECTORY; }
 });
 // This can only fail on Windows. Elsewhere HOME is not handed on to the gate's git, so it finds no user file either way.
+// The test of what git is told about these settings holds there as well.
 test("the user's git settings do not reach the gate's git", () => {
   const home = join(dir, "home"), names = ["HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"], saved = names.map((n) => process.env[n]);
   const patch = patchOf([{ path: "docs/a.md", content: "two\n" }]);
