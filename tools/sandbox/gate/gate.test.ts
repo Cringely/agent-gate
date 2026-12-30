@@ -131,6 +131,22 @@ test.each(["./test/check.test.ts", "test\\check.test.ts", "test/check.test.ts/",
   // The name would protect nothing, and the edit of the real file would pass.
   expect(() => gate(patchOf([{ path: "test/check.test.ts", content: "true\n" }]), { checkFiles: ["docs/a.md", listed] })).toThrow("a check file is not in the commit");
 });
+test.each(["test/__snapshots__/check.test.ts.snap", "docs/test/__snapshots__/check.test.ts.snap", "test/__Snapshots__/Check.test.ts.snap"])("the snapshot file %s cannot be added, changed or deleted", (path) => {
+  const other = path.replace(/check/i, "other");
+  const start = commit(base, [{ path, content: "a\n" }, { path: other, content: "a\n" }]);
+  const o = { onto: start, base: start };
+  expect(gate(patchOf([{ path, content: "a\n" }]))).toBe("check-file-changed");
+  expect(gate(patchOf([{ path, content: "b\n" }], start), o)).toBe("check-file-changed");
+  expect(gate(patchOf([{ path }], start), o)).toBe("check-file-changed");
+  expect(gate(patchOf([{ path: other, content: "b\n" }], start), o)).toBe("ok");
+});
+test("a snapshot file from round one has to be listed by its own name", () => {
+  const snapshot = "test/__snapshots__/two.test.ts.snap";
+  const round1 = commit(base, [{ path: "test/two.test.ts", content: "a\n" }, { path: snapshot, content: "a\n" }]);
+  const edit = patchOf([{ path: "docs/a.md", content: "two\n" }], round1);
+  expect(gate(edit, { onto: round1, checkFiles: ["test/two.test.ts"] })).toBe("check-file-changed");
+  expect(gate(edit, { onto: round1, checkFiles: ["test/two.test.ts", snapshot] })).toBe("ok");
+});
 test("other files beside a check folder that is named like a script can change", () => {
   const start = commit(base, [{ path: "test/lib.js/index.ts", content: "check\n" }, { path: "test/old.ts", content: "x\n" }]);
   expect(gate(patchOf([{ path: "test/old.ts" }, { path: "test/lib2.ts", content: "x\n" }, { path: "test/lib.js/other.ts", content: "x\n" }], start), { onto: start, base: start, checkFiles: ["test/lib.js/index.ts"] })).toBe("ok");

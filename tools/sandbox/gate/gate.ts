@@ -1,6 +1,6 @@
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import type { Code } from "../codes";
 import refused from "./refused.json";
 
@@ -78,6 +78,9 @@ const standsIn = (path: string, listed: string) => {
   return names.includes(path) || names.includes(stem(path));
 };
 
+// Where bun test keeps the values that a test file expects from toMatchSnapshot().
+const snapshotOf = (listed: string) => posix.join(posix.dirname(listed), "__snapshots__", `${posix.basename(listed)}.snap`).toLowerCase();
+
 export function runGate(input: GateInput, patch: Uint8Array): GateResult {
   const no = (code: GateCode) => ({ ok: false, code }) as const;
   if (patch.length === 0) return no("empty-patch");
@@ -139,7 +142,7 @@ export function runGate(input: GateInput, patch: Uint8Array): GateResult {
 
     // A name that holds the listed one counts, because "bun test a/b.test.ts" also runs x/a/b.test.ts,
     // and a test file can end the whole run with success. A file that comes or goes can change which file an import loads.
-    const touchesCheck = (path: string, comesOrGoes: boolean) => input.checkFiles.some((c) => path.includes(c) || (comesOrGoes && standsIn(path.toLowerCase(), c.toLowerCase())));
+    const touchesCheck = (path: string, comesOrGoes: boolean) => input.checkFiles.some((c) => path.includes(c) || path.toLowerCase().includes(snapshotOf(c)) || (comesOrGoes && standsIn(path.toLowerCase(), c.toLowerCase())));
     const round = list(git(["diff-tree", "-r", "-z", "--name-status", "--no-renames", input.onto, tree]));
     for (let i = 0; i < round.length; i += 2) if (touchesCheck(round[i + 1]!, round[i] !== "M")) return no("check-file-changed");
     // An earlier round had other check files, so what it changed is judged against these too. Only a file listed by its
