@@ -75,6 +75,14 @@ bun --cwd <empty folder> <checkout>/tools/sandbox/cli.ts <command> --config <abs
 
 Each command prints one JSON line and nothing else. It exits with 0 when done, 2 when refused and 1 for anything else. A `collect` whose run failed also exits with 2. `"resetOk":false` means that the worker was not put back, and the next `start` does that first. The files of a run and `runner.log` lie in `<stateDir>/runs/<run>/`, but an error before a new run is on file goes to the log of the run before it, or to `<stateDir>/runner.log` when there is none. Except for `task.json`, the task as `start` read it, and `budget-end-seen.txt`, a time that `collect` writes, they hold what the agent wrote, so they are for the operator and never for the coordinator.
 
+Every command, `abandon` too, first asks GitHub whether this checkout stands at the head of the default branch, and refuses with `tool-stale` when GitHub does not answer or the checkout is behind. It refuses as well when the config is not accepted or a crash left the lock. A run that is on goes on meanwhile, but not past the deadline or the budget that the gateway holds, and the worker reaches nothing but the gateway. To stop it at once, close the lease by hand, which needs no GitHub:
+
+```bash
+<ssh program> -F <stateDir>/ssh_config sandbox-gateway close
+```
+
+The model is out of the worker's reach from then on. The machine still runs and the run stays on file, so repeat `abandon` once the cause is gone.
+
 A task file holds `id`, `title`, `why`, `prompt`, `check` with `command` and `files`, and `closes`, a list of issue numbers. All of it may become public. A listed term or a token in any text field, `prompt` included, refuses with `task-invalid`, and `runner.log` says so without the word. A token is told by its form, and names and email addresses are not looked for. `check-setup` means that the commit holds something the patch gate stops at whatever the patch is, such as a link or a settings key that is not on its list. `runner.log` names the kind, and no worker was started. The fix belongs in the target repository or in `gate/refused.json`, see "Patch gate".
 
 List the check file and every helper it imports in `files`, without `./`. An entry that ends in `/` stands for a whole folder. The words of `command` may start only what is listed, because the worker can write any other file, and one more test file in the same run can end it with success. Anything else refuses with `task-invalid`. These forms are taken:

@@ -18,7 +18,8 @@ export class Proxmox {
   }
 
   // Resolves only when the host says the rollback worked and the machine is off, unlocked and on the snapshot. A
-  // rollback that failed leaves a lock, which the token cannot clear. That takes "qm unlock" on the host.
+  // rollback that fails once it has begun to change the machine leaves a lock, which the token cannot clear. That takes
+  // "qm unlock" on the host. One that fails before that, such as without the snapshot, leaves none.
   async rollback(): Promise<void> {
     if ((await this.#state()).lock !== undefined) throw new SandboxRefusal("worker-locked");
     await this.#task(`/snapshot/${SNAPSHOT}/rollback`, "reset-failed");

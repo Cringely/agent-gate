@@ -18,7 +18,7 @@ export interface Remote {
   leaseStatus(): Promise<GatewayStatus>;
   probeGateway(): Promise<ProbeWord>;
   probeWorker(): Promise<ProbeWord>;
-  workerFiles(): Promise<string>;   // files is the hash of files.ts, as the machine was built
+  workerFiles(): Promise<string>;   // one hash over the files on image/worker.files, as the machine was built
   waitForWorker(timeoutMs: number): Promise<void>;
   put(name: "base.tar" | "task.json" | "feedback.txt", bytes: Uint8Array): Promise<void>;
   startJob(): Promise<void>;
