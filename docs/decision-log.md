@@ -304,6 +304,7 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Why: the reset in between takes minutes, and a device that goes off in them makes `blocked` prove nothing. The early call stays, because it costs no run.
 - Choice: the config, the gateway and the runner's reading of its answer take one IPv4 address, not a name, and none of the machine itself, of a group or of everybody. With a name, the workstation could have shown that one device is on while the gateway called another.
 - Choice: `start` looks at the worker's lock before the run is on file as well. A lock stays until somebody clears it on the host, and each start until then cost a failed run.
+- Choice: the device has to stand in the network of the gateway's home address, and may not be the gateway, the workstation, the address of the worker's build or the first or last address there. A router on the way could be what stops the call, and `blocked` would then say nothing about the gateway's firewall. This limits which device can be used, and the home router fits.
 - Rejected: IPv6 addresses, because the gateway has IPv6 off.
 - Rejected: sending the runner's pair to the gateway for each probe, because the runner's key could then make the gateway call any address it likes.
 - Accepted: a device that goes off in the seconds between the second call and the gateway's probe is not noticed.

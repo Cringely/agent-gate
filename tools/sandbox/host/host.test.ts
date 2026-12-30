@@ -66,6 +66,21 @@ test.each(["nic0", "enp2s0f1np1", "eno1.30", ""])("render takes %p for the route
 test.each(["nic0 nic1", "nic0,nic1", "*", "-nic0", "x".repeat(16), "nic0/1"])("render refuses %p for the router's card", (value) => expect(() => render("@ROUTER_CARD@", { ROUTER_CARD: value })).toThrow("ROUTER_CARD has a value that is not allowed"));
 test.each(["router.example", "0.0.0.0", "127.0.0.1", "224.0.0.1", "255.255.255.255", "2001:db8::9"])("render refuses %s for the device to probe, although no template holds it", (value) =>
   expect(() => renderAll({ ...VALUES, PROBE_HOST: value })).toThrow("PROBE_HOST has a value that is not allowed"));
+// The home network of the example is 192.0.2.0/24. A router between the gateway and the device could be what drops the call.
+const NOT_THERE = "PROBE_HOST is not another device in the home network";
+test.each<[string, Record<string, string>]>([
+  ["in another network", { PROBE_HOST: "198.51.100.9" }], ["just past the network", { PROBE_HOST: "192.0.3.1" }], ["just past a smaller network", { HOME_PREFIX: "28", PROBE_HOST: "192.0.2.17" }],
+  ["that is the network", { PROBE_HOST: "192.0.2.0" }], ["that is everybody in the network", { PROBE_HOST: "192.0.2.255" }], ["that is everybody in a smaller one", { HOME_PREFIX: "28", PROBE_HOST: "192.0.2.15" }],
+  ["that is the gateway", { PROBE_HOST: VALUES.GATEWAY_HOME_IP! }], ["that is the worker while it is built", { PROBE_HOST: VALUES.BUILD_IP! }], ["that is the workstation", { PROBE_HOST: VALUES.WORKSTATION! }],
+  ["in a network without room for one", { HOME_PREFIX: "31" }], ["in a network of a length that no network has", { HOME_PREFIX: "33" }],
+])("render refuses a device to probe %s", (_what, change) => expect(() => renderAll({ ...VALUES, ...change })).toThrow(NOT_THERE));
+test("render takes the first and the last device of the network, and one in a wide network", () => {
+  for (const change of [{ PROBE_HOST: "192.0.2.1" }, { PROBE_HOST: "192.0.2.254" }, { HOME_PREFIX: "28", PROBE_HOST: "192.0.2.14" }, { HOME_PREFIX: "16", PROBE_HOST: "192.0.200.0" }]) expect(() => renderAll({ ...VALUES, ...change })).not.toThrow();
+});
+test.each(["PROBE_HOST", "HOME_PREFIX", "GATEWAY_HOME_IP", "BUILD_IP", "WORKSTATION"])("render refuses a host.env without %s", (name) => {
+  const { [name]: _, ...rest } = VALUES;
+  expect(() => renderAll(rest as Record<string, string>)).toThrow(`${name} has no value`);
+});
 test("host.env may have comments and Windows line ends, but no name twice", () => {
   expect(readValues("# x\r\nA=1 # one\r\n\r\nB=2\r\n")).toEqual({ A: "1", B: "2" });
   expect(() => readValues("A=1\nB=2\nA=3\n")).toThrow("A is there twice");
