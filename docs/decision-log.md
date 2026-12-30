@@ -497,3 +497,22 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: `status` with a pull request number looks at the pull request first and refuses with the codes that `start` has. A success of a commit that the pull request has left says nothing about it.
 - Accepted: a mark only helps an agent that heeds it. The sandbox and the patch gate hold the rest.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-30: what a run leaves for a later look (agent-harness-core #236)
+
+- Choice: the runner keeps the agent's event stream, its error output and the broker's lines about the run, each fetched before the worker is reset. Until now the reset wiped the first two, and the third was only in the gateway's journal without the run, the model or the cost.
+- Choice: the runner asks for them only when the lease is closed. Each has 30 seconds, and the worker's files are the last, so a worker that is off or answers slowly holds up a stop or a reset for about a minute and a half at the most.
+- Choice: of a record over 32 MB the worker sends both ends. The end alone would let an agent that writes a lot hide how it began, and a refusal of the whole would let it hide everything.
+- Choice: hidden characters are written out as their numbers. The other files of a run lose them, but here they can be what somebody is looking for.
+- Choice: the gateway gets a fifth word, `log`, without a run behind it. The runner compares the run in the answer, so nothing that the runner sends has to be read there.
+- Rejected: reading the journal with the runner's key, because its user on the gateway would then need a right to all of it. Keeping the install log and the check before the change too, because both are done before the agent starts.
+- Accepted: an agent that became root on the worker can change its records before they are fetched. The broker's lines are out of its reach.
+- Accepted: the broker's list is lost when the broker starts again. The journal is on the disk, and `runner.log` says that the list was not there.
+- Drafted by: worker agent. Decided by: coordinator for what is kept and for the fifth word, worker agent for the limits and forms, as reversible defaults the operator may overturn.
+
+## 2026-12-30: patterns are out of the sandbox's reach (agent-harness-core #236)
+
+- Choice: the patch gate refuses all of `patterns`, as it does `core/claude`. Agents are told to start a new agent system from these files, and the reviewer App alone may approve a change there, so a sentence written in the sandbox could steer later agents without a person having read it.
+- Rejected: asking agent-harness-core to give the folder an owner, because its own rules leave it open on purpose.
+- Cost: work on the pattern documents has to be done outside the sandbox.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
