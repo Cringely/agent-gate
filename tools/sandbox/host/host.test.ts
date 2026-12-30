@@ -56,6 +56,12 @@ test.each(["", "a b", "a\nb", "a\n", "$(id)", "a;b", "a'b", "a@b", "x".repeat(65
   try { render("@X@", { X: value }); } catch (error) { said = (error as Error).message; }
   expect(said).toBe("X has a value that is not allowed");
 });
+test.each(["0.0.0.0", "0.0.0.0/0", "192.0.2.0/24", "192.0.2.256", "example", "::"])("render refuses %s where one address belongs", (value) => {
+  for (const name of ["WORKSTATION", "ROUTER", "RESOLVER", "WORKER_IP"]) expect(() => render(`@${name}@`, { [name]: value })).toThrow(`${name} has a value that is not allowed`);
+});
+test.each(["", "0", "x", "9 02", "-1", "902:"])("render refuses %p where a number belongs", (value) => {
+  for (const name of ["WORKER_ID", "BROKER_PORT", "SBX_PREFIX", "VLAN_TAG", "WORKER_DISK_GB"]) expect(() => render(`@${name}@`, { [name]: value })).toThrow(`${name} has a value that is not allowed`);
+});
 test("host.env may have comments and Windows line ends, but no name twice", () => {
   expect(readValues("# x\r\nA=1 # one\r\n\r\nB=2\r\n")).toEqual({ A: "1", B: "2" });
   expect(() => readValues("A=1\nB=2\nA=3\n")).toThrow("A is there twice");
