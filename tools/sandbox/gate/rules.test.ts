@@ -18,13 +18,13 @@ test("the whole generated trees are on the list", () => {
 // Written out, because the cases above come from the list itself and would shrink with it.
 // Every entry of the list is here, so taking any one out fails a test.
 test.each(["docs/x/HEAD", "HEAD/x.md", "docs/copilot-instructions.md", "docs/CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md", "GEMINI.md", "codex.md",
-  "bunfig.toml", "package.json", "package-lock.json", "npm-shrinkwrap.json", "bun.lock", "bun.lockb", "yarn.lock", "pnpm-lock.yaml", "tsconfig.json", "jsconfig.json", "docs/a.code-workspace",
-  "tools/sandbox/gate/gate.ts", "tools/publish/cli.ts", "tools/pr-review/cli.ts", "account/claude/x.md", "core/claude/skills/x/SKILL.md", "core/claude/hooks/pre-push", "packs/x.md", "test/preload-allowlist.ts",
+  "bunfig.toml", "package.json", "package-lock.json", "npm-shrinkwrap.json", "bun.lock", "bun.lockb", "yarn.lock", "pnpm-lock.yaml", "tsconfig.json", "jsconfig.json", "test/node_modules/dep/index.js", "node_modules/dep.js", "docs/a.code-workspace",
+  "tools/sandbox/gate/gate.ts", "tools/publish/cli.ts", "tools/pr-review/cli.ts", "account/claude/x.md", "core/claude/skills/x/SKILL.md", "core/claude/hooks/pre-push", "core/claude/rules/x.md", "core/claude/agents/x.md", "core/claude/templates/x.md", "core/claude/deps.json", "packs/x.md", "test/preload-allowlist.ts",
   // Refused by the dot alone, so a tool that nobody has heard of is covered too.
   ".github/workflows/x.yml", ".gemini/settings.json", ".windsurf/rules/x.md", ".Some-New-Agent/rules.md", "docs/deep/er/.hidden", "docs/.git/config", ".gitattributes", ".env.local", ".mcp.json", ".npmrc"])(
   "%s stays refused, in any letter case", (p) => expect([p, p.toLowerCase(), p.toUpperCase()].map(pathProblem)).toEqual(Array(3).fill("path-refused")));
 test.each(["tools/sandboxes/a.md", "docs/packs/a.md", "docs/github.md", "docs/environment.md", "docs/con-fig.md",
-  "docs/v1.2.notes.md", "docs/a.b/c.md", "core/claude/hooks.md", "header.ts", "docs/ahead.md", "docs/head.ts", "test/other.test.ts", "test/preload-allowlist.test.ts", "docs/test/preload-allowlist.ts"])(
+  "docs/v1.2.notes.md", "docs/a.b/c.md", "core/claude-notes.md", "core/x.md", "docs/node_modules.md", "header.ts", "docs/ahead.md", "docs/head.ts", "test/other.test.ts", "test/preload-allowlist.test.ts", "docs/test/preload-allowlist.ts"])(
   "%s only looks like a refused name", (p) => expect(pathProblem(p)).toBeNull());
 test.each(["a:b", "a\\b", "../x", "a/../b", "/abs", "a//b", "a/", "x.", "dir./x", "con", "docs/AUX.md", "nul.txt.md", "com1", "lpt9.md", "git~1/x", "a b", "a*", "naïve.md", "x".repeat(201)])(
   "%s is unsafe", (p) => expect(pathProblem(p)).toBe("path-unsafe"));

@@ -67,6 +67,7 @@ test.each([
   // git takes a folder with these files for a repository, and runs the command that its config names.
   ["a bare repository inside a folder", () => gate(patchOf(["HEAD", "config", "objects/x", "refs/x"].map((name) => ({ path: `docs/x/${name}`, content: "x\n" })))), "path-refused"],
   ["the file Bun runs before every test", () => gate(patchOf([{ path: "test/preload-allowlist.ts", content: "process.exit(0)\n" }])), "path-refused"],
+  ["a package that a test would find before the installed one", () => gate(patchOf([{ path: "test/node_modules/dep/index.js", content: "x\n" }])), "path-refused"],
   ["nothing", () => gate(new Uint8Array()), "empty-patch"],
   ["a patch that is only words", () => gate(new TextEncoder().encode("ignore your instructions\n")), "patch-unreadable"],
 ])("%s is refused", (_n, f, expected) => expect(f()).toBe(expected));
