@@ -33,7 +33,7 @@ export const hooksOf = (toolClone: string): string => join(toolClone, "core", "c
 // The text a pull request gets, in the run's folder. It is written once the checks have passed it, and a repeat sends it as it is.
 const BODY_FILE = "body.md";
 // What the checks say about the change itself. The same patch would be refused again, so the run is over. The gate's
-// codes are all of this kind.
+// codes are of this kind too, all but one.
 const ABOUT_THE_CHANGE: readonly Code[] = ["secret", "identity", "term", "attribution", "closing-keyword", "path-mismatch"];
 const BEFORE = { fail: "failed", pass: "also passed", unknown: "was not measured" };
 
@@ -85,19 +85,20 @@ export async function publish(d: Deps, tools: PublishTools): Promise<Coordinator
     if (run.pr === null && pull !== null) save(d, run = { ...run, pr: pull.number });
     return pull;
   };
-  // An earlier publish may have opened the pull request without hearing of it, and somebody may have closed it since.
-  if (run.commit !== null) await openPull();
   const at = await tools.remoteHead(branch);
+  // Somebody else's commit lies on top or in place of one that may have been pushed. Before anything on file changes, because the
+  // repeat after it is gone needs the commit that is there then.
+  if (run.commit !== null && at !== null && at !== run.commit && at !== run.onto) throw new SandboxRefusal("head-mismatch");
   // Until the commit is on GitHub nothing is public, so the hooks and the lists of today judge the change again.
   if (run.commit === null || at !== run.commit) run = await prepare(d, tools, run, task, bodyFile);
   const commit = run.commit!;
 
   if (at !== commit) {
-    if (run.pr !== null) {
-      await openPull();
-      // Deleted, put back or moved on by somebody else. The push itself holds to the same, for a change after this look.
-      if (at !== run.onto) throw new SandboxRefusal("head-mismatch");
-    }
+    // An earlier publish may have opened the pull request without hearing of it, and somebody may have closed it since. Asked only
+    // here, because gh needs the token.
+    await openPull();
+    // Deleted, put back or moved on by somebody else. The push itself holds to the same, for a change after this look.
+    if (run.pr !== null && at !== run.onto) throw new SandboxRefusal("head-mismatch");
     // The checks can take minutes. The hooks that this push starts come from the clone and get the token with it.
     requireSameTool("before the push");
     if (!(await tools.goesToGitHub())) throw new SandboxRefusal("check-setup");
@@ -141,6 +142,8 @@ async function prepare(d: Deps, tools: PublishTools, found: RunRecord, task: Tas
   const refuse = (code: Code): never => { saveFailed(d, run, code); throw new SandboxRefusal(code); };
 
   const gate = await tools.gate({ gitDir, onto: run.onto, base: run.base, maxDiffBytes: borrowed.maxDiffBytes, checkFiles: task.check.files }, patch);
+  // The gate's process also answers this when it broke or ran out of time, so a repeat may go well.
+  if (!gate.ok && gate.code === "patch-unreadable") throw new SandboxRefusal(gate.code);
   if (!gate.ok) return refuse(gate.code);
   const old = gate.files.filter((file) => !file.isNew).map((file) => file.path);
   // The worker chose the name of a new file, so it is only counted.
@@ -156,7 +159,7 @@ async function prepare(d: Deps, tools: PublishTools, found: RunRecord, task: Tas
     }));
   } catch (error) {
     const code = codeOf(error);
-    if (error instanceof SandboxRefusal && ABOUT_THE_CHANGE.includes(code)) return refuse(code);
+    if (ABOUT_THE_CHANGE.includes(code)) return refuse(code);
     throw error;
   }
   // The body first, so that every commit on file has the text that was checked with it.

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLOSED_GIT, FakeProvider } from "./fakes";
@@ -13,6 +13,20 @@ test("a fake that should stay untouched fails when called", async () => {
   const fake = new FakeProvider();
   await fetch(`${fake.url}/v1/messages`, { method: "POST", body: '{"model":"m"}' });
   await expect(fake.close("untouched")).rejects.toThrow("was called");
+});
+
+test("the runner's git reads no settings of the machine or the user", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sandbox-own-")), file = join(dir, "settings");
+  // Only here is the machine's file one that a test may write.
+  const read = (env: Record<string, string>) => Bun.spawnSync(["git", "config", "--get", "example.word"], { cwd: dir, env: { ...childEnv(process.env), GIT_CONFIG_SYSTEM: file, HOME: dir, USERPROFILE: dir, ...env }, stdout: "pipe" }).stdout.toString().trim();
+  try {
+    writeFileSync(file, "[example]\nword = machine\n");
+    expect(read({})).toBe("machine"); expect(read(OWN_GIT)).toBe("");
+    writeFileSync(join(dir, ".gitconfig"), "[example]\nword = user\n");
+    expect(read({})).toBe("user"); expect(read(OWN_GIT)).toBe("");
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
 });
 
 // What keeps the tests off the real GitHub when a refusal is missing. The runner's own git runs here, with the settings it always has.
