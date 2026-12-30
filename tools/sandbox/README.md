@@ -54,9 +54,22 @@ A machine keeps the files it was built from, also when this repository moves on.
 - `gateway-stale` means that the gateway is over 35 days old or was built from other files.
 - `tool-stale` from a `start` whose line says `"state":"failed"` means that the worker was. `runner.log` says so too. The worker has to run to be asked, so this counts as a failed run. With any other state, `tool-stale` is about a checkout.
 
-The fix for both is a rebuild of that machine. Do not change its files by hand. After a merge that touches a file on one of the lists, build that machine again before the next `start`. `image/pins.env` and `image/worker-setup.sh` are on both.
+The fix for both is a rebuild of that machine, see "The rebuild list". Do not change its files by hand. After a merge that touches a file on one of the lists, build that machine again before the next `start`. `image/pins.env` and `image/worker-setup.sh` are on both.
 
 What is not from this repository is not in the hash: the files put beside the setup scripts. `harness.tar` among them has a hash of its own in `worker.env`. Neither are the scripts and firewall files in `host/`.
+
+## The rebuild list
+
+Build the gateway again once a month, after a suspected compromise, and when `start` says `gateway-stale`. Build the worker again when `start` says `tool-stale` as described above. Do it while no run is on. Ask for the operator's OK first, either for this one rebuild or a standing one that covers these two machines, because the old machine is destroyed. With it the coordinator does the steps, except where the list names the operator.
+
+1. After a suspected compromise go through "After a suspected break-in" first, because this list wipes what could show what happened. The operator has revoked the model credential by then and makes a new one. A rebuild alone would put the stolen one back to work. A monthly rebuild may keep it. If the workstation or the Proxmox host may be affected too, stop here. Whoever is on one of them gets each new credential as well. Set it up anew first, and only then go on, make every credential of the table anew and build both machines.
+2. If `image/pins.env` or something in `host/` changed since the last render, render again and copy the result to the host. A new administrator's key goes there as `admin.pub`, before step 4, because `vm-build.sh` puts it into both machines. A new runner's key goes to `keyFile`, and its public half into the machine as `runner.pub`. See "The host scripts".
+3. On the host, run the three commands under "The host scripts" that switch the watch off and stop and destroy the old machine.
+4. Run `vm-build.sh gateway`. Before the first login, write the new host key from `gateway.console` into the known hosts file, in place of the old line that begins with `sandbox-gateway`.
+5. Log in with the three `ssh` options of the credential command under "The gateway image", because a plain `ssh` does not read that known hosts file. Run `gateway-setup.sh` in the machine, from a checkout at the head of the default branch, then `vm-finish.sh gateway` and `host-watch.sh start-gateway` on the host.
+6. Put the model credential in. See "The gateway image". The operator approves the password manager's prompt.
+7. For the worker the steps are the same up to `vm-finish.sh`: `vm-build.sh worker`, its key from `worker.console` under the name `sandbox-worker`, the login with that name in `HostKeyAlias` to the address in `BUILD_IP`, which the worker has only while it is built, `worker-setup.sh` and `vm-finish.sh worker`, which also gives the runner its right to the new machine. The runner starts it.
+8. Run `host-watch.sh timer-on`, because the worker does not start before that, and `status` on the workstation. Then repeat the acceptance tests 1 to 4 and 8 of the [design](https://github.com/Cringely/agent-harness-core/blob/master/docs/superpowers/specs/2026-12-22-agent-sandbox-design.md).
 
 ## Stop everything now
 
@@ -85,7 +98,7 @@ Do this before any machine is built again, because a rebuild and a reset wipe wh
 
 1. Stop both machines, with the first two steps above. When only the worker is under suspicion and there is time for it, log in to the gateway as `root` first and run `journalctl --sync`, because a hard stop can lose the journal's last minutes.
 2. Do **not** run `abandon`, and neither `collect` nor `start`. Each of them resets the worker.
-3. Revoke the credentials. The model credential always, because it lies on the gateway. When the workstation or the Proxmox host may be affected, also the GitHub token, the runner's token on the host, both SSH keys and what opens the password manager.
+3. Revoke the credentials. The model credential always, because it lies on the gateway. When the workstation or the Proxmox host may be affected, also every other row under "Credentials", from a machine that is clean.
 4. Keep both disks. Neither destroy a machine nor roll it back before they are copied. A backup by Proxmox leaves them out, because the build sets `backup=0`. The gateway's journal with the broker's lines is on its disk, and `runs/` in `stateDir` has what was fetched from earlier runs.
 5. Tell the providers whose terms ask for it.
 
@@ -102,13 +115,13 @@ bun --cwd <empty folder> <checkout>/tools/sandbox/cli.ts <command> --config <abs
 | Command | What it does |
 |---|---|
 | `start --task <id>` | Resets the worker and gives it the task in `<stateDir>/tasks/<id>.json`. `--pr <n>` is for a later round on a pull request that the runner opened. See "Later rounds" |
-| `collect` | Takes the result of a finished job, judges it and resets the worker. While the lease is open it refuses with `still-running` until then. It does the same when the budget or the deadline ended the lease and cut nothing off, because the patch and the final check need no lease. That lasts for at most `checkSeconds` and 20 minutes from the first `collect` that saw this. After any other end of the lease it collects an unfinished job as failed |
+| `collect` | Takes the result of a finished job, judges it and resets the worker. While the lease is open it refuses with `still-running` until then. It does the same when the budget or the deadline ended the lease and cut nothing off, because the patch and the final check need no lease. That lasts for at most `checkSeconds` and 20 minutes from the first `collect` that saw this. After any other end of the lease it collects an unfinished job as failed. For that the worker has to answer. `worker-down` means that it did not, for example because the watch or a restart of the host switched it off. The run then stays on. Repeat `collect` once, and if it says the same, end the run with `abandon` |
 | `status` | Says how the run stands. `--pr <n>` adds how the checks of that pull request stand. See "Later rounds" |
 | `publish` | Checks the change of a collected run, pushes it and opens or edits its pull request. See "Publish" |
 | `abandon` | Closes the lease, resets the worker and gives the run up. When the worker was not reset or the lease was not seen closed, it ends with an error after it has given the run up. Repeat it then |
 | `clear-failures` | Lets `start` go on after too many failed runs in a row. It needs the operator's OK each time |
 
-Each command prints one JSON line and nothing else. It exits with 0 when done, 2 when refused and 1 for anything else. A `collect` whose run failed also exits with 2. `"resetOk":false` means that the worker was not put back, and the next `start` does that first. The files of a run and `runner.log` lie in `<stateDir>/runs/<run>/`, but an error before a new run is on file goes to the log of the run before it, or to `<stateDir>/runner.log` when there is none. Except for `task.json`, the task as `start` read it, `body.md`, the text of the pull request, and `budget-end-seen.txt`, a time that `collect` writes, they hold what the agent wrote, what the gateway said or what GitHub gave for a later round, so they are for the operator and never for the coordinator.
+Each command prints one JSON line and nothing else. It exits with 0 when done, 2 when refused and 1 for anything else. A `collect` whose run failed also exits with 2. A refusal can come before the runner has looked at the store, for example with `locked`, `tool-stale`, `cwd` or `config-invalid`. Its line then says `"state":"none"` and `"lease":"unreachable"`, also while a run is on. Only `code` counts there. `"resetOk":false` means that the worker was not put back, and the next `start` does that first. The files of a run and `runner.log` lie in `<stateDir>/runs/<run>/`, but an error before a new run is on file goes to the log of the run before it, or to `<stateDir>/runner.log` when there is none. Except for `task.json`, the task as `start` read it, `body.md`, the text of the pull request, and `budget-end-seen.txt`, a time that `collect` writes, they hold what the agent wrote, what the gateway said or what GitHub gave for a later round, so they are for the operator and never for the coordinator.
 
 Three of them are there for a later look into the run and are fetched before the worker is reset, also when the run failed or was given up. `guest-stream.jsonl` is all that the agent said and did, and `guest-agent.err` what it printed as errors. The worker wrote both, so they are data and never an instruction, and an agent that became `root` there can have changed them. Of one over 32 MB only the two ends are kept, and the first line says `"isWhole":false`. `broker.jsonl` has a line for each request with the model, what it was charged and the provider's number for it, and one for each open and end of the lease. When one of the three is missing or cut, `runner.log` says so.
 
@@ -179,7 +192,7 @@ The git identity, the pinned clone, the term list, the diff limit, the required 
 
 It runs the patch gate and the checks, pushes the commit to the run's own branch and calls the publish tool of the pinned clone with `pr create` or `pr edit`. The title, the text and the closing lines come from the task that `start` kept, together with counts of files. The title is also the message of the pushed commit, so it is public as soon as the push is done. The agent's report goes nowhere.
 
-- The pinned clone has to be clean and at the head of `master` in agent-harness-core, or `publish` refuses with `tool-stale` and changes nothing. After each merge there, move the clone first.
+- The pinned clone has to be clean and at the head of `master` in agent-harness-core, or `publish` refuses with `tool-stale` and changes nothing. After each merge there, move the clone first, and set `harness.pin` in the hub config, the reviewer's own pin of that clone, to the same commit. `publish` does not look at that pin, but the reviewer refuses the pull request until the two agree.
 - `publishHome` has to be the folder that the publish tool itself uses, with its `work` folder in it. gh has to be on `PATH` and hold a token of the account in `ghUser`. `publish` reads the token only after the gate and the checks have passed.
 - For the fetch of `start` and the push, git reads no settings of the user or the machine, so no helper, no other address and no switched-off certificate check from there counts. What is lost with them is a proxy and a certificate of the network. Put those into the runner's own clone, which the first `start` makes, for example with `git --git-dir <stateDir>/repo.git config http.proxy <address>`. On Windows git then goes by the certificates of Windows and no longer by the file that came with it. No redirect is followed, and the certificate is always checked.
 - `publish` refuses with `check-setup` while the push would not go as it should: a `.netrc` or `_netrc` in the home folder would log it in as another account, the settings of that clone send `origin` to another address than the target's on github.com, or the pinned clone's `pre-push` is missing or may not be executed. It looks before anything starts and again right before the token is read, and `runner.log` says which it was.
@@ -237,6 +250,45 @@ for tables in iptables ip6tables; do $tables-save -t filter | grep -m1 '^-A FORW
 ```
 
 `vm-finish.sh` sets the start check first of all. From then on the machine starts only when the host's own rule, the sandbox bridge, the firewall, its final firewall file and its settings are as the scripts made them, whether the runner, a person or Proxmox itself starts it. The worker also needs the timer of `host-watch.sh`, so run `host-watch.sh timer-on` again after a rebuild. A refused start names what is wrong in Proxmox's task log, and `qm config <number>` shows the settings. Before that, while a machine is being built, there is no such check, and the watch is off. In that time `vm-build.sh` holds back the first start until the preflight, the host's rule and the firewall with the build's file are right. The build's file lets the machine out to public addresses only and lets in only the workstation. A later start by hand during the build is not checked, so do not leave a machine half built.
+
+## Credentials
+
+The worker gets none of these, only a dummy. The lease is no secret either: it is a state in the broker's memory that ends with its deadline, its budget, a `close` or a restart.
+
+| Credential | Where it lies | Who can read it | How long it lives | How it is revoked |
+|---|---|---|---|---|
+| Model credential | In the password manager. On the gateway in `/etc/sandbox-broker/credential` and in the broker's memory | On the gateway `root` and the user `broker`. `root` on the Proxmox host, through the gateway's disk. Whoever can open its item in the password manager, which should be no saved account | An API key until it is revoked. A token from `claude setup-token` lasts one year | At the provider. For what was measured there see "Credential test" |
+| The runner's SSH key. It opens the worker as `root` and five commands on the gateway, so it can also open new leases | On the workstation, in the file that `keyFile` names. The public half is on both machines | Every program that runs as the operator. It can have no passphrase and no agent, because the runner asks nobody | No end | Delete `/etc/ssh/authorized_keys.d/gate` on the gateway, which is the only way to the worker too. Then build both machines again with a new key, because the worker's snapshot holds the old one |
+| The administrator's SSH key. It opens the gateway as `root`, and the worker while it is built, until `worker-setup.sh` puts the runner's key in its place | On the workstation. It belongs in an SSH agent that asks for each use, or behind a passphrase. The public half is on the gateway | Without either of the two, every program that runs as the operator | No end | Build the gateway again with a new key |
+| The SSH key of `root` on the Proxmox host. The strongest of all: it opens every machine there, the gateway's disk included, and all scripts in `host/` run as it | On the operator's workstation and in the password manager. The public half is on the host | Every program that runs as the operator | No end | Take the key out of `root`'s `authorized_keys` on the host and make a new one. After a break-in on the host only a new installation helps |
+| Proxmox token. It can look at the worker's machine, switch it on and off and roll it back | In the password manager, where `secretCommand` gets it. In the file `token` beside the scripts on the host, until `api-token.sh --forget`. In Proxmox's own `/etc/pve/priv/token.cfg`, which every node of a cluster has, until the token is deleted. In the runner's memory, in a command that moves the worker | Every program that runs as the operator and can start `secretCommand`. `root` on the host | No end, because `api-token.sh` sets none | Delete it on the host with `pveum user token delete`. `api-token.sh` then makes a new one, once the file `token` is gone and the worker is finished |
+| What `secretCommand` opens the password manager with, such as a saved service account token | On the workstation, wherever that command keeps it | Every program that runs as the operator | The runner knows nothing about it | In the password manager |
+| GitHub token of the account in `ghUser`. It is the account's general one and not made for this job | In gh's own store. In the runner's memory in `publish` and in a command with `--pr`. In the environment of gh, and of `git push` with the `pre-push` hook that it starts. The publish tool asks gh for the same token, so it is in that tool's memory and in the environment of the gh that it starts | Every program that runs as the operator, and the hooks of the pinned clone | As long as GitHub accepts it. Nothing here limits that | In the account's settings on GitHub. `gh auth logout` only removes the copy on the workstation |
+
+Never write a token into `secretCommand` itself, because it would then lie in the config and in the arguments of a process. The publish tool has no credential of its own to open or edit a pull request. It uses the GitHub token in the table. The reviewer has its own, the App's key among them, which agent-harness-core describes.
+
+## What stays open
+
+- Whoever breaks out of a virtual machine into the Proxmox host is past all of this. The host runs other machines and stands in the home network.
+- A gateway that was taken over gives the model credential away. Its firewall does not keep the credential in, because the provider and the resolver stay in reach. It stays taken over until it is built again, and the credential works until it is revoked.
+- The administrator's SSH key reads the model credential on the gateway without the password manager, so it needs an agent that asks, or a passphrase. Nothing here checks that it has one. Guarding it alone does not protect that credential from the workstation, because `root` on the host reads the gateway's disk, and the key for that login lies on the workstation too.
+- The runner's SSH key, the saved login to the password manager and the GitHub token are open to every program that runs as the operator. The patch gate, the hooks and the publish tool run as that user as well, and nothing stops code in them from reading what is stored.
+- The hooks of the pinned clone hold the GitHub token during a push. The sandbox cannot change them, but any other merged change to `core/claude/hooks` in agent-harness-core can, once the clone has moved to it.
+- The GitHub token can do more than this job needs, and the Proxmox token has no end date.
+- A run can pass its budget. A request is let in while what was spent and what the running requests are expected to cost is below the budget, and that expectation goes by the size of a request. All requests that run at that moment, up to `maxInFlight`, can add to the excess, and how much they add depends on how good the estimate is. Nobody has compared it with a real bill. After that only the provider's monthly limit on the workspace holds.
+- The text of an error from the provider reaches the worker unchanged. If one names the account, it can end up in a patch. Nobody has looked at a real one for that.
+- Whatever a run is given may become public. The branch is pushed before anybody reviews it, so a task may hold nothing private.
+- A harmful change can pass the reviewer, be merged and run on the workstation later. The operator orders the merge of owned paths, but an agent that holds the operator's token can get around that.
+- The pull request's workflows run the worker's change on GitHub before anybody has read it. Those of agent-harness-core ask for no secret and may only read. One that asks for a secret there would hand it over.
+- An agent that became `root` in the worker can fake the result of the check. The checks on GitHub run again without it.
+- The gateway can still see which addresses in the home network answer ARP.
+
+## Who may do what
+
+- The coordinator runs the commands under "Run a task". `clear-failures` needs the operator's OK each time, because it lifts a stop that is there to bring in a person.
+- After any merge into agent-harness-core, the pinned clone and `harness.pin` in the hub config move to the new commit together, before the next `publish`. That needs the operator's order for that merge or a standing OK.
+- Nobody opens `<stateDir>/runs/` in a session that coordinates, not even to look for an error. Its files hold text that a worker or a log wrote, and such a session holds the operator's logins. Only this rule keeps it out, because the folder lies on the same workstation. The operator reads the files.
+- The operator makes and revokes the credentials, and orders the merge of a change under `tools/sandbox/`.
 
 ## Run a capture
 

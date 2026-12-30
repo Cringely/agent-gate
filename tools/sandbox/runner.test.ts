@@ -716,6 +716,12 @@ describe("collect", () => {
     expect(run().state).toBe("collecting"); expect(posts()).toEqual([]);
     expect(await collect(d)).toMatchObject({ state: "collected", code: "ok", resetOk: true, checkBefore: "fail", succeeded: 5, refused: 1, spentCents: 42 });
   });
+  test("a worker that is off keeps the run on after its lease has ended, until abandon", async () => {
+    remote.lease = { ...remote.lease, state: "closed", reason: "deadline", cutOff: true };
+    remote.broken.set("get status.json", new SandboxError("worker-down", "exit 255"));
+    for (const _ of [1, 2]) { expect((await errorOf(collect(d))).code).toBe("worker-down"); expect(run()).toMatchObject({ state: "collecting", code: "ok" }); }
+    expect(await abandon(d)).toMatchObject({ state: "failed", code: "abandoned", resetOk: true });
+  });
   test("a reset and a stop that both fail leave the verdict as it was saved", async () => {
     d.proxmox = { ...d.proxmox, rollback: () => { throw new Error("no answer"); }, stop: () => { throw new Error("no answer"); } };
     expect((await collect(d)).resetOk).toBe(false);

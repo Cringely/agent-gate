@@ -528,3 +528,25 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: asking agent-harness-core to give the folder an owner, because its own rules leave it open on purpose.
 - Cost: work on the pattern documents has to be done outside the sandbox.
 - Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: where the sandbox departs from the approved design (agent-harness-core #236)
+
+The design is `docs/superpowers/specs/2026-12-22-agent-sandbox-design.md` in agent-harness-core. These choices were made while the plan was written, and no public document recorded them as decisions. The design was corrected there since, with pull request 387 of that repository.
+
+- Choice: code writes the text of the pull request from the task and from counts. The design has a model without tools write a summary from the diff. That would be a second model call outside the budget, and a hostile diff could steer text into a public place. The reviewer reads the diff anyway.
+- Choice: the coordinator's line names only changed files that exist on the default branch and counts the new ones. The design shows all changed paths. The worker chooses the name of a new file, so it could carry a message.
+- Choice: when a failed rollback leaves the worker's machine locked, the next `start` refuses with `worker-locked` until a person unlocks it on the host. The design only says that the next start repeats the rollback, which it does when there is no lock. The runner's token cannot take a lock away.
+- Choice: the budget of a run is in dollars, not in tokens. Reading the cache again makes up most of a long run's tokens and costs a small part of what fresh input or output does, so a count of tokens says little about the harm.
+- Choice: the patch gate refuses the whole of `account/claude` and `packs` and every name that begins with a dot. The design names two folders of skills and a list of dot names. The two folders hold what agents load or run, hooks and settings among them, and a list of names misses the next tool.
+- Choice: the worker's disk may have up to 60 GB, and the host's values set the size. The design says 60 GB. The disk shares a pool with other machines, and a full pool stops all of them.
+- Choice: the model credential is an API key in its own workspace with a monthly limit. The design tries a subscription token first and has the key as the fallback. The provider's published terms do not settle whether one person may put a subscription token behind a broker, and a wrong guess could cost the account.
+- Drafted by: coordinator. Decided by: operator for the API key, coordinator for the rest, as reversible defaults the operator may overturn.
+
+## 2026-12-29: what a rebuild does about the credentials (agent-harness-core #236)
+
+- Choice: after a suspected compromise the model credential is revoked and made anew before the gateway is built again. A monthly rebuild may keep it. The design asked only for the rebuild, and that would have put a stolen credential back to work.
+- Rejected: a new credential every month, because the operator would have to make it each time.
+- Choice: the administrator's SSH key belongs in an agent that asks for each use, or behind a passphrase. It is `root` on the gateway, so as a plain file it would open the model credential to every program of the operator and go around the password manager's prompt.
+- Accepted: nothing in the code can see how that key is kept. It is also not enough alone, because the key of `root` on the host opens the gateway's disk.
+- Accepted: the GitHub token is the account's general one, because the publish tool asks gh for the same one and a narrower token needs a change there. The Proxmox token has no end date. Both stand in `tools/sandbox/README.md` under "What stays open".
+- Drafted by: coordinator. Decided by: coordinator, as reversible defaults the operator may overturn.
