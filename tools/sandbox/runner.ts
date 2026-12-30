@@ -233,6 +233,8 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
   // The device the gateway's probe will call. If it is silent from here too, "blocked" would prove nothing.
   if ((await d.homeProbe().catch(() => "blocked")) !== "answered") throw new SandboxRefusal("probe-target");
   const run = newRun(task, pr, pull, source);
+  // First of all, because a folder of a run without a store reads as a store that was deleted.
+  d.store.write(data);
   // Before the save, so that every run on file has its task.
   mkdirSync(d.runDir(run.id), { recursive: true });
   writeFileSync(join(d.runDir(run.id), "task.json"), JSON.stringify(task));

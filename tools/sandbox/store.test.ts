@@ -26,6 +26,16 @@ const saved = (dir: string) => using(dir, (store) => store.read());
 
 describe("a store", () => {
   test("that was never written reads as no run, no failures and no pulls", () => expect(saved(folder())).toEqual(EMPTY));
+  test("that is gone while the folder of a run is still there refuses, and is not made anew", () => {
+    const dir = folder();
+    mkdirSync(join(dir, "runs"));
+    expect(saved(dir)).toEqual(EMPTY);
+    mkdirSync(join(dir, "runs", run.id));
+    expect(() => Store.open(dir)).toThrow("internal");
+    expect(readdirSync(dir)).toEqual(["runs"]);
+    writeFileSync(join(dir, FILE), JSON.stringify(full));
+    expect(saved(dir)).toEqual(full);
+  });
   test("gives back what was written, also to the next command", () => {
     const dir = folder();
     for (const data of [full, { ...full, run: fresh }, EMPTY]) {

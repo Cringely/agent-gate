@@ -169,6 +169,13 @@ describe("start", () => {
     expect(() => startedTask(d, run())).toThrow("task-invalid");
   });
 
+  test("the store is on file before the folder of the first run, so that a crash between the two stops no later command", async () => {
+    const seen: boolean[] = [], write = d.store.write.bind(d.store);
+    const spy = spyOn(d.store, "write").mockImplementation((data) => { seen.push(existsSync(join(d.config.paths.stateDir, "runs"))); write(data); });
+    try { await start(d, task, null); } finally { spy.mockRestore(); }
+    expect(seen.slice(0, 2)).toEqual([false, true]);
+  });
+
   let given: Task;
   test.each<[string, string, () => void]>([
     ["a lease that is open", "lease-open", () => { remote.lease = { ...OPEN, run: "0".repeat(12) }; }],
@@ -302,7 +309,7 @@ describe("start", () => {
 
   test("a process that dies after the first save leaves a run that only abandon ends", async () => {
     const write = d.store.write.bind(d.store);
-    const spy = spyOn(d.store, "write").mockImplementationOnce((data) => { write(data); throw new Error("killed"); });
+    const spy = spyOn(d.store, "write").mockImplementation((data) => { write(data); if (data.run !== null) throw new Error("killed"); });
     await errorOf(start(d, task, null));
     spy.mockRestore();
     expect(run().state).toBe("starting"); expect(posts()).toEqual([]);

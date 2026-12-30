@@ -1,7 +1,7 @@
 // What the runner remembers between commands: the current run, the failures in a row and its pull requests. One JSON
 // file in the operator's state folder. The lock and the write follow agent-harness-core's tools/pr-review/hub-store.ts.
-// There is no init command, unlike there. A lost store forgets a run, and the open lease still stops a second start.
-import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+// There is no init command, unlike there. A missing store is a new one only while no run has left a folder.
+import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CODES, type Code } from "./codes";
 import { SandboxError, SandboxRefusal } from "./errors";
@@ -58,14 +58,25 @@ function parseStore(bytes: Uint8Array): StoreData {
   throw broken("does not hold what it should");
 }
 
+function hasRuns(dir: string): boolean {
+  try {
+    return readdirSync(join(dir, "runs")).length > 0;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw broken("cannot tell whether there are runs");
+  }
+}
+
 function readStore(dir: string): StoreData {
   const file = join(dir, STORE_FILE);
   try {
     // lstat, so that a link to nowhere counts as a store that is there.
     lstatSync(file);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { version: 1, run: null, failedInARow: 0, pulls: {} };
-    throw broken("file cannot be checked");
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw broken("file cannot be checked");
+    // Taken for an empty one, a store that somebody deleted would set the count of failed runs back without a word.
+    if (hasRuns(dir)) throw broken("file is gone, and there are runs");
+    return { version: 1, run: null, failedInARow: 0, pulls: {} };
   }
   const place = checkOutsideCheckout(file, "file");
   if (!place.ok) throw broken(`file ${place.reason}`);
