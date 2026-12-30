@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # vm-finish.sh <gateway | worker>
-# Takes a machine that its setup script has shut down off the build network: no cloud-init, the final cards, the final
-# firewall file. The worker then gets the snapshot "clean", which every run starts from, and the runner its right to it.
+# Takes a machine that its setup script has shut down off the build network: the check at each start, no cloud-init, the
+# final cards, the final firewall file. The worker then gets the snapshot "clean", which every run starts from, and the runner its right to it.
 # A worker that has the snapshot is not finished again. Destroy it and start over with vm-build.sh.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/vm-build.sh"   # for its functions
 settings=/etc/pve/qemu-server/@WORKER_ID@.conf
 
 main() {
-  local cards said
+  local cards said folder
   machine "$@"
   this_host
   [ "$(qm config "$id" 2>> "$log" | sed -n 's/^name: //p')" = "sandbox-$1" ] || stop "vm-build.sh did not make this machine"
@@ -17,6 +17,13 @@ main() {
     stop "the worker has the snapshot clean, or its settings cannot be read. Destroy it and build it again"
   fi
   [ "$(qm status "$id" 2>> "$log")" = "status: stopped" ] || stop "the machine is not off"
+
+  folder=$(snippets_folder) || stop "the storage for the start check takes no snippets. README.md has the command for it"
+
+  # First, so that from here on no start gets past the check until the final firewall file is there.
+  mkdir -p "$folder"
+  install -m 755 "$here/start-check.sh" "$folder/$hook" || stop "the start check could not be put in place"
+  quiet qm set "$id" --hookscript "$SNIPPETS:snippets/$hook" || stop "the start check could not be set, see host.log"
 
   # net0 stays on the home side of the gateway, because the gateway's network file goes by the slot of the card.
   case "$1" in
@@ -34,6 +41,7 @@ main() {
     stop "the firewall's compiler warns, see host.log. The machine's firewall file lets nothing through now, so do not start it"
   fi
   wait_firewall || stop "the firewall did not take up the machine's file"
+  quiet bash "$folder/$hook" "$id" pre-start || stop "the start check would not let this machine start, see host.log"
 
   if [ "$1" = worker ]; then
     # After everything above, because the snapshot also holds the hardware.

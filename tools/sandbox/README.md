@@ -42,9 +42,19 @@ A read that gave nothing makes the line fail, and the credential that was there 
 
 Everything in `host/` is for the Proxmox host. The files hold names such as `@WORKER_ID@` and do not work as they are. Copy `host/host.env.example` to a folder outside every checkout, put the real values in, and run `bun tools/sandbox/host/render.ts <host.env> <new folder>`. The result names the host, so it stays out of every repository.
 
+Proxmox asks `start-check.sh` before it starts a finished machine, and it does that only for a file in a storage that takes snippets. No script here changes a storage, so do it once by hand, as root on the host. `grep -A 5 '^dir: <storage>$' /etc/pve/storage.cfg` shows the content types that the storage named `SNIPPETS` in `host.env` has now. Then add one:
+
+```bash
+pvesm set <storage> --content <types it has now>,snippets
+```
+
+To undo it, give the same command the old types alone. Do that only when both machines are destroyed, because neither starts without its check.
+
 `preflight.sh` goes to the host on stdin and writes nothing there. Run it before `net-up.sh`. `vm-build.sh` runs it again and stops when it does. The others need the whole rendered folder at `/root/sandbox`, with the administrator's public key beside them as `admin.pub`. Start them with `bash`. Each one's first lines say what it does. The order is `net-up.sh`, then for each machine `vm-build.sh`, its setup script from `image/` and `vm-finish.sh`, then `api-token.sh`, `host-watch.sh start-gateway` and `host-watch.sh timer-on`.
 
 They print `OK` or `STOP` and no name or address of the host, except that `preflight.sh` gives the numbers of guests to restart and `api-token.sh` ends with the token's rights. What Proxmox itself printed is in `host.log` in that folder. `host-watch.sh` compares the machines' firewall files and the host's own rule with the rendered ones, so a change has to be made in both places. After a render with another machine number or bridge, run `net-down.sh` and `net-up.sh` again. `vm-finish.sh` refuses a worker that it finished before, so to change one, destroy it and build it again.
+
+`vm-finish.sh` sets the start check first of all. From then on the machine starts only when the host's own rule, the firewall and its final firewall file are in place, whether the runner, a person or Proxmox itself starts it. Before that, while a machine is being built, there is no such check, and the watch is off. In that time `vm-build.sh` holds back the first start until the preflight, the host's rule and the firewall with the build's file are right. The build's file lets the machine out to public addresses only and lets in only the workstation. A later start by hand during the build is not checked, so do not leave a machine half built.
 
 ## Run a capture
 

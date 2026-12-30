@@ -166,3 +166,12 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Why: the file is copied by hand onto a machine with internet access, and what is in it runs beside the agent. Nothing noticed an old, cut or changed copy.
 - Rejected: a hash in `pins.env`, because agent-harness-core changes far more often than this repository, and its commits are the operator's own.
 - Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: Proxmox checks each start of a finished machine (agent-harness-core #236)
+
+- Choice: both machines get a hookscript that ends a start when the host's rule, the firewall or the machine's file is wrong. It calls `host-watch.sh`, so the watch and the start use the same checks. The watch counts a machine without it, or with a changed one, as not closed off.
+- Choice: `vm-finish.sh` sets it before anything else and before the snapshot. During the build there is none, because the build uses another firewall file and `vm-build.sh` checks before the first start.
+- Why: the runner or a person could start a machine while its filter was wrong, and it ran until the next look of the watch. This replaces what the entry on the watch rejected for the time being.
+- Rejected: turning the content type `snippets` on by script, because it changes a storage that other machines use. The checks themselves in the hook's file, because a second copy would drift.
+- Accepted: when the scripts in `/root/sandbox` are gone or the firewall does not settle within half a minute, neither machine starts.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
