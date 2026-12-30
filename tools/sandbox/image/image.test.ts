@@ -290,6 +290,12 @@ test.each(["api-key", "subscription"])("the broker listens on the sandbox side a
   expect(builtAt).toEndWith("Z");
   expect(Math.abs(Date.parse(builtAt) - Date.now())).toBeLessThan(60_000);
 });
+// The build stops when the two differ, and no test runs a whole build.
+test("worker-setup.sh waits for the word that the probe says where nothing listens", () => {
+  const word = /bun "\$opt\/probe\.ts" 127\.0\.0\.1 1\)" = (\w+) \]/.exec(read("worker-setup.sh"))![1]!;
+  const end = Bun.spawnSync([process.execPath, join(import.meta.dir, "../broker/probe.ts"), "127.0.0.1", "1"]);
+  expect(end.stdout.toString().trim()).toBe(word);
+});
 test("the probe calls the home device", () => expect(JSON.parse(gate("probe_config").out)).toEqual({ host: "192.0.2.9", port: 443 }));
 
 test.each([

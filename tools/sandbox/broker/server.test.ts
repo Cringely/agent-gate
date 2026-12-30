@@ -148,6 +148,20 @@ test("uploads that never finish give their places back, and do not count against
   expect(lease.status()).toMatchObject({ state: "open", refused: 0, errors: 0 });
   const res = await fetch(post()); expect(res.status).toBe(200); await res.text();
 });
+test("an upload that never finishes also loses its connection, while an answer with a longer silence stays whole", async () => {
+  lease.open(ARGS);
+  const whole = await messageStream(MODEL, { type: "text", text: "x" }).bytes();
+  provider.respond = () => new Response(new ReadableStream({ async start(c) { c.enqueue(whole.slice(0, 50)); await Bun.sleep(12_000); c.enqueue(whole.slice(50)); c.close(); } }), { headers: { "content-type": "text/event-stream" } });
+  const server = Bun.serve({ ...SERVER, hostname: "127.0.0.1", port: 0, fetch: broker({ readMs: 1000 }) });
+  const long = fetch(new Request(`http://127.0.0.1:${server.port}/v1/messages?beta=true`, post())).then((res) => res.text());
+  let said = ""; const gone = Promise.withResolvers<string>();
+  const client = await Bun.connect({ hostname: "127.0.0.1", port: server.port!, socket: { data(_, chunk) { said += chunk; }, close() { gone.resolve("closed"); } } });
+  client.write("POST /v1/messages?beta=true HTTP/1.1\r\nhost: broker\r\ncontent-length: 4194304\r\n\r\n{");
+  expect(await Promise.race([gone.promise, Bun.sleep(11_000).then(() => "open")])).toBe("closed");
+  expect(said).toStartWith(`HTTP/1.1 ${RULES.refusalStatus} `);
+  expect(await long).toContain("message_stop");
+  await server.stop(true);
+}, 30_000);
 test("ten requests one after the other all get through", async () => {
   lease.open(ARGS); const fetch = broker();
   for (let i = 0; i < 10; i++) { const res = await fetch(post()); expect(res.status).toBe(200); await res.text(); }
@@ -300,12 +314,16 @@ test("a good gateway config is read, in either mode", () => {
   untouched = true;
   expect(parseConfig(CONFIG, RULES)).toEqual({ listen: "192.0.2.1", port: 8787, kind: "api-key", builtAt: Date.parse(CONFIG.builtAt) });
   expect(parseConfig({ ...CONFIG, kind: "subscription" }, RULES).kind).toBe("subscription");
+  for (const listen of ["10.0.0.0", "::1", "2001:db8::", "::ffff:192.0.2.1"]) expect(parseConfig({ ...CONFIG, listen }, RULES).listen).toBe(listen);
 });
 test.each([
   ["not an object", null],
   ["no address to listen on", { ...CONFIG, listen: undefined }],
   ["an empty address", { ...CONFIG, listen: "" }],
   ["an address that is not text", { ...CONFIG, listen: 1 }],
+  ["a name in place of an address", { ...CONFIG, listen: "localhost" }],
+  ["an address with a space", { ...CONFIG, listen: "192.0.2.1 " }],
+  ...["0.0.0.0", "0", "::", "::0", "0:0:0:0:0:0:0:0", "::0.0.0.0", "::%1", "::ffff:0.0.0.0", "::FFFF:0:0", "0:0:0:0:0:ffff::"].map((listen): [string, unknown] => [`${listen}, which means every address`, { ...CONFIG, listen }]),
   ["no port", { ...CONFIG, port: undefined }],
   ["port 0, which means any port", { ...CONFIG, port: 0 }],
   ["a port over the range", { ...CONFIG, port: 65536 }],

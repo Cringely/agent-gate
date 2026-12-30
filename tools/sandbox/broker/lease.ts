@@ -79,8 +79,11 @@ export class Lease {
     this.#last.spentMicroUsd += cost(microUsd);
     if (this.#open) {
       if (ok) {
-        this.#streak = 0;
-        if (ticket.kind === "messages") this.#last.succeeded++;
+        // Not for a count of tokens. It is free, so a worker could clear its failures with one after each.
+        if (ticket.kind === "messages") {
+          this.#streak = 0;
+          this.#last.succeeded++;
+        }
       } else {
         this.#last.errors++;
         this.#failed();

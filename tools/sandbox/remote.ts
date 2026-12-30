@@ -3,6 +3,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LeaseStatus, OpenArgs } from "./broker/lease";
+import type { ProbeWord } from "./broker/probe";
 import type { CredentialKind, SandboxConfig } from "./config";
 import { SandboxError, SandboxRefusal } from "./errors";
 import { childEnv } from "./guard";
@@ -15,8 +16,8 @@ export interface Remote {
   openLease(args: OpenArgs): Promise<LeaseStatus>;
   closeLease(): Promise<LeaseStatus>;
   leaseStatus(): Promise<GatewayStatus>;
-  probeGateway(): Promise<"answered" | "blocked">;
-  probeWorker(): Promise<"answered" | "blocked">;
+  probeGateway(): Promise<ProbeWord>;
+  probeWorker(): Promise<ProbeWord>;
   waitForWorker(timeoutMs: number): Promise<void>;
   put(name: "base.tar" | "task.json" | "feedback.txt", bytes: Uint8Array): Promise<void>;
   startJob(): Promise<void>;
@@ -40,6 +41,7 @@ const LEASE = {
 } satisfies Record<keyof LeaseStatus, Test>;
 // An age below zero means that the gateway's clock is wrong. Taken as it is, it would pass every limit on the age.
 const GATEWAY_STATUS = { ...LEASE, gatewayAgeDays: isWhole, kind: oneOf("api-key", "subscription") } satisfies Record<keyof GatewayStatus, Test>;
+const PROBE_WORDS = ["answered", "refused", "blocked"] as const satisfies readonly ProbeWord[];
 
 // config.ts refuses the characters that ssh or a shell would read as more than a part of a path. The backslash is left,
 // which ssh takes as an escape in some places. Windows takes a slash as well.
@@ -113,8 +115,8 @@ export function openRemote(c: SandboxConfig, run: typeof runBounded = runBounded
     openLease: async (args) => (await askGateway("open", LEASE, args)) as LeaseStatus,
     closeLease: async () => (await askGateway("close", LEASE)) as LeaseStatus,
     leaseStatus: async () => (await askGateway("status", GATEWAY_STATUS)) as GatewayStatus,
-    probeGateway: async () => ((await askGateway("probe", { probe: oneOf("answered", "blocked") })) as { probe: "answered" | "blocked" }).probe,
-    probeWorker: () => askWorker("probe", ["answered", "blocked"]),
+    probeGateway: async () => ((await askGateway("probe", { probe: oneOf(...PROBE_WORDS) })) as { probe: ProbeWord }).probe,
+    probeWorker: () => askWorker("probe", PROBE_WORDS),
     async waitForWorker(timeoutMs) {
       for (const end = performance.now() + timeoutMs; ; ) {
         try {
