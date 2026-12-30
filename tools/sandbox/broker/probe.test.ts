@@ -9,11 +9,14 @@ test("a listening port answers", async () => {
   expect(await tcpProbe("127.0.0.1", server.port)).toBe("answered");
   server.stop(true);
 });
-test("a refusal comes from a machine that was reached, so it is an answer", async () => {
+test("a port where nothing listens is refused, not answered", async () => {
   const server = listen(); const { port } = server; server.stop(true);
-  expect(await tcpProbe("127.0.0.1", port)).toBe("answered");
+  expect(await tcpProbe("127.0.0.1", port)).toBe("refused");
 });
-test("silence until the limit is blocked", async () => {
+test("an address that no connection can be made to is refused, not answered", async () => {
+  expect(await tcpProbe("255.255.255.255", 80)).toBe("refused");
+});
+test("silence until the limit is blocked, here from an address that no machine has", async () => {
   expect(await tcpProbe("192.0.2.1", 80, 300)).toBe("blocked");
 });
 test("a name that does not resolve was never tried, so it is an error", async () => {
@@ -32,6 +35,7 @@ test("as a script it prints the word, or exits 1", () => {
   const server = listen();
   const run = (...args: string[]) => { const end = Bun.spawnSync([process.execPath, `${import.meta.dir}/probe.ts`, ...args]); return [end.exitCode, end.stdout.toString().trim()]; };
   expect(run("127.0.0.1", String(server.port))).toEqual([0, "answered"]);
+  expect(run("255.255.255.255", "80")).toEqual([0, "refused"]);
   expect(run()).toEqual([1, ""]);
   expect(run("127.0.0.1", "x")).toEqual([1, ""]);
   server.stop(true);

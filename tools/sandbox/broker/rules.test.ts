@@ -18,6 +18,13 @@ const send = (body: unknown, o: { headers?: Record<string, string>; path?: strin
 const code = (r: ReturnType<typeof send>) => (r.ok ? "ok" : r.code);
 const change = (fn: (b: any) => void) => { const b = good(); fn(b); return code(send(b)); };
 const block = (b: object) => change((x) => { x.messages[0].content = [b]; });
+// The lists as they would be if pictures and documents were let in again. The rule for what they may carry stays for that day.
+const MEDIA: Rules = { ...RULES, blocks: { ...RULES.blocks, image: ["type", "source", "cache_control"], document: ["type", "source", "title", "context", "citations", "cache_control"] } };
+const media = (b: object, field: "messages" | "system" = "messages") => {
+  const body = good();
+  if (field === "system") body.system = [b]; else body.messages[0].content = [b];
+  return code(send(body, { rules: MEDIA }));
+};
 
 test("a plain request passes and the client's credential is dropped", () => {
   const r = send(good(), { headers: { authorization: "Bearer other", "x-api-key": "other" } });
@@ -84,22 +91,25 @@ test.each([
   ["tools that are not a list", () => change((b) => { b.tools = {}; }), "tool"],
   ["a tool that is not an object", () => change((b) => { b.tools.push("t"); }), "tool"],
   ["a tool whose type is null", () => change((b) => { b.tools[0].type = null; }), "tool"],
-  ["an image by address", () => block({ type: "image", source: { type: "url", url: "https://example.test/a.png" } }), "source"],
-  ["a stored file", () => block({ type: "document", source: { type: "file", file_id: "f" } }), "source"],
-  ["an address beside inline data", () => block({ type: "image", source: { type: "base64", data: "", url: "https://example.test" } }), "source"],
-  ["a source that is a string", () => block({ type: "image", source: "https://example.test/a.png" }), "source"],
-  ["a source that is a list", () => block({ type: "image", source: [{ type: "url", url: "u" }] }), "source"],
-  ["a source without a type", () => block({ type: "image", source: { url: "u" } }), "source"],
-  ["an address inside a tool result", () => block({ type: "tool_result", tool_use_id: "t", content: [{ type: "image", source: { type: "url", url: "u" } }] }), "source"],
-  ["an address inside a content source inside a tool result", () => block({ type: "tool_result", tool_use_id: "t", content: [{ type: "document", source: { type: "content", content: [{ type: "image", source: { type: "url", url: "u" } }] } }] }), "source"],
-  ["a stored file in the system prompt", () => change((b) => { b.system = [{ type: "document", source: { type: "file", file_id: "f" } }]; }), "source"],
+  ["an image by address", () => media({ type: "image", source: { type: "url", url: "https://example.test/a.png" } }), "source"],
+  ["a stored file", () => media({ type: "document", source: { type: "file", file_id: "f" } }), "source"],
+  ["an address beside inline data", () => media({ type: "image", source: { type: "base64", data: "", url: "https://example.test" } }), "source"],
+  ["a source that is a string", () => media({ type: "image", source: "https://example.test/a.png" }), "source"],
+  ["a source that is a list", () => media({ type: "image", source: [{ type: "url", url: "u" }] }), "source"],
+  ["a source without a type", () => media({ type: "image", source: { url: "u" } }), "source"],
+  ["an address inside a tool result", () => media({ type: "tool_result", tool_use_id: "t", content: [{ type: "image", source: { type: "url", url: "u" } }] }), "source"],
+  ["an address inside a content source inside a tool result", () => media({ type: "tool_result", tool_use_id: "t", content: [{ type: "document", source: { type: "content", content: [{ type: "image", source: { type: "url", url: "u" } }] } }] }), "source"],
+  ["a stored file in the system prompt", () => media({ type: "document", source: { type: "file", file_id: "f" } }, "system"), "source"],
+  ["a picture", () => block({ type: "image", source: { type: "base64", media_type: "image/png", data: "" } }), "block"],
+  ["a document", () => block({ type: "document", source: { type: "text", media_type: "text/plain", data: "" } }), "block"],
+  ["a picture inside a tool result", () => block({ type: "tool_result", tool_use_id: "t", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "" } }] }), "block"],
   ["an unknown block type", () => block({ type: "container_upload", file_id: "f" }), "block"],
   ["an inherited name as block type", () => block({ type: "constructor" }), "block"],
   ["a block that is not an object", () => change((b) => { b.messages[0].content.push("t"); }), "block"],
   ["a provider tool's own block", () => block({ type: "server_tool_use", id: "s", name: "web_search", input: {} }), "block"],
   ["an unknown block field", () => block({ type: "text", text: "t", file_id: "f" }), "block"],
   ["blocks nested past the limit", () => { let b: object = { type: "text", text: "t" }; for (let i = 0; i < 9; i++) b = { type: "tool_result", tool_use_id: "t", content: [b] }; return block(b); }, "block"],
-  ["content sources nested past the limit", () => { let b: object = { type: "text", text: "t" }; for (let i = 0; i < 9; i++) b = { type: "document", source: { type: "content", content: [b] } }; return block(b); }, "block"],
+  ["content sources nested past the limit", () => { let b: object = { type: "text", text: "t" }; for (let i = 0; i < 9; i++) b = { type: "document", source: { type: "content", content: [b] } }; return media(b); }, "block"],
 ])("%s is refused", (_name, run, expected) => expect(run()).toBe(expected));
 
 // The tool's input as text, because JSON.stringify would write an escaped key plain.
@@ -136,12 +146,15 @@ test("a system message, a tool of type custom, and what an answer brings back al
     b.messages.push({ role: "system", content: "s" }, { role: "assistant", content: [
       { type: "thinking", thinking: "t", signature: "s" }, { type: "redacted_thinking", data: "d" },
       { type: "tool_use", id: "t", name: "Read", input: {}, caller: { type: "direct" } },
-    ] }, { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: [
-      { type: "image", source: { type: "base64", media_type: "image/png", data: "" } },
-      { type: "document", source: { type: "content", content: [{ type: "text", text: "t" }] } },
-    ] }] });
+    ] }, { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: [{ type: "text", text: "t" }] }] });
     b.tools.push({ type: "custom", name: "Read", input_schema: { type: "object" } });
   })).toBe("ok");
+});
+test("inline pictures and documents would pass if the lists named them", () => {
+  expect(media({ type: "tool_result", tool_use_id: "t", content: [
+    { type: "image", source: { type: "base64", media_type: "image/png", data: "" } },
+    { type: "document", source: { type: "content", content: [{ type: "text", text: "t" }] } },
+  ] })).toBe("ok");
 });
 
 test("everything the pinned Claude Code was seen to send is allowed", () => {
@@ -189,9 +202,8 @@ test("the names on the lists that no capture showed are exactly these", () => {
       thinking: ["type", "thinking", "signature"],
       redacted_thinking: ["type", "data"],
       tool_use: ["caller"],
-      image: ["type", "source", "cache_control"],
-      document: ["type", "source", "title", "context", "citations", "cache_control"],
     },
+    // No block on the lists can carry a source.
     sources: { base64: ["type", "media_type", "data"], text: ["type", "media_type", "data"], content: ["type", "content"] },
   });
 });
