@@ -1,6 +1,6 @@
 # Sandbox
 
-For running an unattended agent in a virtual machine that holds no credential and reaches only a model broker. **It is not usable yet.** There is no runner or machine image.
+For running an unattended agent in a virtual machine that holds no credential and reaches only a model broker. **It is not usable yet.** There is no runner, and no machine has been built on a host yet.
 
 What is here now:
 
@@ -8,8 +8,53 @@ What is here now:
 - `image/claude.env` and `image/claude.args` are the environment and flags that the capture and the worker image share.
 - `broker/` is the model broker: its rules, the lease and the server. See "Broker rules", "Broker lease" and "Broker server".
 - `gate/` judges the patch a worker returns. See "Patch gate" below.
+- `image/worker-setup.sh` builds the worker, and `image/sbx` runs a job on it. See "The worker image".
+- `image/gateway-setup.sh` builds the gateway. See "The gateway image".
+- `host/` prepares the Proxmox host's network and machines and watches them. See "The host scripts".
 - `codes.ts`, `errors.ts` and `json.ts` are shared by the later parts.
 - `fakes.ts` holds local stand-ins for outside services, for tests.
+
+## The worker image
+
+`worker-setup.sh <api-key | subscription>` turns a fresh Ubuntu 24.04 machine into the worker and shuts it down. Its first lines say which three files to put beside it. Make `harness.tar` on the workstation from a clean clone of agent-harness-core with `git archive --output=harness.tar <full commit id>`, run `sha256sum harness.tar` there and put the hash into `worker.env` as `HARNESS_SHA256`. The build stops when the file on the machine has another one. It checks every download against `pins.env`, and stops when the processor offers virtualization or lacks AVX2. The pinned git is the one the pinned Ubuntu image holds, so a new image can need a new git pin.
+
+`sbx` is the only thing the runner calls on the worker: `put`, `start`, `done`, `get` and `probe`. A job runs the task's check on the untouched files, installs the harness, runs the agent as one user, takes the patch, puts the check files back and runs the check as another user.
+
+`image/job.test.ts` runs whole jobs with a stand-in for Claude Code. It adds users and writes to system folders, so it runs only on a GitHub runner, or as root with `SANDBOX_JOB_TEST=1` on a Linux machine you can throw away.
+
+## The gateway image
+
+`gateway-setup.sh <api-key | subscription>` turns a fresh Ubuntu 24.04 machine into the gateway and shuts it down. Its first lines say which three files to put beside it. Near the end it switches SSH to the final settings and prints `LOGIN needed now`. Log in as root from a second session within five minutes, or it puts the old settings back and stops.
+
+After the build, `root` can log in only with the administrator's key and `gate` only with the runner's, both only from the workstation. `gate` can start `broker/gatectl.ts` and forward to port 22 of the worker, and nothing else.
+
+The provider's credential is not part of the build. `broker.service` fails and tries again every two seconds until it is there. Put it in once the finished gateway runs and its host key is on file. Every build makes a new host key, and an ssh that takes an unknown one on trust could hand the credential to another machine at that address. So first write the key into a known hosts file outside every checkout, as a line that begins with `sandbox-gateway`. The key is in `gateway.console`, which `vm-build.sh` leaves on the host. Never take it from the network.
+
+Then run this from PowerShell 7.4 or later. Give the known hosts file with forward slashes and without a blank in its path. The value only passes through a pipe:
+
+```powershell
+op read --no-newline <reference> | ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=<known hosts file> -o HostKeyAlias=sandbox-gateway <gateway-admin> 'cd /etc/sandbox-broker && install -m 0400 -o broker -g broker /dev/stdin new && test -s new && mv -f new credential && systemctl restart broker'
+```
+
+A read that gave nothing makes the line fail, and the credential that was there stays in use. Afterward wait a few seconds and check that `systemctl is-active broker` on the gateway says `active`. The line succeeds even when the value is wrong.
+
+## The host scripts
+
+Everything in `host/` is for the Proxmox host. The files hold names such as `@WORKER_ID@` and do not work as they are. Copy `host/host.env.example` to a folder outside every checkout, put the real values in, and run `bun tools/sandbox/host/render.ts <host.env> <new folder>`. The result names the host, so it stays out of every repository.
+
+Proxmox asks `start-check.sh` before it starts a finished machine, and it does that only for a file in a storage that takes snippets. No script here changes a storage, so do it once by hand, as root on the host. `grep -A 5 '^dir: <storage>$' /etc/pve/storage.cfg` shows the content types that the storage named `SNIPPETS` in `host.env` has now. Then add one:
+
+```bash
+pvesm set <storage> --content <types it has now>,snippets
+```
+
+To undo it, give the same command the old types alone. Do that only when both machines are destroyed, because neither starts without its check.
+
+`preflight.sh` goes to the host on stdin and writes nothing there. Run it before `net-up.sh`. `vm-build.sh` runs it again and stops when it does. The others need the whole rendered folder at `/root/sandbox`, with the administrator's public key beside them as `admin.pub`. Start them with `bash`. Each one's first lines say what it does. The order is `net-up.sh`, then for each machine `vm-build.sh`, its setup script from `image/` and `vm-finish.sh`, then `api-token.sh`, `host-watch.sh start-gateway` and `host-watch.sh timer-on`.
+
+They print `OK` or `STOP` and no name or address of the host, except that `preflight.sh` gives the numbers of guests to restart and `api-token.sh` ends with the token's rights. What Proxmox itself printed is in `host.log` in that folder. `host-watch.sh` compares the machines' firewall files, the host's own rule and the machines' settings in Proxmox with the rendered ones, so a change has to be made in both places. A change to a finished machine on Proxmox's web page, one to its cards, memory or processor for example, stops both machines within a minute or two. Only notes and tags are free. Nothing but the two machines may be attached to the sandbox bridge. After a render with another machine number or bridge, run `net-down.sh` and `net-up.sh` again. `vm-finish.sh` refuses a worker that it finished before, so to change one, destroy it and build it again.
+
+`vm-finish.sh` sets the start check first of all. From then on the machine starts only when the host's own rule, the sandbox bridge, the firewall, its final firewall file and its settings are as the scripts made them, whether the runner, a person or Proxmox itself starts it. The worker also needs the timer of `host-watch.sh`, so run `host-watch.sh timer-on` again after a rebuild. A refused start names what is wrong in Proxmox's task log, and `qm config <number>` shows the settings. Before that, while a machine is being built, there is no such check, and the watch is off. In that time `vm-build.sh` holds back the first start until the preflight, the host's rule and the firewall with the build's file are right. The build's file lets the machine out to public addresses only and lets in only the workstation. A later start by hand during the build is not checked, so do not leave a machine half built.
 
 ## Run a capture
 
@@ -82,7 +127,7 @@ The names come from `capture/shape.json`. `broker/rules.test.ts` lists the few t
 
 Pictures and documents are not on the lists. No capture sent one, and a small file can cost many times what the broker expects from its size. So a task that makes the agent read a picture or a PDF ends in a refusal: the broker refuses the request that carries it, and `refused` in the lease's status counts it. Keep such files out of a task.
 
-The worker must hold its dummy in `ANTHROPIC_AUTH_TOKEN`. With `CLAUDE_CODE_OAUTH_TOKEN` the client sends the OAuth beta itself, and the rules refuse that. Only an API key has been tried against the real provider, so this may still change for a subscription.
+The worker holds its dummy in `ANTHROPIC_AUTH_TOKEN` for both kinds of credential. With `CLAUDE_CODE_OAUTH_TOKEN` the client sends the OAuth beta itself, and the rules refuse that. In subscription mode the broker adds it. Only an API key has been tried against the real provider, so this may still change for a subscription.
 
 ## Broker lease
 
@@ -95,7 +140,7 @@ The worker must hold its dummy in `ANTHROPIC_AUTH_TOKEN`. With `CLAUDE_CODE_OAUT
 
 ## Broker server
 
-`broker/main.ts` runs the broker on the gateway. No gateway image exists yet, and it has only answered local stand-ins.
+`broker/main.ts` runs the broker on the gateway. No gateway has been built on a real host yet, and the broker has only answered local stand-ins.
 
 - `broker/server.ts` takes model requests on a network port and lease commands on a local socket. It puts the gateway's credential in place of the client's and reads the cost out of each answer as it passes.
 - `broker/gatectl.ts` is the one command the runner's SSH key can start: `open`, `close`, `status` or `probe`. It prints one line of JSON and exits 0 when done, 2 when refused, 1 when something broke.

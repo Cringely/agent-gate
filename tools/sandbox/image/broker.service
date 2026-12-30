@@ -1,0 +1,23 @@
+[Unit]
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+[Service]
+User=broker
+Group=gate
+UMask=0007
+ExecStart=/usr/local/bin/bun /opt/broker/main.ts
+WorkingDirectory=/opt/broker
+RuntimeDirectory=sandbox-broker
+RuntimeDirectoryMode=0750
+Restart=always
+RestartSec=2
+MemoryMax=700M
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+[Install]
+WantedBy=multi-user.target

@@ -125,3 +125,105 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: following links and protecting what they name, because a link can name a folder, another link or a place outside the repository. Stopping only at a link with a protected name, because a link higher up or one that a check reads does the same.
 - Accepted: a green check is no proof against code that wants to deceive. With Bun 1.3.14 the code under test ended a failing run with exit code 0 through `process.exit(0)`, and also by putting another `expect` in place. The gate cannot see that. The review has to.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: the gateway's cards are matched by slot, not by full name (agent-harness-core #236)
+
+- Choice: the netplan file matches `en*s18` for the home card and `en*s19` for the sandbox card.
+- Why: the same card has another name on another machine type, and with full names the gateway had no network on one of the two types tried. That Proxmox uses these slots for `net0` and `net1` is not confirmed yet. The build on the real host has to show it.
+- Rejected: full names. Hardware addresses, because the second card does not exist when the script runs.
+- Drafted by: task worker. Decided by: task worker, as a reversible default the coordinator or operator may overturn.
+
+## 2026-12-29: the gateway build waits for a real login before it keeps the new SSH settings (agent-harness-core #236)
+
+- Choice: the build asks for a login as root from the workstation, looks for it in the journal for about five minutes, and puts the old settings back when none comes.
+- Why: a mistake in the new settings would otherwise leave a machine nobody can enter. The script holds no private key, so it cannot log in by itself.
+- Rejected: only `sshd -t`, which accepts a file that locks everybody out. A throwaway key made by the script, which would prove that key and not the administrator's.
+- Drafted by: task worker. Decided by: task worker, as a reversible default the coordinator or operator may overturn.
+
+## 2026-12-29: the host scripts are rendered, and the watch compares whole firewall files (agent-harness-core #236)
+
+- Choice: `render.ts` fills the host's values into the scripts as well as the templates. The scripts refuse to run on a host with another name, except `preflight.sh` and the plain `host-watch.sh`. `host-watch.sh` wants the machines' firewall files to equal the rendered ones byte for byte.
+- Why: `preflight.sh` is sent on stdin and has no file beside it to read, and one place then checks every value. The firewall file used during a build also says `enable: 1`, but lets a machine reach the whole public web, so looking for that line alone would let a half-finished gateway start.
+- Rejected: a values file that each script reads, which would be shell code from outside the repository run as root. Looking only for `enable: 1`.
+- Drafted by: task worker. Decided by: task worker, as a reversible default the coordinator or operator may overturn.
+
+## 2026-12-29: a worker is finished once, and the runner gets its right to it last (agent-harness-core #236)
+
+- Choice: `vm-finish.sh` refuses a worker that has the snapshot `clean`. It sets the runner's right after the snapshot, and `api-token.sh` sets that right only on a worker that has the snapshot.
+- Why: a finish that fails deletes the worker's firewall file. The runner must have no right to start a worker in that state.
+- Rejected: taking the right away at the start of a second finish, because that adds a step that can fail. Putting the old firewall file back when the compiler warns, because the cards have been set again by then and nobody has checked the two together.
+- Accepted: a change to a finished worker's cards or firewall file means a new build.
+- Drafted by: task worker. Decided by: task worker within the coordinator's brief, as a reversible default the coordinator or operator may overturn.
+
+## 2026-12-29: one variable for the worker's dummy (agent-harness-core #236)
+
+- Choice: the worker holds its dummy in `ANTHROPIC_AUTH_TOKEN` for both kinds of credential. `worker-setup.sh` still takes the kind, because the two setup scripts are called alike, but it changes nothing there.
+- Why: with `CLAUDE_CODE_OAUTH_TOKEN` the client sends the OAuth beta itself. The broker refuses that from the worker, so every request of a subscription run would have been refused.
+- Rejected: letting the worker send that beta value, because the broker adds it.
+- Accepted: a subscription token has not been tried, so this may still change.
+- Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: a failed read keeps the credential, and a crash writes none to the disk (agent-harness-core #236)
+
+- Choice: the command that installs the credential writes it to a file beside the old one, refuses an empty one and then moves it into place. Before, a password manager that gave nothing left an empty file and a broker that could not start.
+- Rejected: a script of its own on the gateway, because the command is one line and a script would have to be kept there too.
+- Choice: `broker.service` sets `LimitCORE=0`, and the gateway hands crash dumps to no program: `kernel.core_pattern` is a plain name and `apport.service` is masked.
+- Why: the broker's memory holds the credential. The kernel ignores the limit when it hands a dump to a program, and apport sets that up at every boot.
+- Rejected: removing the apport packages. With one of the two that belong together gone, apt puts in `systemd-coredump`, which keeps dumps as well.
+- Drafted by: coordinator. Decided by: coordinator for the outcome, worker agent for the form, as reversible defaults the operator may overturn.
+
+## 2026-12-29: the machine build asks the preflight and the list of rights (agent-harness-core #236)
+
+- Choice: `vm-build.sh` runs `preflight.sh` and makes no machine after a STOP. It also refuses while the list of users in Proxmox holds a right to the number of the new machine.
+- Why: the preflight only told a person, who could go on. A right that stayed after a worker was destroyed would let the runner start the next one while it is still on the home network.
+- Rejected: a switch to go on after a STOP. Taking such a right away by script, because it could belong to somebody else.
+- Accepted: the preflight counts the room and memory for both machines, also when one of them is there already, so it can refuse a rebuild on a host that is nearly full.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: a failed finish leaves a machine that reaches nothing (agent-harness-core #236)
+
+- Choice: when the firewall's compiler warns, `vm-finish.sh` replaces the machine's firewall file with one that drops everything. Before, it deleted the file. This changes a part of the entry above on finishing a worker once.
+- Why: without the file Proxmox filters nothing, and a person could still start the machine by hand.
+- Rejected: only the sentence that warns against starting it.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: the watch looks every minute (agent-harness-core #236)
+
+- Choice: `host-watch.sh` runs every minute and no longer every 15. The same mail goes out once an hour at most, and at once again when its text changes or all was well in between.
+- Why: nothing checks the filter when the runner starts the worker or a person starts a machine, so the time until the next look is the time a machine can run without it.
+- Rejected: a hook in Proxmox that stops such a start, for now. It is the better answer, but it needs a storage for snippets on the host and has to be tried there.
+- Accepted: a change to the firewall of any machine on the host that takes longer than half a minute to settle now stops the sandbox more often.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: harness.tar has to match a hash in worker.env (agent-harness-core #236)
+
+- Choice: the operator takes the hash of `harness.tar` where the file is made and puts it into `worker.env`. The build stops when the file on the machine has another one.
+- Why: the file is copied by hand onto a machine with internet access, and what is in it runs beside the agent. Nothing noticed an old, cut or changed copy.
+- Rejected: a hash in `pins.env`, because agent-harness-core changes far more often than this repository, and its commits are the operator's own.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: Proxmox checks each start of a finished machine (agent-harness-core #236)
+
+- Choice: both machines get a hookscript that ends a start when the host's rule, the firewall or the machine's file is wrong. It calls `host-watch.sh`, so the watch and the start use the same checks. The watch counts a machine without it, or with a changed one, as not closed off.
+- Choice: `vm-finish.sh` sets it before anything else and before the snapshot. During the build there is none, because the build uses another firewall file and `vm-build.sh` checks before the first start.
+- Why: the runner or a person could start a machine while its filter was wrong, and it ran until the next look of the watch. This replaces what the entry on the watch rejected for the time being.
+- Rejected: turning the content type `snippets` on by script, because it changes a storage that other machines use. The checks themselves in the hook's file, because a second copy would drift.
+- Accepted: when the scripts in `/root/sandbox` are gone or the firewall does not settle within half a minute, neither machine starts.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: the watch and the start check compare everything that keeps a machine closed (agent-harness-core #236)
+
+- Choice: `host-watch.sh` compares all settings of both machines with one expected text, and the host's loaded table with the whole rendered one. Before, it looked for single lines, so a card without the firewall, a card too many or an accept in front of the drop passed.
+- Choice: left out are `meta`, `smbios1`, `vmgenid`, `digest`, `lock`, `parent`, the hardware address of a card and the number of the disk, because Proxmox makes them up or changes them, and `description` and `tags`, because they never reach the machine. Everything else counts, also a setting that nobody here knows.
+- Choice: it also looks at the sandbox bridge, at the firewall bridge of each running card, at the firewall's options `nftables` and `ebtables` and at the kernel's switch that shows bridged traffic to the firewall. Each can be changed on Proxmox's web page or by another program while `pve-firewall status` still says that all is well.
+- Choice: the worker starts only while the timer of the watch runs, so that a rebuild that ends without `timer-on` does not go unnoticed. The gateway starts without it, because it is needed before the worker is finished.
+- Rejected: a list of settings that are not allowed, because the next one would be open. A looser comparison for a host that writes the settings in another form, because that would hide a real difference. The first finish shows such a form, and nothing starts until then.
+- Accepted: any change to a finished machine on the web page stops both machines. Options of `qm start` itself are in no setting, and root can use them.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: agent and check share no place to write (agent-harness-core #236)
+
+- Choice: each unit gets shared memory and message queues of its own and cannot reach `/run/lock` and `/var/crash`. `at` is closed like `cron`.
+- Why: what the agent leaves in such a place could change how the check runs, and it is not in the patch.
+- Rejected: emptying the two folders before each check, because closing them takes less and nothing in a job needs them.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.

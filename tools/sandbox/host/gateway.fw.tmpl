@@ -1,0 +1,37 @@
+[OPTIONS]
+enable: 1
+policy_in: DROP
+policy_out: DROP
+dhcp: 0
+ndp: 0
+radv: 0
+macfilter: 1
+ipfilter: 1
+layer2_protocols: ARP
+
+[IPSET ipfilter-net0]
+@GATEWAY_HOME_IP@
+
+[IPSET ipfilter-net1]
+@GATEWAY_SBX_IP@
+
+[RULES]
+OUT DROP -i net0 -dest 0.0.0.0/8
+OUT DROP -i net0 -dest 10.0.0.0/8
+OUT DROP -i net0 -dest 100.64.0.0/10
+OUT DROP -i net0 -dest 127.0.0.0/8
+OUT DROP -i net0 -dest 169.254.0.0/16
+OUT DROP -i net0 -dest 172.16.0.0/12
+OUT DROP -i net0 -dest 192.168.0.0/16
+OUT DROP -i net0 -dest 224.0.0.0/3
+OUT DROP -i net0 -dest fe80::/10
+OUT DROP -i net0 -dest fc00::/7
+OUT DROP -i net0 -dest ff00::/8
+OUT DROP -i net0 -dest 2000::/3
+OUT ACCEPT -i net0 -source @GATEWAY_HOME_IP@ -dest @RESOLVER@ -p udp -dport 53
+OUT ACCEPT -i net0 -source @GATEWAY_HOME_IP@ -dest @RESOLVER@ -p tcp -dport 53
+OUT ACCEPT -i net0 -source @GATEWAY_HOME_IP@ -dest 160.79.104.0/23 -p tcp -dport 443
+OUT ACCEPT -i net0 -source @GATEWAY_HOME_IP@ -dest 153.61.224.0/22 -p tcp -dport 443
+IN ACCEPT -i net0 -source @WORKSTATION@ -p tcp -dport 22
+IN ACCEPT -i net1 -source @WORKER_IP@ -p tcp -dport @BROKER_PORT@
+OUT ACCEPT -i net1 -dest @WORKER_IP@ -p tcp -dport 22

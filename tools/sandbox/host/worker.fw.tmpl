@@ -1,0 +1,19 @@
+[OPTIONS]
+enable: 1
+policy_in: DROP
+policy_out: DROP
+dhcp: 0
+ndp: 0
+radv: 0
+macfilter: 1
+ipfilter: 1
+layer2_protocols: ARP
+
+[IPSET ipfilter-net0]
+@WORKER_IP@
+
+[RULES]
+OUT ACCEPT -i net0 -source @WORKER_IP@ -dest @GATEWAY_SBX_IP@ -p tcp -dport @BROKER_PORT@
+# The policy alone would let some ICMP out.
+OUT DROP -i net0
+IN ACCEPT -i net0 -source @GATEWAY_SBX_IP@ -p tcp -dport 22
