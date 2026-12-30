@@ -307,6 +307,13 @@ describe("start", () => {
     expect(host.vmStatus).toBe("stopped");
     expect(d.store.read()).toMatchObject({ failedInARow: 1, run: { state: "failed", code: "probe-target" } });
   });
+  test.each<[string, Partial<LeaseStatus>]>([["closed", { state: "closed" }], ["another run's", { run: "f".repeat(12) }]])("a lease that is %s after the open stops the start before the job", async (_name, change) => {
+    const open = remote.openLease;
+    remote.openLease = async (args) => ({ ...(await open(args)), ...change });
+    const error = await errorOf(start(d, task, null));
+    expect(error).toBeInstanceOf(SandboxError); expect(error.code).toBe("gateway-down");
+    expect(order).not.toContain("startJob"); expect(run()).toMatchObject({ state: "failed", code: "gateway-down" });
+  });
   test("a job that does not start closes the lease that is open by then", async () => {
     remote.broken.set("startJob", new SandboxError("worker-down", "exit 255"));
     expect((await errorOf(start(d, task, null))).code).toBe("worker-down");
@@ -661,16 +668,18 @@ describe("abandon", () => {
     expect(order).toEqual(["closeLease", "stop", "rollback"]);
     expect(d.store.read().failedInARow).toBe(1);
   });
-  test("with the gateway down the worker is stopped and rolled back all the same", async () => {
+  test("with the gateway down the worker is stopped and rolled back all the same, and it ends as an error", async () => {
     await start(d, task, null); order.length = 0;
     remote.broken.set("closeLease", new SandboxError("gateway-down"));
-    expect(await abandon(d)).toMatchObject({ state: "failed", code: "abandoned", lease: "unreachable", resetOk: true });
+    expect((await errorOf(abandon(d))).code).toBe("gateway-down");
+    expect(run()).toMatchObject({ state: "failed", code: "abandoned", resetOk: true });
     expect(posts()).toEqual(["stop", "rollback"]);
   });
   test("with a lease that stays open it does the rest and says so", async () => {
     await start(d, task, null); order.length = 0;
     remote.closeLease = async () => remote.lease;
-    expect(await abandon(d)).toMatchObject({ state: "failed", code: "abandoned", lease: "open", resetOk: true });
+    expect((await errorOf(abandon(d))).code).toBe("gateway-down");
+    expect(run()).toMatchObject({ state: "failed", code: "abandoned", resetOk: true });
     expect(posts()).toEqual(["stop", "rollback"]);
   });
   test("a stop that fails does not keep it from the rollback, which switches the machine off itself", async () => {

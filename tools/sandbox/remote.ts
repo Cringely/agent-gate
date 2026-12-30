@@ -19,7 +19,7 @@ export interface Remote {
   probeGateway(): Promise<ProbeWord>;
   probeWorker(): Promise<ProbeWord>;
   workerFiles(): Promise<string>;   // one hash over the files on image/worker.files, as the machine was built
-  waitForWorker(timeoutMs: number): Promise<void>;
+  waitForWorker(timeoutMs: number): Promise<void>;   // after a reset, so a worker with a finished job is an error
   put(name: "base.tar" | "task.json" | "feedback.txt", bytes: Uint8Array): Promise<void>;
   startJob(): Promise<void>;
   jobDone(): Promise<boolean>;
@@ -48,8 +48,8 @@ const PROBE = {
 const GATEWAY_STATUS = { ...LEASE, gatewayAgeDays: isWhole, kind: oneOf("api-key", "subscription"), files: (value) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value), probe: (value) => hasShape(value, PROBE) } satisfies Record<keyof GatewayStatus, Test>;
 const PROBE_WORDS = ["answered", "refused", "blocked"] as const satisfies readonly ProbeWord[];
 
-// config.ts refuses the characters that ssh or a shell would read as more than a part of a path. The backslash is left,
-// which ssh takes as an escape in some places. Windows takes a slash as well.
+// config.ts refuses the characters that ssh or a shell would read as more than a part of a path, except the backslash on
+// Windows. ssh takes it as an escape in some places, and Windows takes a slash as well.
 const quoted = (path: string) => `"${process.platform === "win32" ? path.replaceAll("\\", "/") : path}"`;
 
 // file is where this text will lie, because the way to the worker starts ssh a second time with the same file. ssh keeps
@@ -130,8 +130,9 @@ export function openRemote(c: SandboxConfig, run: typeof runBounded = runBounded
     async waitForWorker(timeoutMs) {
       for (const end = performance.now() + timeoutMs; ; ) {
         try {
-          await askWorker("done", ["yes", "no"], Math.min(SMALL_LIMIT_MS, end - performance.now()));
-          return;
+          if ((await askWorker("done", ["yes", "no"], Math.min(SMALL_LIMIT_MS, end - performance.now()))) === "no") return;
+          // Its result would be read as this run's.
+          throw new SandboxError("reset-failed", "the worker says that a job is done before one was started");
         } catch (error) {
           if (!(error instanceof SandboxError) || error.code !== "worker-down" || performance.now() + WAIT_BETWEEN_TRIES_MS >= end) throw error;
         }

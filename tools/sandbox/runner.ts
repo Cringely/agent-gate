@@ -262,6 +262,7 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
     await d.remote.put("task.json", jobFile(d.config, task));
     if (pr !== null) await d.remote.put("feedback.txt", await d.feedback(pr, source.onto));
     opened = await d.remote.openLease({ run: run.id, minutes: limits.leaseMinutes, budgetUsd: limits.budgetUsd, maxInFlight: limits.maxInFlight, maxFailures: limits.maxFailures });
+    if (opened.state !== "open" || opened.run !== run.id) throw new SandboxError("gateway-down", "after the open the gateway names no open lease of this run");
     await d.remote.startJob();
   } catch (error) {
     await giveUp(d, run, error);
@@ -349,8 +350,9 @@ export async function abandon(d: Deps): Promise<CoordinatorLine> {
     else if (run.state === "failed") save(d, { ...next, code: "abandoned" });   // counted when it failed
     else saveFailed(d, next, "abandoned");
   }
-  // The run is given up, but the worker may still hold it, and the caller has to know.
+  // The run is given up, but the worker may still hold it or the lease may still be open, and the caller has to know.
   if (failure !== null) throw failure.error;
+  if (lease?.state !== "closed") throw new SandboxError("gateway-down", "nothing shows that the lease is closed");
   return lineOf(d, lease);
 }
 

@@ -272,6 +272,12 @@ describe("waitForWorker", () => {
     expect(calls.length).toBeGreaterThan(1);
     for (const { options } of calls) expect(options.timeoutMs).toBeLessThanOrEqual(1500);
   });
+  // A snapshot that holds a finished job would hand its result to this run.
+  test("a worker that says a job is done before any was started is not reset", async () => {
+    const { r, calls } = remote(() => ended(0, `yes${LF}`));
+    await expectBroke(r.waitForWorker(60_000), "reset-failed");
+    expect(calls).toHaveLength(1);
+  });
   test("one try gets no more than 15 seconds of a long wait", async () => {
     const { r, calls } = remote(() => ended(0, `no${LF}`));
     await r.waitForWorker(180_000);

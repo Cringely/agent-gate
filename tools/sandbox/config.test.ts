@@ -33,7 +33,9 @@ describe("parseConfig", () => {
     ["a budget over the ceiling", (c) => { c.limits.budgetUsd = 101; }], ["a missing key", (c) => { delete c.limits.maxFailures; }],
     ["a lease that leaves the agent no time", (c) => { c.limits.leaseMinutes = 26; c.limits.checkSeconds = 60; }],
     ["another version", (c) => { c.version = 2; }], ["a model named like a built-in", (c) => { c.agent.model = "constructor"; }],
-    ["an effort that reads as an option", (c) => { c.agent.effort = "--help"; }], ["no turns", (c) => { c.agent.maxTurns = 0; }], ["half a turn", (c) => { c.agent.maxTurns = 1.5; }],
+    ["an effort that reads as an option", (c) => { c.agent.effort = "--help"; }],
+    // The client takes its default for a word it does not know, and only warns.
+    ["an effort the client does not know", (c) => { c.agent.effort = "highest"; }], ["no turns", (c) => { c.agent.maxTurns = 0; }], ["half a turn", (c) => { c.agent.maxTurns = 1.5; }],
     // The address gets the Proxmox token.
     ["an address with a login", (c) => { c.proxmox.url = "https://192.0.2.1@example.test"; }], ["an address with a path", (c) => { c.proxmox.url = "https://192.0.2.1:8006/x"; }],
     ["an address with a query", (c) => { c.proxmox.url = "https://192.0.2.1:8006?x"; }], ["an address without a host", (c) => { c.proxmox.url = "https://"; }],
@@ -59,6 +61,12 @@ describe("parseConfig", () => {
       expect(() => parse((c) => put(c, join(ROOT, "a b")))).not.toThrow();
     }
   });
+
+  // Within quotes ssh reads it as an escape. On Windows it is only the separator, and remote.ts writes a slash for it.
+  test.skipIf(process.platform === "win32")("a path with a backslash refuses where a file's name can hold one", () => {
+    for (const key of ["program", "keyFile", "knownHostsFile"]) expect(() => parse((c) => { c.ssh[key] = `/x/a${String.fromCharCode(92)}b`; })).toThrow("config-invalid");
+  });
+  test("every effort that the client lists is accepted", () => { for (const effort of ["low", "medium", "high", "xhigh", "max"]) expect(parse((c) => { c.agent.effort = effort; }).agent.effort).toBe(effort as any); });
 
   // checkSeconds and the lease are far enough apart here that only the limit under test can refuse.
   test.each([["leaseMinutes", 27, 1440], ["maxInFlight", 1, 16], ["maxFailures", 1, 100], ["maxFailedRuns", 1, 10], ["checkSeconds", 60, 7200]] as const)(
