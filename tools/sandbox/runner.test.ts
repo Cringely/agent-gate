@@ -144,7 +144,7 @@ describe("start", () => {
   });
   test("the run is on file before anything is done to the worker", async () => {
     let seen: RunRecord | null = null;
-    host.respond = () => { seen ??= run(); return null; };
+    host.respond = (req) => { if (req.method === "POST") seen ??= run(); return null; };
     await start(d, task, null);
     expect(seen!).toMatchObject({ state: "starting" });
   });
@@ -153,7 +153,7 @@ describe("start", () => {
   test("the task is in the run's folder before anything is done to the worker, and an edit of its file changes nothing", async () => {
     writeFileSync(taskFile(), JSON.stringify(task));
     let seen: Task | null = null;
-    host.respond = () => { seen ??= startedTask(d, run()); return null; };
+    host.respond = (req) => { if (req.method === "POST") seen ??= startedTask(d, run()); return null; };
     await start(d, readTask(taskFile(), "harness-123"), null);
     writeFileSync(taskFile(), JSON.stringify({ ...task, title: "docs: another title", check: { ...task.check, files: ["docs/a.md"] } }));
     expect(seen!).toEqual(task);
@@ -191,12 +191,26 @@ describe("start", () => {
     ["a home device that is silent from here too", "probe-target", () => { device = "blocked"; }],
     ["a home device that refuses", "probe-target", () => { device = "refused"; }],
     ["a home device that cannot be called", "probe-target", () => { d.homeProbe = async () => { throw new Error("no such name"); }; }],
+    ["a worker that is locked", "worker-locked", () => { host.lock = "backup"; }],
   ])("%s refuses before the worker is touched and is no failed run", async (_name, code, change) => {
     given = task; change();
     await refuses(start(d, given, null), code);
     expect(d.store.read()).toMatchObject({ run: null, failedInARow: 0 });
     expect(posts()).toEqual([]);
     expect(order).not.toContain("openLease");
+  });
+  test("a host that does not answer is an error before the run is on file, and no failed run", async () => {
+    host.respond = () => new Response(null, { status: 500 });
+    const error = await errorOf(start(d, task, null));
+    expect(error).toBeInstanceOf(SandboxError); expect(error.code).toBe("proxmox");
+    expect(d.store.read()).toMatchObject({ run: null, failedInARow: 0 }); expect(posts()).toEqual([]);
+  });
+  test("a lock that comes after the first look still stops the rollback, and the run is given up", async () => {
+    let looks = 0;
+    host.respond = (req) => { if (req.url.endsWith("/status/current") && ++looks === 2) host.lock = "backup"; return null; };
+    await refuses(start(d, task, null), "worker-locked");
+    expect(order).not.toContain("put base.tar");
+    expect(d.store.read()).toMatchObject({ failedInARow: 1, run: { state: "failed", code: "worker-locked" } });
   });
   // The patch gate would stop at each of these after the run was paid for.
   test.each<[string, Record<string, string>, string]>([
@@ -293,6 +307,13 @@ describe("start", () => {
     expect(host.vmStatus).toBe("stopped");
     expect(d.store.read()).toMatchObject({ failedInARow: 1, run: { state: "failed", code: "probe-target" } });
   });
+  test.each<[string, Partial<LeaseStatus>]>([["closed", { state: "closed" }], ["another run's", { run: "f".repeat(12) }]])("a lease that is %s after the open stops the start before the job", async (_name, change) => {
+    const open = remote.openLease;
+    remote.openLease = async (args) => ({ ...(await open(args)), ...change });
+    const error = await errorOf(start(d, task, null));
+    expect(error).toBeInstanceOf(SandboxError); expect(error.code).toBe("gateway-down");
+    expect(order).not.toContain("startJob"); expect(run()).toMatchObject({ state: "failed", code: "gateway-down" });
+  });
   test("a job that does not start closes the lease that is open by then", async () => {
     remote.broken.set("startJob", new SandboxError("worker-down", "exit 255"));
     expect((await errorOf(start(d, task, null))).code).toBe("worker-down");
@@ -302,7 +323,7 @@ describe("start", () => {
   });
   test.each<[string, () => void, () => void]>([
     ["the lease cannot be closed", () => { remote.broken.set("closeLease", new SandboxError("gateway-down")); }, () => expect(host.vmStatus).toBe("stopped")],
-    ["the worker cannot be stopped", () => { d.proxmox = { rollback: async () => {}, start: async () => {}, stop: async () => { throw new SandboxError("proxmox", "no answer"); } }; }, () => expect(remote.lease.state).toBe("closed")],
+    ["the worker cannot be stopped", () => { d.proxmox = { needUnlocked: async () => {}, rollback: async () => {}, start: async () => {}, stop: async () => { throw new SandboxError("proxmox", "no answer"); } }; }, () => expect(remote.lease.state).toBe("closed")],
   ])("giving up goes on when %s", async (_name, change, other) => {
     change();
     remote.broken.set("startJob", new SandboxError("worker-down"));
@@ -496,18 +517,19 @@ describe("collect", () => {
     remote.lease = { ...remote.lease, state: "closed", reason: "deadline", cutOff: true };
     expect(await collect(d)).toMatchObject({ state: "failed", code: "deadline" }); failed();
   });
-  describe("when the last answer used up the budget", () => {
-    const LIMIT = config.limits.checkSeconds * 1000;
+  describe.each(["budget", "deadline"] as const)("when the lease ended by its %s and nothing was cut off", (reason) => {
+    // The check's own limit, and the 1200 seconds that config.ts keeps free for what the job does around it.
+    const LIMIT = (config.limits.checkSeconds + 1200) * 1000;
     let seen: number;
     beforeEach(() => {
-      remote.lease = { ...remote.lease, state: "closed", reason: "budget", minutesLeft: 0 };
+      remote.lease = { ...remote.lease, state: "closed", reason, minutesLeft: 0 };
       remote.done = false; seen = Date.now(); setSystemTime(new Date(seen));
     });
     afterEach(() => { setSystemTime(); });
     // Of a job that is still in its final check there is no status file yet.
     const checking = () => { delete remote.files["status.json"]; };
 
-    test("a job in its final check is left alone up to the check's time limit, and is then collected as good", async () => {
+    test("a job in its final check is left alone as long as that can take, and is then collected as good", async () => {
       const files = { ...remote.files }, before = d.store.read();
       checking();
       for (const later of [0, 1000, LIMIT - 1]) {
@@ -519,18 +541,27 @@ describe("collect", () => {
       expect(await collect(d)).toMatchObject({ state: "collected", code: "ok", succeeded: 5 });
     });
     // Without a limit on the wait, a worker that never says it is done would keep the run open for good.
-    test("one that is not done when the check's time limit has passed is collected as failed", async () => {
+    test("one that is not done after that is collected as failed", async () => {
       checking();
       await refuses(collect(d), "still-running");
       setSystemTime(new Date(seen + LIMIT));
       expect(await collect(d)).toMatchObject({ state: "failed", code: "job-unfinished", resetOk: true }); failed();
+    });
+    // The file is made and filled in two steps, and a clock can be set back.
+    test.each([["is empty", () => ""], ["is damaged", () => "x"], ["lies in the future", () => new Date(seen + 86_400_000).toISOString()]])("a time of the first look that %s starts the wait again and does not end the run", async (_name, content) => {
+      checking();
+      await refuses(collect(d), "still-running");
+      writeFileSync(inRunFolder("budget-end-seen.txt"), content());
+      await refuses(collect(d), "still-running");
+      setSystemTime(new Date(seen + LIMIT));
+      expect(await collect(d)).toMatchObject({ state: "failed", code: "job-unfinished" });
     });
     test("one that is done is collected at once", async () => {
       remote.done = true;
       expect(await collect(d)).toMatchObject({ state: "collected", code: "ok" });
     });
     test.each<[string, string, () => void]>([
-      ["a request that was turned away since then", "budget", () => { remote.lease = { ...remote.lease, cutOff: true }; }],
+      ["a request that was turned away since then", reason, () => { remote.lease = { ...remote.lease, cutOff: true }; }],
       ["another reason for the end of the lease", "failures", () => { remote.lease = { ...remote.lease, reason: "failures" }; }],
       ["a lease of another run", "job-unfinished", () => { remote.lease = { ...remote.lease, run: "f".repeat(12) }; }],
     ])("%s ends the wait", async (_name, code, change) => {
@@ -647,16 +678,18 @@ describe("abandon", () => {
     expect(order).toEqual(["closeLease", "stop", "rollback"]);
     expect(d.store.read().failedInARow).toBe(1);
   });
-  test("with the gateway down the worker is stopped and rolled back all the same", async () => {
+  test("with the gateway down the worker is stopped and rolled back all the same, and it ends as an error", async () => {
     await start(d, task, null); order.length = 0;
     remote.broken.set("closeLease", new SandboxError("gateway-down"));
-    expect(await abandon(d)).toMatchObject({ state: "failed", code: "abandoned", lease: "unreachable", resetOk: true });
+    expect((await errorOf(abandon(d))).code).toBe("gateway-down");
+    expect(run()).toMatchObject({ state: "failed", code: "abandoned", resetOk: true });
     expect(posts()).toEqual(["stop", "rollback"]);
   });
   test("with a lease that stays open it does the rest and says so", async () => {
     await start(d, task, null); order.length = 0;
     remote.closeLease = async () => remote.lease;
-    expect(await abandon(d)).toMatchObject({ state: "failed", code: "abandoned", lease: "open", resetOk: true });
+    expect((await errorOf(abandon(d))).code).toBe("gateway-down");
+    expect(run()).toMatchObject({ state: "failed", code: "abandoned", resetOk: true });
     expect(posts()).toEqual(["stop", "rollback"]);
   });
   test("a stop that fails does not keep it from the rollback, which switches the machine off itself", async () => {

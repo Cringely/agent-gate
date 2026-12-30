@@ -58,7 +58,7 @@ function openProxmox({ proxmox, paths }: SandboxConfig): Deps["proxmox"] {
   }
   let connected: Promise<Proxmox> | undefined;
   const client = () => (connected ??= connect());
-  return { rollback: async () => (await client()).rollback(), start: async () => (await client()).start(), stop: async () => (await client()).stop() };
+  return { needUnlocked: async () => (await client()).needUnlocked(), rollback: async () => (await client()).rollback(), start: async () => (await client()).start(), stop: async () => (await client()).stop() };
 }
 
 export function openDeps(config: SandboxConfig, borrowed: Borrowed, store: Store): Deps {

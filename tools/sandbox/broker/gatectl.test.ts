@@ -32,6 +32,13 @@ test("the pair to probe is read anew each time, so that the status names the one
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+test.each(["router.example", "0.0.0.0", "127.0.0.1", "239.1.2.3", "255.255.255.255", "2001:db8::9", "", null, 1])("the gateway does not take %p for the device to probe", (host) => {
+  const dir = mkdtempSync(join(tmpdir(), "probe-")), file = join(dir, "probe.json");
+  try {
+    writeFileSync(file, JSON.stringify({ host, port: 443 }));
+    expect(() => probeTarget(file)).toThrow("not the address of one device");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 // The broker itself, with its two folders moved into the test's own. Only its socket is asked, so nothing leaves the machine.
 test("the running broker reads the pair anew for each status", async () => {
   const dir = mkdtempSync(join(tmpdir(), "broker-")).replaceAll("\\", "/"), socket = `${dir}/control.sock`, free = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } }), port = free.port;

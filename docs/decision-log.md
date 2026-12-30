@@ -243,17 +243,19 @@ One entry per consequential choice, written when the choice is made. Entries nam
 
 ## 2026-12-29: the runner's config is held to more than the plan lists (agent-harness-core #236)
 
-- Choice: beside the plan's rules, `config.ts` refuses a Proxmox address with a login, path or query, a host that begins with a hyphen, a path with a double quote, a token id that holds `=`, and hidden characters anywhere. A wrong config gives the code `config-invalid` and does not say which key.
+- Choice: beside the plan's rules, `config.ts` refuses a Proxmox address with a login, path or query, a host that begins with a hyphen, a path with a double quote, a token id that holds `=`, an effort the pinned client does not list, a device to probe that is not one IPv4 address, and hidden characters anywhere. A wrong config gives the code `config-invalid` and does not say which key.
 - Why: these values end up in a request that carries the token, in an ssh config and on a command line. The refusal type carries a code only, so that no private value can reach the coordinator.
 - Accepted: the operator has to compare a refused file with `config.example.json` by hand.
-- Rejected: a list of the known effort levels, because the pinned client's list was not read here. Any lowercase word passes. An upper limit for `maxDiffBytes`, because the file that owns it already has one.
+- Choice: the effort levels are a list, read from the pinned client. For a word it does not know, the client only warns and takes its default, so a run would have used another effort without a word. A new client can need a change to the list.
+- Rejected: an upper limit for `maxDiffBytes`, because the file that owns it already has one.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
 
 ## 2026-12-29: the runner's store is checked field by field (agent-harness-core #236)
 
-- Choice: `store.ts` refuses a store whose content is not exactly what the runner writes, on reading and before writing. A branch must have the form `sandbox/<task>-<run>`, and a stored run may not have the state `none`.
+- Choice: `store.ts` does not take a store in which a field is not of the form the runner writes, on reading and before writing. The command then ends with the error `internal`. A branch must have the form `sandbox/<task>-<run>`, and a stored run may not have the state `none`.
 - Why: `start` goes ahead when it finds no run, so a damaged file read leniently could start a second run. `publish` pushes to the branch the store names.
-- Accepted: after a change to the record, an old store refuses. The operator finishes or abandons the run first, or deletes the file and loses the pull requests in it.
+- Accepted: after a change to the record, every command ends that way over an old store. The operator finishes or abandons the run first, or moves the store and the folder `runs` away together and loses the pull requests in it. The store alone is not enough, because one that is gone while runs are there is an error too.
+- Accepted: fields that contradict each other pass, such as a run that failed with the code `ok`. The runner never writes that, and only an edit by hand could.
 - Choice: the coordinator's line replaces a state or lease view that nobody planned with `failed` and `unreachable`, as it already does for an unknown code.
 - Rejected: checking only the state. Reading a damaged file as an empty store.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
@@ -272,16 +274,17 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: an error from the gateway or the worker names the command and the exit code and nothing the far side printed, not even in the detail for the log. ssh's own message is lost with it, so the README says how to run the same command by hand.
 - Choice: a second `open` refuses with `lease-open`, and settings that the gateway will not take refuse with `config-invalid`. The list of codes has no closer one.
 - Choice: a file is missing only when the worker's command ends with exit code 1. Any other failure is `worker-down`, so a lost connection during `collect` does not count as a failed run.
-- Choice: the config refuses `%`, `$` and a backtick in the four paths that go into the ssh config.
+- Choice: the config refuses `%`, `$` and a backtick in the four paths that go into the ssh config, and on Linux a backslash.
+- Choice: `start` goes on after the open only when the answer names an open lease of this run, and after the reset only when the worker says that no job is done. A snapshot with a finished job in it would have handed over an old result.
 - Rejected: passing ssh's stderr on without hidden characters, because the worker can write to it and a crash would print it where a model reads. Escaping the three characters, because ssh has no escape for a variable in a path.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
 
 ## 2026-12-29: how the runner's commands end (agent-harness-core #236)
 
 - Choice: `collect` exits with 2 when the run it collected failed, although the command itself did its work. A script that looks only at the exit code must not take a failed run for a good one.
-- Choice: `abandon` ends with an error when the worker could not be reset, after it has marked the run as failed. The line would otherwise read as done while the worker still holds the run.
+- Choice: `abandon` ends with an error when the worker could not be reset, after it has marked the run as failed. The line would otherwise read as done while the worker still holds the run. The same goes for a lease that was not seen closed, with the code `gateway-down`.
 - Choice: `abandon` on a run that had already failed changes its code to `abandoned` and counts no second failure. The first code stays in what `collect` or `start` printed.
-- Choice: the Proxmox token is read at the first call that needs it, not when the command starts. `abandon` can then still close the lease when the token cannot be had. The price is that a `start` whose key command fails counts as a failed run.
+- Choice: the Proxmox token is read at the first call that needs it, not when the command starts. `abandon` can then still close the lease when the token cannot be had. A `start` needs it for its first look at the lock, before the run is on file, so a key command that fails costs no run.
 - Choice: the text of `why` in a task may not hold a closing keyword either, because it goes into the pull request's body. Only `closes` names issues.
 - Rejected: leaving `publish` as a known command that answers `not-collected`, because that reads as if a repeat could help.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
@@ -299,6 +302,10 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Why: the runner shows from the workstation that its device is on. A gateway that calls another one, such as a device that was replaced, reads `blocked` with or without a firewall, and the check then proved nothing.
 - Choice: `start` calls its own device twice, before the run is on file and again right before the gateway's probe. The second time a device that does not answer gives the run up with `probe-target`.
 - Why: the reset in between takes minutes, and a device that goes off in them makes `blocked` prove nothing. The early call stays, because it costs no run.
+- Choice: the config, the gateway and the runner's reading of its answer take one IPv4 address, not a name, and none of the machine itself, of a group or of everybody. With a name, the workstation could have shown that one device is on while the gateway called another.
+- Choice: `start` looks at the worker's lock before the run is on file as well. A lock stays until somebody clears it on the host, and each start until then cost a failed run.
+- Choice: the device has to stand in the network of the gateway's home address, and may not be the gateway, the workstation, the address of the worker's build or the first or last address there. A router on the way could be what stops the call, and `blocked` would then say nothing about the gateway's firewall. This limits which device can be used, and the home router fits.
+- Rejected: IPv6 addresses, because the gateway has IPv6 off.
 - Rejected: sending the runner's pair to the gateway for each probe, because the runner's key could then make the gateway call any address it likes.
 - Accepted: a device that goes off in the seconds between the second call and the gateway's probe is not noticed.
 - Accepted: the status answer holds a private address. It reaches the runner's memory and nothing that the runner prints or logs.
@@ -315,9 +322,9 @@ One entry per consequential choice, written when the choice is made. Entries nam
 
 ## 2026-12-29: a job in its final check outlives a spent budget (agent-harness-core #236)
 
-- Choice: when the budget ended the lease and nothing was cut off, `collect` answers `still-running` until the job is done, for at most the check's time limit.
+- Choice: when the budget or the deadline ended the lease and nothing was cut off, `collect` answers `still-running` until the job is done, for at most the check's time limit and the 20 minutes that the config keeps free for the steps around the agent and the check.
 - Why: the agent's last answer can be the one that uses up the budget. The patch and the final check need no lease, and a `collect` in that time threw a good run away.
-- Choice: the time counts from the first `collect` that saw the ended lease, and a file in the run's folder holds it. A job that hangs then waits one check limit more than needed when nobody asked before.
+- Choice: the time counts from the first `collect` that saw the ended lease, and a file in the run's folder holds it. A job that hangs then waits that much longer than needed when nobody asked before. A time that cannot be read or lies in the future starts the wait again.
 - Rejected: the time of the close from the gateway or a field in the store, because both shapes are fixed. Waiting without a limit, because the worker alone says whether it is done.
 - Drafted by: coordinator. Decided by: coordinator for the outcome, worker agent for where the time is kept, as reversible defaults the operator may overturn.
 
@@ -355,10 +362,11 @@ One entry per consequential choice, written when the choice is made. Entries nam
 
 ## 2026-12-29: an address from the network is no drift of the host (agent-harness-core #236)
 
-- Choice: the preflight lets the network pass when `ifquery` fails only over IPv6 addresses on cards set to `inet manual`, and `ip` marks each one `dynamic` and, where it says who made an address, names `kernel_ra`.
+- Choice: the preflight lets the network pass when `ifquery` fails only over IPv6 addresses on cards set to `inet manual`, and `ip` marks each one `dynamic` and names `kernel_ra` as its maker. Where `ip` names no maker, it stops, unless `ROUTER_CARD` in `host.env` names that card. The key is empty by default and takes one card.
 - Why: a card without an address of its own takes one from a router's announcement. No file says so, and `ifquery` fails the card for it, so a host in good order could never pass.
 - Rejected: turning IPv6 off on the card, because the preflight changes nothing and the host's network is not the sandbox's to change. Leaving out every card set to `manual`, because an address set by hand or a missing card would pass as well. The mark `mngtmpaddr` alone, because somebody can set that by hand, and every address from an announcement is `dynamic` too.
-- Accepted: where `ip` does not say who made an address, one that somebody set by hand with a lifetime looks the same and passes.
+- Why the key: without a maker, one that somebody set by hand with a lifetime looks the same. The host cannot tell, and the operator can.
+- Accepted: on the named card such an address passes, also one that is set later.
 - Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
 
 ## 2026-12-29: what counts as a proof that a hook works (agent-harness-core #236)

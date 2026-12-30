@@ -126,12 +126,18 @@ describe("before anything is read or called", () => {
 describe("the command line", () => {
   test("abandon reads the token, resets the worker over TLS and gives the lock back", async () => {
     inStore((store) => store.write({ version: 1, run: RUN, failedInARow: 0, pulls: {} }));
+    config.ssh.program = answeringSsh(0);
     const { code, line } = await cli(["abandon"]);
-    expect({ code, ...line }).toMatchObject({ code: "abandoned", run: RUN.id, state: "failed", lease: "unreachable", resetOk: true });
+    expect({ code, ...line }).toMatchObject({ code: "abandoned", run: RUN.id, state: "failed", lease: "closed", resetOk: true });
     expect(code).toBe(0);
     expect(host.seen.filter((s) => s.call.startsWith("POST")).map((s) => basename(s.call))).toEqual(["stop", "rollback"]);
     expect(host.vmStatus).toBe("stopped");
     expect(readFileSync(marker, "utf8")).toBe("x");   // once for both calls
+    expect(inStore((store) => store.read())).toMatchObject({ failedInARow: 1, run: { state: "failed", code: "abandoned" } });
+  }, SLOW);
+  test("abandon with the gateway down gives the run up and exits 1, because the lease may be open", async () => {
+    inStore((store) => store.write({ version: 1, run: RUN, failedInARow: 0, pulls: {} }));
+    expect(await cli(["abandon"])).toMatchObject({ code: 1, line: { code: "gateway-down", state: "failed", lease: "unreachable", resetOk: true } });
     expect(inStore((store) => store.read())).toMatchObject({ failedInARow: 1, run: { state: "failed", code: "abandoned" } });
   }, SLOW);
   test("an error of the host exits 1, and its text is in the run's log without the token", async () => {

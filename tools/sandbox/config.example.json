@@ -18,7 +18,7 @@
     "keyFile": "<absolute path>",
     "knownHostsFile": "<absolute path>"
   },
-  "probe": { "host": "<home device>", "port": 443 },
+  "probe": { "host": "<IPv4 address of the home device>", "port": 443 },
   "limits": {
     "leaseMinutes": 480,
     "budgetUsd": 10,

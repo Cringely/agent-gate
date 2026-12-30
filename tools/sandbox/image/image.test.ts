@@ -4,6 +4,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { posixBash } from "../../../test/posix-sh";
+import { isDevice } from "../broker/probe";
 import { filesHash, filesOf } from "../files";
 
 // Most tests start a shell, which can take many seconds on a busy Windows machine.
@@ -286,11 +287,23 @@ test.each([
   ["a home prefix over 32", GATE.replace("HOME_PREFIX=24", "HOME_PREFIX=33"), "HOME_PREFIX in gateway.env is not valid"],
   ["port 0", GATE.replace("8787", "0"), "BROKER_PORT in gateway.env is not valid"],
   ["a probe host that would end the JSON string", GATE.replace("PROBE_HOST=192.0.2.9", "PROBE_HOST=x\",\"port\":1"), "PROBE_HOST in gateway.env is not valid"],
+  ...["router.example", "localhost", "0.0.0.0", "127.0.0.1", "224.0.0.1", "255.255.255.255", "192.0.2", "192.0.2.256", "192.0.2.09", "2001:db8::9"].map((host): [string, string, string] =>
+    [`${host} as the probe host`, GATE.replace("PROBE_HOST=192.0.2.9", `PROBE_HOST=${host}`), "PROBE_HOST in gateway.env is not valid"]),
+  ...([["another network", "198.51.100.9", 24], ["the address just past the network", "192.0.3.1", 24], ["the address just past a smaller network", "192.0.2.17", 28], ["the network's own address", "192.0.2.0", 24],
+    ["everybody in the network", "192.0.2.255", 24], ["everybody in a smaller network", "192.0.2.15", 28], ["the gateway itself", "192.0.2.10", 24], ["the workstation", "192.0.2.20", 24], ["a network without room for one", "192.0.2.11", 31], ["a network of one address", "192.0.2.10", 32],
+  ] as const).map(([what, host, prefix]): [string, string, string] =>
+    [`a probe host that is ${what}`, GATE.replace("PROBE_HOST=192.0.2.9", `PROBE_HOST=${host}`).replace("HOME_PREFIX=24", `HOME_PREFIX=${prefix}`), "PROBE_HOST in gateway.env is not another device in the home network"]),
   ["a missing name", GATE.replace(/RESOLVER=.*\n/, ""), "RESOLVER in gateway.env is not valid"],
 ])("the gateway build refuses gateway.env with %s", (_what, env, said) => {
   expect(buildGateway(env)).toEqual({ code: 1, out: "", err: `STOP ${said}\n` });
 });
-test("a good gateway.env is taken", () => expect(buildGateway(GATE).err).toBe("STOP admin.pub is missing\n"));
+test("the build takes the same first numbers for a probe host as the runner does", () => {
+  const firsts = Array.from({ length: 256 }, (_, i) => i), taken = firsts.filter((i) => isDevice(`${i}.0.2.9`));
+  const run = gate(`for i in ${firsts.join(" ")}; do printf 'PROBE_HOST=%s.0.2.9' $i > "$here/one.env"; (read_env one.env PROBE_HOST) 2> /dev/null && echo $i || true; done`);
+  expect(run).toEqual({ code: 0, out: taken.map((i) => `${i}\n`).join(""), err: "" });
+});
+test.each([["192.0.2.9", 24], ["192.0.2.1", 24], ["192.0.2.254", 24], ["192.0.2.14", 28], ["192.0.200.0", 16]])("a good gateway.env is taken, with %s to probe and the prefix %d", (host, prefix) =>
+  expect(buildGateway(GATE.replace("PROBE_HOST=192.0.2.9", `PROBE_HOST=${host}`).replace("HOME_PREFIX=24", `HOME_PREFIX=${prefix}`)).err).toBe("STOP admin.pub is missing\n"));
 
 // Runs main as the given user, and stops it at the first step that would change the machine.
 function gatewayAs(uid: number, admin: string, runner: string) {
