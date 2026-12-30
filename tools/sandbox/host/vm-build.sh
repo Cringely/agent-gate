@@ -61,7 +61,7 @@ host_is_fit() {
   stop "the host is not fit, see above"
 }
 
-# Proxmox takes the rights to a machine away with the machine, by its documentation. One that stayed would let the
+# Proxmox takes the rights to a machine away with the machine, by its code. One that stayed would let the
 # runner start this machine while it is still on the home network.
 # The runner's own user and token may have a right to the worker and to nothing else, also not through a group.
 nobody_has_a_right() {
@@ -99,6 +99,8 @@ main() {
   # A resize that fails can still end with 0.
   [[ $(qm config "$id" 2>> "$log") == *",size=${disk}G"* ]] || stop "the disk could not be made larger, see host.log"
   wait_firewall || stop "the firewall did not take up the machine's file, so the machine stays off"
+  # Again, because the download and the disk can take minutes.
+  filter_applies || stop "the firewall runs, but its rules do not all reach the machines, so the machine stays off"
   quiet qm start "$id" || stop "the machine did not start, see host.log"
   first_boot "$here/$1.console" || stop "the machine runs, but its first boot showed no host keys. Read them from its disk while it is off"
   echo "OK the $1 runs, and $1.console has its host keys"

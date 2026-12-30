@@ -234,7 +234,7 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: looking for an accept only, because a jump to a chain with one does the same. Looking at other tables, because an accept there ends nothing but that table.
 - Accepted: a host on which another program puts a harmless rule first starts neither machine until that is changed.
 - Choice: every firewall file ends with a drop for each direction. The policy alone lets two kinds of ICMP through.
-- Choice: the host's table also drops what comes from one of the three firewall bridges and would leave by another interface. The input rule covers only what is for the host itself. In network namespaces such a packet was routed on before and is dropped now.
+- Choice: the host's table also drops what comes from one of the three firewall bridges and would leave by another interface, and what would come the other way. The input rule covers only what is for the host itself. In network namespaces such a packet was routed on before and is dropped now.
 - Choice: `start-check.sh` starts with an empty environment, and `vm-finish.sh` names a phase of its own, `finish`. Before, a variable in the caller's environment could switch off the question about the timer for a real start.
 - Choice: a stop gets 20 seconds before the kill, and one that fails counts as not stopped. A machine that is only starting holds back the stop and still reads as stopped.
 - Choice: `vm-build.sh` refuses while the runner's user or token has a right to anything but the worker, or is in a group. Rejected: looking for everybody's rights on `/` and on pools, because administrators have those.

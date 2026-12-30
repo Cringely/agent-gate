@@ -150,10 +150,11 @@ test("the host drops what comes from the sandbox bridge and from the firewall br
   expect(nft.slice(0, 3)).toEqual(["table inet sandbox_host", "delete table inet sandbox_host", "table inet sandbox_host {"]);
   expect(nft.slice(nft.indexOf("chain input {"), nft.indexOf("chain forward {"))).toEqual(["chain input {", "type filter hook input priority -300; policy accept;",
     `iifname { "${b}", "fwbr${w}i0", "fwbr${g}i0", "fwbr${g}i1" } counter drop`, "}"]);
-  expect(nft.slice(nft.indexOf("chain forward {"), nft.indexOf("chain forward {") + 8)).toEqual(["chain forward {", "type filter hook forward priority -300; policy accept;",
+  expect(nft.slice(nft.indexOf("chain forward {"), nft.indexOf("chain forward {") + 11)).toEqual(["chain forward {", "type filter hook forward priority -300; policy accept;",
     `iifname "${b}" oifname != "${b}" counter drop`, `oifname "${b}" iifname != "${b}" counter drop`,
     // What a machine sends to the hardware address of its own firewall bridge, which the host would route.
-    ...[`fwbr${w}i0`, `fwbr${g}i0`, `fwbr${g}i1`].map((c) => `iifname "${c}" oifname != "${c}" counter drop`), "}"]);
+    ...[`fwbr${w}i0`, `fwbr${g}i0`, `fwbr${g}i1`].map((c) => `iifname "${c}" oifname != "${c}" counter drop`),
+    ...[`fwbr${w}i0`, `fwbr${g}i0`, `fwbr${g}i1`].map((c) => `oifname "${c}" iifname != "${c}" counter drop`), "}"]);
 });
 test.skipIf(process.platform !== "linux" || Bun.which("nft") === null || process.getuid!() !== 0)("nft can read the file", () => {
   const at = folder({ "x.nft": FILES["sandbox-host.nft"]! });
@@ -512,8 +513,8 @@ const WRONG_RULE: [string, Record<string, string>][] = [
   ] as [string, [string, string]][]).map(([what, [from, to]]): [string, Record<string, string>] => [`the loaded table has ${what}`, { ...HOST_RULE, table: listed(NFT.replace(from, to)) }]),
   ["the file the host loads the rule from is an older one", { ...HOST_RULE, "nftables.d/sandbox-host.nft": older("WORKER_ID", "903") }],
 ];
-test("there is a wrong rule for each of the four names, two for each of the six lines and eight more, and none is the right one", () => {
-  expect(WRONG_RULE).toHaveLength(28);
+test("there is a wrong rule for each of the four names, two for each of the nine lines and eight more, and none is the right one", () => {
+  expect(WRONG_RULE).toHaveLength(34);
   for (const [, files] of WRONG_RULE) expect(files).not.toEqual(HOST_RULE);
 });
 // The real nft in a network namespace of its own, which the kernel drops with the last process in it.
@@ -526,6 +527,37 @@ test.skipIf(process.platform !== "linux" || Bun.which("nft") === null || Bun.whi
     expect([change, run(`nft ${change} || exit 9`)]).toEqual([change, 1]);
 });
 const USER = `${VALUES.RUNNER_USER}@pve`, TOKEN = `${USER}!${VALUES.RUNNER_TOKEN_NAME}`;
+// Real packets: a machine and its neighbor on a firewall bridge, and a third behind another card of the host. The host
+// would route between the two sides, because the machine knows the bridge's own hardware address and the host the way.
+const canRoute = process.platform === "linux" && ["nft", "unshare", "ip", "ping"].every((name) => Bun.which(name) !== null) && process.getuid!() === 0 && existsSync("/proc/sys/net/bridge/bridge-nf-call-iptables");
+test.skipIf(!canRoute)("the host's rule lets a firewall bridge's own traffic pass and routes nothing from it or to it", () => {
+  const at = folder(renderAll(VALUES)), fwbr = `fwbr${VALUES.WORKER_ID}i0`;
+  writeFileSync(join(at, "trial.sh"), `set -e
+mount -t tmpfs none /run; mkdir /run/netns
+for n in machine near far; do ip netns add $n; ip link add v$n type veth peer name e netns $n; ip -n $n link set e up; ip link set v$n up; done
+ip link add ${fwbr} type bridge; ip link set ${fwbr} up; ip link set vmachine master ${fwbr}; ip link set vnear master ${fwbr}
+ip -n machine addr add 192.0.2.1/24 dev e; ip -n near addr add 192.0.2.2/24 dev e; ip -n far addr add 198.51.100.2/24 dev e; ip addr add 198.51.100.1/24 dev vfar
+sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.${fwbr}.rp_filter=0 net.bridge.bridge-nf-call-iptables=1
+# address <card> [-n <namespace>]
+address() { local card=$1; shift; ip "$@" -o link show "$card" | sed 's/.*ether \\([0-9a-f:]*\\).*/\\1/'; }
+ip -n machine route add 198.51.100.0/24 via 192.0.2.9; ip -n machine neigh add 192.0.2.9 lladdr "$(address ${fwbr})" dev e
+ip -n far route add 192.0.2.0/24 via 198.51.100.1; ip route add 192.0.2.0/24 dev ${fwbr}; ip neigh add 192.0.2.1 lladdr "$(address e -n machine)" dev ${fwbr}
+for n in machine far; do ip netns exec $n nft 'add table ip t; add chain ip t c { type filter hook input priority 0; }; add rule ip t c icmp type echo-request counter'; done
+# try <from> <to> <address>: whether the packet arrived, whatever became of the answer
+try() {
+  local before after
+  before=$(ip netns exec "$2" nft list table ip t | grep -o 'packets [0-9]*'); ip netns exec "$1" ping -c 1 -W 0.2 "$3" > /dev/null || true
+  after=$(ip netns exec "$2" nft list table ip t | grep -o 'packets [0-9]*'); [ "$before" = "$after" ] && echo "$1 to $2: dropped" || echo "$1 to $2: arrived"
+}
+look() { try machine far 198.51.100.2; try far machine 192.0.2.1; ip netns exec machine ping -c 1 -W 1 192.0.2.2 > /dev/null && echo "on the bridge: arrived" || echo "on the bridge: dropped"; }
+for i in {1..50}; do ! ip netns exec machine ping -c 1 -W 0.1 192.0.2.2 > /dev/null || break; done   # the bridge needs a moment
+look; nft -f "$1"; look
+`);
+  const run = Bun.spawnSync(["unshare", "-n", "-m", "bash", join(at, "trial.sh"), join(at, "sandbox-host.nft")]);
+  expect(run.stderr.toString()).toBe("");
+  const lines = (what: string) => [`machine to far: ${what}`, `far to machine: ${what}`, "on the bridge: arrived"];
+  expect(rows(run.stdout.toString())).toEqual([...lines("arrived"), ...lines("dropped")]);
+});
 const PINS = `UBUNTU_RELEASE=release-1\nUBUNTU_SHA256=${new Bun.CryptoHasher("sha256").update(IMAGE).digest("hex")}\n`;
 const KEYS = "-----BEGIN SSH HOST KEY KEYS-----\nssh-ed25519 AAAA root@x\n-----END SSH HOST KEY KEYS-----\n";
 const VM = `
@@ -602,6 +634,13 @@ test("a right to another machine whose number begins alike does not stop the bui
 test("the runner's right to the worker does not stop a new gateway, and neither do other users' rights", () => {
   const others = `user:${USER}:1:0:::::\ngroup:x:a@pve,${USER}2:${USER}:\nacl:1:/:a@pve,${USER}2,@x:Administrator:\nacl:0:/vms/${VALUES.WORKER_ID}:${USER},${TOKEN}:SandboxRunner:\n`;
   expect(play("vm-build.sh", "gateway", VM, { ...VM_FILES, "user.cfg": others })).toMatchObject({ code: 0, err: "" });
+});
+test("the machine does not start when another program's rule came in front while it was being made", () => {
+  const files = { ...VM_FILES, "saved/late": SAVED.replace(JUMP, `-A FORWARD -i br0 -j ACCEPT\n${JUMP}`) };
+  const run = play("vm-build.sh", "worker", `${VM}iptables-save() { if grep -q "^qm create" "$at/calls"; then cat "$at/saved/late"; else cat "$at/saved/iptables"; fi; }`, files);
+  expect(run).toMatchObject({ code: 1, out: "", err: expect.stringContaining("do not all reach") });
+  expect(run.calls.some((c) => c.startsWith("qm create"))).toBe(true);
+  expect(run.calls.some((c) => c.startsWith("qm start"))).toBe(false);
 });
 test("the machine does not start when its disk kept its size, although Proxmox reported no error", () => {
   const run = play("vm-build.sh", "worker", `${VM}qm() { echo "qm $*" >> "$at/calls"; [ "$1" != config ] || echo 'scsi0: x:vm-1-disk-0,size=3584M'; }`, VM_FILES);
