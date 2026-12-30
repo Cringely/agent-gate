@@ -90,3 +90,13 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Why: the push runs `pre-push` from the pinned clone's copy of that folder, with the GitHub token in its environment. A hook that a worker wrote would run there after its merge, and the planted faults would not show an added side effect.
 - Rejected: resting on the code-owner merge alone, because that is one person reading one diff.
 - Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: the patch gate covers more ways to a green check (agent-harness-core #236)
+
+- Choice: the gate also refuses `node_modules` at any depth, all of `core/claude`, a change to the snapshot file of a check file, a new `h.ts` beside the check file `h.js/index.ts`, the deletion of any file that Bun loads before a check file of the same name, and private-use characters, the blank braille pattern and every unusual space in added lines. It stops when `bunfig.toml` preloads a file that `gate/refused.json` does not cover, or cannot be read.
+- Why: each of these let a patch change what a check runs or expects while every listed file stayed the same, steer an agent after a merge, or show the reader of a diff something else than what is there.
+- Measured with Bun 1.3.14 on Windows and Linux: of 193 planted names and places, `node_modules` was the only one that changed an import and was not yet covered. Of all pairs from 50 file names with 26 import forms, the rule for stand-ins misses only letter case clashes, which are refused on their own. `bun test` reads `preload` from `[test]`, `bun run` from the top of the file, and neither from another table.
+- Accepted: the ten lines of agent-harness-core that hold such a character can only be deleted from the sandbox, not edited. Three of them are new with this change and lie in `account/claude`, which is refused anyway.
+- Accepted: the stop for `bunfig.toml` reaches the caller as `patch-unreadable`, as every other stop does. What a preloaded file imports is not looked at.
+- Rejected: `path-refused` for that stop, because no other patch would help. Listing the folders of `core/claude` one by one, because the next one would be open. Asking Bun's resolver inside the gate, because the returned files would have to be on disk. Taking the unusual spaces out in `stripHidden` too, because it also cleans text for people and would join two words.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
