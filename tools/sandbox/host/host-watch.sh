@@ -14,6 +14,8 @@ set -uo pipefail
 export LC_ALL=C
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 firewall=/etc/pve/firewall storage=/etc/pve/storage.cfg units=/etc/systemd/system rules=/etc/nftables.d/sandbox-host.nft
+host_firewall=/etc/pve/local/host.fw bridge_nf=/proc/sys/net/bridge
+net=/sys/class/net ipv4=/proc/sys/net/ipv4/conf ipv6=/proc/sys/net/ipv6/conf
 mailed=/run/sandbox-watch   # and behind it the subject, one file for each mail that went out
 GATEWAY_ID=@GATEWAY_ID@ WORKER_ID=@WORKER_ID@ STORAGE=@STORAGE@ SNIPPETS=@SNIPPETS@
 hook=sandbox-start-check.sh   # its name in the storage for snippets
@@ -21,18 +23,58 @@ POOL_LIMIT=${POOL_LIMIT:-80}
 
 stop() { echo "STOP $*" >&2; exit 1; }
 
-# By name, because the rules of an older render drop nothing of the machines in use. The file counts as well: the host
-# loads the rules from it at its next start.
+# For awk: the parts of a text in order. Joined with "", because awk compares two numbers as numbers otherwise.
+in_order='function in_order(text, by,   part, n, i, j, t) {
+  n = split(text, part, by)
+  for (i = 2; i <= n; i++) { t = part[i]; for (j = i - 1; j >= 1 && part[j] "" > t ""; j--) part[j + 1] = part[j]; part[j + 1] = t }
+  text = part[1]; for (i = 2; i <= n; i++) text = text by part[i]
+  return text
+}'
+
+# rule_text: the rules on stdin without what differs between two texts of the same rules: indents, empty lines and the
+# order of the names in a set, which nft changes.
+rule_text() {
+  awk "$in_order"'
+    { gsub(/^[ \t]+|[ \t]+$/, "") }
+    $0 == "" { next }
+    match($0, /\{ .* \}/) { $0 = substr($0, 1, RSTART + 1) in_order(substr($0, RSTART + 2, RLENGTH - 4), ", ") substr($0, RSTART + RLENGTH - 2) }
+    { print }'
+}
+
+# The whole table, so that a rule, a chain or a switch too many counts as much as one that is missing. The file counts as
+# well: the host loads the rules from it at its next start. -s leaves out the counts, -y writes a priority as a number.
 table_loaded() {
-  local loaded card
+  local loaded
   timeout 20 cmp -s "$here/sandbox-host.nft" "$rules" || return 1
-  loaded=$(timeout 20 nft list table inet sandbox_host 2> /dev/null | sed 's/ packets [0-9]* bytes [0-9]* / /') || return 1
-  # One at a time, because nft may list them in another order.
-  for card in @SBX_BRIDGE@ fwbr@WORKER_ID@i0 fwbr@GATEWAY_ID@i0 fwbr@GATEWAY_ID@i1; do
-    grep -q "iifname {.* \"$card\".*} counter drop$" <<< "$loaded" || return 1
+  loaded=$(timeout 20 nft -s -y list table inet sandbox_host 2> /dev/null | rule_text) || return 1
+  [ "$loaded" = "$(tail -n +3 "$here/sandbox-host.nft" | rule_text)" ]
+}
+
+# Each card that a running machine has now goes through its firewall bridge, whatever the settings say. Twice, because a
+# card is on no bridge for a moment while its machine starts.
+cards_are_filtered() {
+  local try card open
+  for try in 1 2; do
+    open=""
+    for card in "$net/tap$GATEWAY_ID"i* "$net/tap$WORKER_ID"i*; do
+      card=${card##*/tap}
+      [ ! -e "$net/tap$card" ] || [ -e "$net/fwbr$card/brif/tap$card" ] || open=$card
+    done
+    [ -n "$open" ] || return 0
+    sleep 2
   done
-  grep -q 'iifname "@SBX_BRIDGE@" oifname != "@SBX_BRIDGE@" counter drop$' <<< "$loaded" &&
-    grep -q 'oifname "@SBX_BRIDGE@" iifname != "@SBX_BRIDGE@" counter drop$' <<< "$loaded"
+  return 1
+}
+
+# The sandbox bridge as net-up.sh made it, and nothing on it but the two machines' cards.
+bridge_is_closed() {
+  local port addresses
+  [ -d "$net/@SBX_BRIDGE@/brif" ] || return 1
+  for port in "$net/@SBX_BRIDGE@/brif"/*; do
+    case "${port##*/}" in '*' | fwpr@WORKER_ID@p0 | fwpr@GATEWAY_ID@p1) ;; *) return 1 ;; esac
+  done
+  [ "$(cat "$ipv6/@SBX_BRIDGE@/disable_ipv6" 2> /dev/null)" = 1 ] && [ "$(cat "$ipv4/@SBX_BRIDGE@/arp_ignore" 2> /dev/null)" = 8 ] &&
+    addresses=$(timeout 20 ip -o address show dev @SBX_BRIDGE@ 2> /dev/null) && [ -z "$addresses" ]
 }
 
 # For half a minute, because a change to any machine on the host shows as "pending changes" for some seconds.
@@ -43,6 +85,66 @@ firewall_runs() {
     sleep 10
   done
   return 1
+}
+
+# What "enabled/running" does not say. With the option nftables another program filters, on other bridges than the host's
+# own rule names. Without ebtables no rule on hardware addresses and protocols is loaded. And with a 0 in the last two
+# files, the kernel shows no rule what passes a bridge.
+filter_applies() {
+  local files=("$firewall/cluster.fw")
+  [ ! -e "$host_firewall" ] || files+=("$host_firewall")
+  timeout 20 awk 'tolower($0) ~ /^[ \t]*(ebtables|nftables)[ \t]*:/ && tolower($0) !~ /^[ \t]*(ebtables[ \t]*:[ \t]*1|nftables[ \t]*:[ \t]*0)[ \t]*$/ { bad = 1 } END { exit bad }' "${files[@]}" 2> /dev/null &&
+    [ "$(cat "$bridge_nf/bridge-nf-call-iptables" "$bridge_nf/bridge-nf-call-ip6tables" 2> /dev/null)" = $'1\n1' ]
+}
+
+# settings <gateway | worker>: what "qm config" has to say about the finished machine. vm-build.sh and vm-finish.sh set
+# all of it.
+settings() {
+  local id=$GATEWAY_ID cores=1 memory=1024 disk=8
+  if [ "$1" = worker ]; then id=$WORKER_ID cores=6 memory=16384 disk=@WORKER_DISK_GB@; fi
+  cat << END
+agent: 0
+balloon: 0
+boot: order=scsi0
+cores: $cores
+cpu: x86-64-v3
+hookscript: $SNIPPETS:snippets/$hook
+machine: @MACHINE@
+memory: $memory
+name: sandbox-$1
+onboot: 0
+ostype: l26
+scsi0: $STORAGE:vm-$id-disk-0,backup=0,discard=on,mbps_rd=200,mbps_wr=200,size=${disk}G
+scsihw: virtio-scsi-pci
+serial0: socket
+vga: serial0
+END
+  case "$1" in
+    gateway) printf '%s\n' 'net0: @NIC_MODEL@,bridge=@HOME_BRIDGE@,firewall=1,tag=@VLAN_TAG@' 'net1: @NIC_MODEL@,bridge=@SBX_BRIDGE@,firewall=1' ;;
+    worker) echo 'net0: @NIC_MODEL@,bridge=@SBX_BRIDGE@,firewall=1' ;;
+  esac
+}
+
+# settings_text: the settings on stdin in one order, without what Proxmox makes up or changes by itself: the machine's ids
+# (meta, smbios1, vmgenid), the digest, a lock, the snapshot it stands on, the hardware address of a card and the number
+# of the disk. Notes and tags are left out too, because they never reach the machine.
+settings_text() {
+  sed -E -e '/^(description|digest|lock|meta|parent|smbios1|tags|vmgenid): /d' \
+    -e 's/^(net[0-9]+: [a-z0-9-]+)=([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}(,|$)/\1\3/' -e 's/^(scsi0: [^,]*-disk-)[0-9]+,/\1N,/' |
+    awk "$in_order"'{ at = index($0, ": "); print substr($0, 1, at + 1) in_order(substr($0, at + 2), ",") }' | sort
+}
+
+# settings_apart <gateway | worker> <number>: fails when a setting is missing, other or too many, and prints the names of
+# those, never a value. Asked twice: for what is set now, and for what a change that waits for the next start makes of it.
+settings_apart() {
+  local id=$2 expected got now
+  expected=$(settings "$1" | settings_text)
+  for now in 1 0; do
+    got=$(timeout 20 qm config "$id" --current "$now" 2> /dev/null | settings_text) || { echo "none can be read"; return 1; }
+    [ "$got" != "$expected" ] || continue
+    diff <(echo "$expected") <(echo "$got") | sed -n 's/^[<>] \([a-z0-9]*\): .*/\1/p' | sort -u | paste -s -d ' '
+    return 1
+  done
 }
 
 # has_filter <gateway | worker> <number>: the file has to be the finished one, byte for byte. The build's own file says
@@ -58,10 +160,9 @@ snippets_folder() {
     END { if (path == "" || types !~ /,snippets,/) exit 1; print path "/snippets" }' "$storage"
 }
 
-# has_start_check <number>: Proxmox asks the unchanged start-check.sh before it starts the machine.
+# The file that Proxmox runs before a start is the unchanged start-check.sh. That both machines name it is one of their settings.
 has_start_check() {
-  local id=$1 folder
-  timeout 20 qm config "$id" --current 1 2> /dev/null | grep -xF "hookscript: $SNIPPETS:snippets/$hook" > /dev/null || return 1
+  local folder
   folder=$(snippets_folder) && timeout 20 cmp -s "$here/start-check.sh" "$folder/$hook" && [ -x "$folder/$hook" ]
 }
 
@@ -93,13 +194,17 @@ mail_root() {
 }
 
 look() {
-  local missing="" bad=0
+  local missing="" bad=0 apart
   table_loaded || missing+=" The host's own rule is not loaded, or is not the one of this folder."
   firewall_runs || missing+=" The firewall is off or warns."
+  filter_applies || missing+=" The firewall runs, but its rules do not all reach the machines."
+  bridge_is_closed || missing+=" The sandbox bridge is not as net-up.sh made it, or something else is attached to it."
+  cards_are_filtered || missing+=" A card of a running machine does not go through its firewall bridge."
   has_filter gateway "$GATEWAY_ID" || missing+=" The gateway's firewall file is not the finished one."
   has_filter worker "$WORKER_ID" || missing+=" The worker's firewall file is not the finished one."
-  has_start_check "$GATEWAY_ID" || missing+=" Proxmox does not check the gateway at its start."
-  has_start_check "$WORKER_ID" || missing+=" Proxmox does not check the worker at its start."
+  apart=$(settings_apart gateway "$GATEWAY_ID") || missing+=" The gateway's settings are not the finished ones: $apart."
+  apart=$(settings_apart worker "$WORKER_ID") || missing+=" The worker's settings are not the finished ones: $apart."
+  has_start_check || missing+=" The file that checks each start is gone or was changed."
   if [ -n "$missing" ]; then
     bad=1
     if switch_off; then missing="The sandbox was not closed off. Its two machines were stopped, and both are off now.$missing"
@@ -118,9 +223,13 @@ look() {
 
 # may_start <gateway | worker> <number>
 may_start() {
+  local apart
   table_loaded || stop "the host's own rule is not loaded, or is not the one of this folder, so the $1 stays off"
   firewall_runs || stop "the firewall is off or warns, so the $1 stays off"
+  filter_applies || stop "the firewall runs, but its rules do not all reach the machines, so the $1 stays off"
+  bridge_is_closed || stop "the sandbox bridge is not as net-up.sh made it, or something else is attached to it, so the $1 stays off"
   has_filter "$1" "$2" || stop "the $1's firewall file is not the finished one, so the $1 stays off"
+  apart=$(settings_apart "$1" "$2") || stop "the $1's settings are not the finished ones: $apart. So the $1 stays off"
 }
 
 # at_start <number> <phase>: a stop is never held up, and in those phases Proxmox would only warn.
@@ -132,7 +241,11 @@ at_start() {
     *) stop "this number is neither the gateway nor the worker" ;;
   esac
   case "$2" in
-    pre-start) may_start "$role" "$1" ;;
+    pre-start)
+      may_start "$role" "$1"
+      # The gateway is needed before the worker is there, and the timer wants both. vm-finish.sh asks before the timer runs.
+      [ "$role" = gateway ] || [ "${FINISHING:-}" = 1 ] || watch_runs || stop "nothing looks at the machines while they run, so the worker stays off. Run host-watch.sh timer-on"
+      ;;
     post-start | pre-stop | post-stop) ;;
     *) stop "Proxmox named an unknown phase" ;;
   esac
@@ -140,13 +253,16 @@ at_start() {
 
 start_gateway() {
   may_start gateway "$GATEWAY_ID"
-  has_start_check "$GATEWAY_ID" || stop "Proxmox does not check the gateway at its start, so the gateway stays off"
+  has_start_check || stop "the file that checks each start is gone or was changed, so the gateway stays off"
   qm start "$GATEWAY_ID" > /dev/null 2>&1 || stop "the gateway did not start"
-  echo "OK the gateway runs"
+  if watch_runs; then echo "OK the gateway runs"; else echo "OK the gateway runs, but nothing looks at it yet. Run host-watch.sh timer-on once the worker is finished"; fi
 }
 
+watch_runs() { timeout 20 systemctl is-active --quiet sandbox-watch.timer; }
+
 timer_on() {
-  has_filter gateway "$GATEWAY_ID" && has_filter worker "$WORKER_ID" && has_start_check "$GATEWAY_ID" && has_start_check "$WORKER_ID" || stop "finish both machines first"
+  has_filter gateway "$GATEWAY_ID" && has_filter worker "$WORKER_ID" && has_start_check &&
+    settings_apart gateway "$GATEWAY_ID" > /dev/null && settings_apart worker "$WORKER_ID" > /dev/null || stop "finish both machines first"
   cat > "$units/sandbox-watch.service" << END || stop "the service could not be written"
 [Unit]
 Description=Look whether the sandbox machines are closed off

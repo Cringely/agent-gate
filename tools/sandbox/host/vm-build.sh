@@ -9,7 +9,7 @@
 set -euo pipefail
 umask 077
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-. "$here/host-watch.sh"   # for table_loaded, and for LC_ALL=C
+. "$here/host-watch.sh"   # for its checks, and for LC_ALL=C
 firewall=/etc/pve/firewall users=/etc/pve/user.cfg
 log=$here/host.log
 
@@ -91,6 +91,7 @@ main() {
     --net0 @NIC_MODEL@,bridge=@HOME_BRIDGE@,firewall=1,tag=@VLAN_TAG@ || stop "the machine could not be made, see host.log"
   quiet qm disk resize "$id" scsi0 "${disk}G" || stop "the disk could not be made larger, see host.log"
   wait_firewall || stop "the firewall did not take up the machine's file, so the machine stays off"
+  filter_applies || stop "the firewall runs, but its rules do not all reach the machines, so the machine stays off"
   quiet qm start "$id" || stop "the machine did not start, see host.log"
   first_boot "$here/$1.console" || stop "the machine runs, but its first boot showed no host keys. Read them from its disk while it is off"
   echo "OK the $1 runs, and $1.console has its host keys"
