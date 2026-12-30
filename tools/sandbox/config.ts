@@ -145,7 +145,7 @@ export function readBorrowed(config: SandboxConfig): Borrowed {
     owner: {
       gitName: text()(owner.gitName),
       gitEmail: matching(/^[^\s@]+@[^\s@]+$/)(owner.gitEmail),
-      // Goes into a git credential helper, which is shell code.
+      // A login as GitHub allows them. gh gets it as an argument and git's credential helper as a variable.
       ghUser: matching(/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/)(owner.ghUser),
     },
     toolClone: path(reviewer.checkout),

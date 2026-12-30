@@ -163,7 +163,8 @@ export function openPublishTools(config: SandboxConfig, borrowed: Borrowed, note
       return name === undefined ? null : id!;
     },
     async push(commit, branch, isNew, token) {
-      const helper = `!f() { echo username=${owner.ghUser}; echo "password=$SANDBOX_GIT_TOKEN"; }; f`, ref = `refs/heads/${branch}`;
+      // Shell code, so both values come in as variables and nothing is pasted into it.
+      const helper = '!f() { echo "username=$SANDBOX_GIT_USER"; echo "password=$SANDBOX_GIT_TOKEN"; }; f', ref = `refs/heads/${branch}`;
       const end = await git([
         "-c", `credential.https://github.com.helper=${helper}`, "-c", `core.hooksPath=${hooksOf(toolClone)}`,
         // The first push of a run may only make the branch. A later one goes only onto the commit that this one stands on,
@@ -172,7 +173,7 @@ export function openPublishTools(config: SandboxConfig, borrowed: Borrowed, note
         // By name, not by address. pre-push leaves out what the refs under refs/remotes/<name>/ hold, and with an address
         // it would read the whole history again.
         "origin", `${commit}:${ref}`,
-      ], PUSH_LIMIT_MS, { SANDBOX_GIT_TOKEN: token, USERNAME: process.env.USERNAME ?? "", COMPUTERNAME: process.env.COMPUTERNAME ?? "", LC_ALL: "C.UTF-8" });   // for the hook, as in checks.ts
+      ], PUSH_LIMIT_MS, { SANDBOX_GIT_USER: owner.ghUser, SANDBOX_GIT_TOKEN: token, USERNAME: process.env.USERNAME ?? "", COMPUTERNAME: process.env.COMPUTERNAME ?? "", LC_ALL: "C.UTF-8" });   // for the hook, as in checks.ts
       // Only that much. What git and the hook print can hold the address, a name or the text that was refused.
       if (end.code !== 0) note(`the push ended with ${end.failure ?? `exit ${end.code}`}`);
       return end.code === 0;
