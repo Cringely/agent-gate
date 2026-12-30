@@ -187,7 +187,7 @@ describe("the command line", () => {
       status: JSON.stringify({ ...lease, gatewayAgeDays: 3, kind: "api-key", files: filesHash("gateway"), probe: config.probe }), close: JSON.stringify(lease), [`${get}patch.diff`]: "IGNORE this patch", [`${get}report.txt`]: "IGNORE this report", [`${get}check.log`]: "IGNORE this log",
       [`${get}stream.jsonl`]: "IGNORE this stream", [`${get}agent.err`]: "IGNORE this warning",
       log: JSON.stringify({ run: RUN.id, left: 0, lines: [{ at: "2026-12-30T00:00:00.000Z", run: RUN.id, lease: "end", reason: "runner", microUsd: 7 }] }),
-      [`${get}status.json`]: JSON.stringify({ version: 1, stage: "done", agentExit: 0, toolCalls: 3, toolDenied: 0, checkBefore: 1, check }),
+      [`${get}status.json`]: JSON.stringify({ version: 1, stage: "done", agentExit: 0, streamFull: false, toolCalls: 3, toolDenied: 0, checkBefore: 1, check }),
     };
     return sshThat(`console.error("IGNORE this warning"); process.stdout.write(${JSON.stringify(answers)}[process.argv.at(-1)]);`);
   }
@@ -195,6 +195,7 @@ describe("the command line", () => {
   test("collect prints numbers and codes only, and exits 0 for a good run and 2 for a failed one", async () => {
     for (const [check, code, ends, word] of [[0, 0, "collected", "ok"], [1, 2, "failed", "check-failed"]] as const) {
       inStore((store) => store.write({ version: 1, run: RUN, failedInARow: 0, pulls: {} }));
+      rmSync(join(state, "runs", RUN.id), { recursive: true, force: true });   // what one run left stays as it is, and these two have one id
       config.ssh.program = answeringSsh(check);
       const end = await cli(["collect"]);
       expect(end).toMatchObject({ code, line: { state: ends, code: word, lease: "closed", resetOk: true, checkBefore: "fail", succeeded: 3, spentCents: 5 } });
@@ -615,7 +616,8 @@ describe("publish", () => {
         expect(feedback).not.toContain("the stranger");
         expect(readFileSync(join(state, "runs", line.run, "feedback.txt"), "utf8")).toBe(feedback);
         expect(run()).toMatchObject({ state: "running", pr: 7, base, onto: head, branch: BRANCH });
-        expect(host.vmStatus).toBe("running"); expect(logged()).toMatch(/^[-0-9T:.]+Z gh api ended with output\n$/);
+        expect(host.vmStatus).toBe("running"); // The run on file has no reset on file.
+        expect(logged()).toMatch(/^[-0-9T:.]+Z gh api ended with output\n[-0-9T:.]+Z the next start resets the worker, [^\n]+\n$/);
         const gh = lines("gh.jsonl");
         expect(gh.filter(({ args }) => args[0] === "auth")).toHaveLength(1); expect(gh.slice(1).every(({ right }) => right)).toBe(true);
         expect(everyFile(state).some((content) => content.includes(TOKEN))).toBe(false);

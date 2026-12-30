@@ -372,7 +372,7 @@ describe("a whole second round", () => {
         git(at, "init", "-q"); commit(at, {}); write(at, edits); git(at, "add", "-A");
         const say = (words: string) => new TextEncoder().encode(words);
         results = { "patch.diff": gitEnd(at, "diff", "--cached", "--binary", "--full-index", "HEAD").stdout, "report.txt": say(ORDER), "check.log": say(ORDER), "stream.jsonl": say(ORDER), "agent.err": say(ORDER),
-          "status.json": say(JSON.stringify({ version: 1, stage: "done", agentExit: 0, toolCalls: 3, toolDenied: 0, checkBefore, check: 0 })) };
+          "status.json": say(JSON.stringify({ version: 1, stage: "done", agentExit: 0, streamFull: false, toolCalls: 3, toolDenied: 0, checkBefore, check: 0 })) };
       },
     };
     d = { config, borrowed, store, remote, repo: openRepo(state, far), runDir: (run) => join(state, "runs", run), homeProbe: async () => "answered",
