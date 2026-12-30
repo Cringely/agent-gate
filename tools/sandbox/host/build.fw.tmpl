@@ -31,3 +31,6 @@ OUT ACCEPT -i net0 -source @BUILD_IP@ -p tcp -dport 443
 OUT ACCEPT -i net0 -source @BUILD_IP@ -p udp -dport 53
 OUT ACCEPT -i net0 -source @BUILD_IP@ -p tcp -dport 53
 IN ACCEPT -i net0 -source @WORKSTATION@ -p tcp -dport 22
+# The policy alone would let some ICMP through.
+OUT DROP
+IN DROP

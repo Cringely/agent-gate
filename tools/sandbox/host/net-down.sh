@@ -13,7 +13,7 @@ main() {
   [ "$(hostname)" = "@NODE@" ] || stop "this is not the host that host.env names"
   # The bridge that was made. This folder may have been rendered again with another name, so the rules file comes next.
   bridge=$(sed -n 's/^iface \([^ ]*\) .*/\1/p' "$stanza" 2> /dev/null) || true
-  [ -n "$bridge" ] || bridge=$(sed -n 's/^ *iifname "\([^"]*\)" oifname .*/\1/p' "$rules" 2> /dev/null) || true
+  [ -n "$bridge" ] || bridge=$(sed -n 's/^ *oifname "\([^"]*\)" iifname .*/\1/p' "$rules" 2> /dev/null) || true
   if ! [[ $bridge =~ ^[A-Za-z0-9._-]+$ ]]; then
     if [ -e "$rules" ] || nft list table inet sandbox_host > /dev/null 2>&1; then
       stop "the rules are there, but no file says which bridge they are for, so they stay"

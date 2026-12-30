@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # host-watch.sh                 looks once. The timer runs this every minute
 # host-watch.sh start-gateway   starts the gateway, and only when all that filters it is in place
-# host-watch.sh hook <number> <phase>   what start-check.sh runs when Proxmox starts or stops one of the two machines
+# host-watch.sh hook <number> <phase>   what start-check.sh runs when Proxmox starts or stops one of the two machines, and
+#                               vm-finish.sh with "finish" as the phase, which Proxmox never says
 # host-watch.sh timer-on        makes and starts the timer, once both machines are finished
 # host-watch.sh timer-off       stops it. Do that before a machine is built again
 #
@@ -87,11 +88,16 @@ firewall_runs() {
   return 1
 }
 
-# What "enabled/running" does not say. With the option nftables another program filters, on other bridges than the host's
-# own rule names. Without ebtables no rule on hardware addresses and protocols is loaded. And with a 0 in the last two
-# files, the kernel shows no rule what passes a bridge.
+# What "enabled/running" does not say, or says only as a change to come. With the option nftables another program filters,
+# on other bridges than the host's own rule names. Without ebtables no rule on hardware addresses and protocols is
+# loaded. With a 0 in the last two files, the kernel shows no rule what passes a bridge. And an accept of another program
+# in front of Proxmox's own rule lets everything past it. That can only happen in this chain: an accept in another table,
+# or in one of nft's, ends nothing but that table.
 filter_applies() {
-  local files=("$firewall/cluster.fw")
+  local files=("$firewall/cluster.fw") tables
+  for tables in iptables ip6tables ebtables; do
+    [ "$(timeout 20 "$tables-save" 2> /dev/null | awk '/^\*/ { table = $1 } table == "*filter" && $1 " " $2 == "-A FORWARD" && !n++')" = "-A FORWARD -j PVEFW-FORWARD" ] || return 1
+  done
   [ ! -e "$host_firewall" ] || files+=("$host_firewall")
   timeout 20 awk 'tolower($0) ~ /^[ \t]*(ebtables|nftables)[ \t]*:/ && tolower($0) !~ /^[ \t]*(ebtables[ \t]*:[ \t]*1|nftables[ \t]*:[ \t]*0)[ \t]*$/ { bad = 1 } END { exit bad }' "${files[@]}" 2> /dev/null &&
     [ "$(cat "$bridge_nf/bridge-nf-call-iptables" "$bridge_nf/bridge-nf-call-ip6tables" 2> /dev/null)" = $'1\n1' ]
@@ -177,11 +183,13 @@ pool_has_room() {
     awk -v limit="$POOL_LIMIT" 'NF == 2 { good = $1 + 0 <= limit + 0 && $2 + 0 <= limit + 0 } END { exit !good }'
 }
 
-# Past a lock too, such as the one a rollback or a backup holds.
+# Past a lock too, such as the one a rollback or a backup holds. A stop that fails counts, because a machine that is just
+# starting holds back the stop and still reads as stopped. Without a limit of its own, Proxmox waits a minute before it
+# kills a machine that does not end.
 switch_off() {
   local id off=0
   for id in "$GATEWAY_ID" "$WORKER_ID"; do
-    timeout 60 qm stop "$id" --skiplock 1 > /dev/null 2>&1
+    timeout 60 qm stop "$id" --skiplock 1 --timeout 20 > /dev/null 2>&1 || off=1
     [ "$(timeout 20 qm status "$id" 2> /dev/null)" = "status: stopped" ] || off=1
   done
   return "$off"
@@ -241,10 +249,10 @@ at_start() {
     *) stop "this number is neither the gateway nor the worker" ;;
   esac
   case "$2" in
-    pre-start)
+    pre-start | finish)
       may_start "$role" "$1"
       # The gateway is needed before the worker is there, and the timer wants both. vm-finish.sh asks before the timer runs.
-      [ "$role" = gateway ] || [ "${FINISHING:-}" = 1 ] || watch_runs || stop "nothing looks at the machines while they run, so the worker stays off. Run host-watch.sh timer-on"
+      [ "$role" = gateway ] || [ "$2" = finish ] || watch_runs || stop "nothing looks at the machines while they run, so the worker stays off. Run host-watch.sh timer-on"
       ;;
     post-start | pre-stop | post-stop) ;;
     *) stop "Proxmox named an unknown phase" ;;
