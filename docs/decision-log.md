@@ -86,7 +86,7 @@ One entry per consequential choice, written when the choice is made. Entries nam
 
 ## 2026-12-29: the sandbox may not change the git hooks (agent-harness-core #236)
 
-- Choice: `core/claude/hooks` joins the trees that the patch gate refuses. The last entry of this date about the patch gate widens this to all of `core/claude`.
+- Choice: `core/claude/hooks` joins the trees that the patch gate refuses. The entry "the patch gate covers more ways to a green check" widens this to all of `core/claude`.
 - Why: the push runs `pre-push` from the pinned clone's copy of that folder, with the GitHub token in its environment. A hook that a worker wrote would run there after its merge, and the planted faults would not show an added side effect.
 - Rejected: resting on the code-owner merge alone, because that is one person reading one diff.
 - Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
@@ -96,7 +96,17 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: the gate also refuses `node_modules` at any depth, all of `core/claude`, a change to the snapshot file of a check file, a new `h.ts` beside the check file `h.js/index.ts`, the deletion of any file that Bun loads before a check file of the same name, and private-use characters, the blank braille pattern and every unusual space in added lines. It stops when `bunfig.toml` preloads a file that `gate/refused.json` does not cover, or cannot be read.
 - Why: each of these let a patch change what a check runs or expects while every listed file stayed the same, steer an agent after a merge, or show the reader of a diff something else than what is there.
 - Measured with Bun 1.3.14 on Windows and Linux: of 193 planted names and places, `node_modules` was the only one that changed an import and was not yet covered. Of all pairs from 50 file names with 26 import forms, the rule for stand-ins misses only letter case clashes, which are refused on their own. `bun test` reads `preload` from `[test]`, `bun run` from the top of the file, and neither from another table.
-- Accepted: the ten lines of agent-harness-core that hold such a character can only be deleted from the sandbox, not edited. Three of them are new with this change and lie in `account/claude`, which is refused anyway.
+- Accepted: a line that holds a hidden character of any kind can only be deleted from the sandbox, not edited. agent-harness-core has ten. Seven were refused before this change. The other three hold a private-use character, which only this change refuses, and lie in `account/claude`, which is refused anyway.
 - Accepted: the stop for `bunfig.toml` reaches the caller as `patch-unreadable`, as every other stop does. What a preloaded file imports is not looked at.
 - Rejected: `path-refused` for that stop, because no other patch would help. Listing the folders of `core/claude` one by one, because the next one would be open. Asking Bun's resolver inside the gate, because the returned files would have to be on disk. Taking the unusual spaces out in `stripHidden` too, because it also cleans text for people and would join two words.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: only known keys in the settings files that Bun reads (agent-harness-core #236)
+
+- Choice: the gate stops when a `package.json`, `bunfig.toml`, `tsconfig.json` or `jsconfig.json` in the commit cannot be read or has a key that `settings` in `gate/refused.json` does not list, and when the commit has an `.env` file that Bun reads. The list holds what agent-harness-core uses, `name`, `private` and `scripts`, and the two places of `preload`. No key of the other two files is on it.
+- Why: a patch may not change these files, but a key in them can name a file that it may change. `extends` in `tsconfig.json` can name a file of any name, and that file can send a check's import anywhere.
+- Measured with Bun 1.3.14 on Windows and Linux. A planted file was loaded or run through `extends`, `paths`, `baseUrl` and `jsxImportSource`, through `imports`, `exports` and the `main` of a folder, and through `test.root`. `NODE_PATH` in an `.env` file did it for `bun run` only. `loader`, `define` and `pathIgnorePatterns` in `bunfig.toml` change what a check sees or runs. No effect without an install: `workspaces`, `dependencies` with `file:`, `overrides`, `patchedDependencies`, the `install` settings and `.npmrc`. No effect at all: `browser`, `references`, `rootDirs`, `moduleSuffixes` and `plugins`.
+- Accepted: a target with an ordinary `tsconfig.json` or with dependencies stops the gate until someone has looked at its keys and added them.
+- Rejected: a list of the keys that point somewhere, because the next one would be open until someone tried it. Stopping only at `extends`, because `paths` and `baseUrl` do the same without it.
+- Choice: `agent.md` joins the refused names, and `install/Install-Harness.ps1` and `install/Deps.ps1` the refused files, because a session hook runs them and shows an agent what they print. The cost is that work on the installer cannot be done in the sandbox.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
