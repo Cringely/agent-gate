@@ -110,3 +110,10 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: a list of the keys that point somewhere, because the next one would be open until someone tried it. Stopping only at `extends`, because `paths` and `baseUrl` do the same without it.
 - Choice: `agent.md` joins the refused names, and `install/Install-Harness.ps1` and `install/Deps.ps1` the refused files, because a session hook runs them and shows an agent what they print. The cost is that work on the installer cannot be done in the sandbox.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: the patch gate runs as the operator (agent-harness-core #236)
+
+- Choice: accepted for now that the gate's own process runs as the same user as its caller. It inherits no token, and nothing more separates the two.
+- Why: a crafted patch that got git to run code could read the caller's environment or memory, or a stored login by its full path. On Linux a child with an empty environment read its parent's variables in a trial. What makes such a patch less likely are the size limit, the refusal of binary sections before git runs, keeping out the git settings of the user and the machine, and a git that the operator keeps up to date, which nothing here checks.
+- Rejected: an account of its own on the operator's workstation, because it needs an administrator's setup there and hands the clone between two users. A container, because no such runtime is a requirement here.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.

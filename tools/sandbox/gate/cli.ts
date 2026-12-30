@@ -89,7 +89,8 @@ export async function askGate(command: string[], input: GateInput, patch: Uint8A
   try {
     const child = Bun.spawn(command, {
       cwd: dir,
-      // Named one by one, so a token in this process cannot reach the one that reads the patch.
+      // Named one by one, so the child does not inherit a token. That is all the separation there is: it runs as the same
+      // user, so code that a patch got to run in git could still read this process or a stored login. See the README.
       env: { PATH: process.env.PATH ?? "", SYSTEMROOT: process.env.SYSTEMROOT ?? "", TMPDIR: dir, TEMP: dir, TMP: dir },
       stdin: Buffer.concat([Buffer.from(`${JSON.stringify(input)}\n`), patch]),
       stdout: "pipe", stderr: "ignore",
