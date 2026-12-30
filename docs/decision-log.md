@@ -136,3 +136,11 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Why: the broker's memory holds the credential. The kernel ignores the limit when it hands a dump to a program, and apport sets that up at every boot.
 - Rejected: removing the apport packages. With one of the two that belong together gone, apt puts in `systemd-coredump`, which keeps dumps as well.
 - Drafted by: coordinator. Decided by: coordinator for the outcome, worker agent for the form, as reversible defaults the operator may overturn.
+
+## 2026-12-29: the machine build asks the preflight and the list of rights (agent-harness-core #236)
+
+- Choice: `vm-build.sh` runs `preflight.sh` and makes no machine after a STOP. It also refuses while the list of users in Proxmox holds a right to the number of the new machine.
+- Why: the preflight only told a person, who could go on. A right that stayed after a worker was destroyed would let the runner start the next one while it is still on the home network.
+- Rejected: a switch to go on after a STOP. Taking such a right away by script, because it could belong to somebody else.
+- Accepted: the preflight counts the room and memory for both machines, also when one of them is there already, so it can refuse a rebuild on a host that is nearly full.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.

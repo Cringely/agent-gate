@@ -10,7 +10,7 @@ set -euo pipefail
 umask 077
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$here/host-watch.sh"   # for table_loaded, and for LC_ALL=C
-firewall=/etc/pve/firewall
+firewall=/etc/pve/firewall users=/etc/pve/user.cfg
 log=$here/host.log
 
 stop() { echo "STOP $*" >&2; exit 1; }
@@ -53,6 +53,21 @@ first_boot() {
   grep -q -e '-----END SSH HOST KEY KEYS-----' "$1"
 }
 
+# Nothing else asks for the result of preflight.sh. Its reasons name no machine but by number.
+host_is_fit() {
+  local said
+  said=$(bash "$here/preflight.sh") && return
+  grep '^STOP ' <<< "$said" >&2 || true
+  stop "the host is not fit, see above"
+}
+
+# Proxmox takes the rights to a machine away with the machine, by its documentation. One that stayed would let the
+# runner start this machine while it is still on the home network.
+nobody_has_a_right() {
+  [ -r "$users" ] || stop "the list of rights cannot be read"
+  ! grep -q "^acl:[01]:/vms/$id:" "$users" || stop "somebody still has a right to this number. Take it away with pveum acl delete"
+}
+
 main() {
   machine "$@"
   this_host
@@ -62,6 +77,8 @@ main() {
   if systemctl is-active --quiet sandbox-net-undo.timer; then stop "the undo of net-up.sh is still armed and would take the host's own rule away"; fi
   table_loaded || stop "the host's own rule is not loaded, or is not the one of this folder. Run net-down.sh and then net-up.sh"
   quiet pvesh get /cluster/nextid --vmid "$id" || stop "a machine with this number is there already"
+  nobody_has_a_right
+  host_is_fit
   get_image
 
   # Before the machine, so that it is never without a filter.

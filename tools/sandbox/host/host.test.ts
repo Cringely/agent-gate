@@ -402,12 +402,14 @@ qm() { echo "qm $*" >> "$at/calls"; echo "VM 902 at 192.0.2.10"; }
 pvesh() { :; }
 ${LOADED}
 systemctl() { return 3; }
+users="$at/user.cfg"
+bash() { [ "$*" = "$here/preflight.sh" ] && echo "OK all"; }
 timeout() { shift; "$@"; }
 pve-firewall() { echo "pve-firewall $*, files: $(ls "$firewall")" >> "$at/calls"; echo 'Status: enabled/running'; }
 wget() { echo wget >> "$at/calls"; while [ "$1" != -O ]; do shift; done; printf '${IMAGE}' > "$2"; }
 socat() { echo "socat $*" >> "$at/calls"; cat "$at/serial"; }
 `;
-const VM_FILES = { ...HOST_RULE, "pins.env": PINS, "admin.pub": "ssh-ed25519 AAAA x\n", serial: `boot\n${KEYS}login:\n` };
+const VM_FILES = { ...HOST_RULE, "user.cfg": "user:root@pam:1:0:::::\nacl:1:/:root@pam:Administrator:\n", "pins.env": PINS, "admin.pub": "ssh-ed25519 AAAA x\n", serial: `boot\n${KEYS}login:\n` };
 const MACHINES = [["gateway", VALUES.GATEWAY_ID!], ["worker", VALUES.WORKER_ID!]] as const;
 const option = (call: string, name: string) => call.split(" ").at(call.split(" ").indexOf(`--${name}`) + 1);
 test.each(MACHINES)("the build of the %s filters the machine before it starts", (role, id) => {
@@ -436,6 +438,10 @@ test.each([
   ["the watch still runs", `systemctl() { [ "$*" = "is-active --quiet sandbox-watch.timer" ]; }`, {}, VALUES],
   ["the undo of the bridge is still armed", `systemctl() { [ "$*" = "is-active --quiet sandbox-net-undo.timer" ]; }`, {}, VALUES],
   ["the host's own rule is missing", "nft() { return 1; }", {}, VALUES],
+  ["the host is not fit", "bash() { echo 'OK one'; echo 'STOP too little memory'; return 1; }", {}, VALUES],
+  ["preflight.sh does not run", "bash() { return 127; }", {}, VALUES],
+  ["somebody still has a right to the number", "", { "user.cfg": `acl:0:/vms/${VALUES.WORKER_ID}:x@pve:SandboxRunner:\n` }, VALUES],
+  ["the list of rights cannot be read", 'rm "$users"', {}, VALUES],
   ["the administrator's key is missing", "", { "admin.pub": "" }, VALUES],
   ["the worker's disk is over 60 GB", "", {}, { ...VALUES, WORKER_DISK_GB: "61" }],
   ...WRONG_RULE.map(([what, files]): [string, string, Record<string, string>, typeof VALUES] => [what, "", files, VALUES]),
@@ -445,6 +451,13 @@ test.each([
   expect(run.err).toStartWith("STOP ");
   expect(run.calls.filter((c) => c.startsWith("qm"))).toEqual([]);
   expect(run.has(`firewall/${VALUES.WORKER_ID}.fw`)).toBe(false);
+});
+test("a host that is not fit is told why", () => {
+  const run = play("vm-build.sh", "worker", `${VM}bash() { echo 'OK one'; echo 'STOP too little memory'; return 1; }`, VM_FILES);
+  expect(rows(run.err)).toEqual(["STOP too little memory", "STOP the host is not fit, see above"]);
+});
+test("a right to another machine whose number begins alike does not stop the build", () => {
+  expect(play("vm-build.sh", "worker", VM, { ...VM_FILES, "user.cfg": `acl:0:/vms/${VALUES.WORKER_ID}1:x@pve:PVEVMUser:\n` })).toMatchObject({ code: 0 });
 });
 test.each([
   ["has changes to come", "echo 'Status: enabled/running (pending changes)'"],
