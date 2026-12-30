@@ -457,3 +457,13 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Accepted: the login name and the machine name refuse too, because the hooks look for them, so a prompt cannot hold them as plain words.
 - Rejected: a demand that the clone is current at a start, because `publish` asks for that and searches again.
 - Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-30: what ends a run at publish, and when gh is asked (agent-harness-core #236)
+
+- Choice: `patch-unreadable` leaves the run at `publishing`. The gate's process also gives it when it broke or ran out of time, and a good run was then lost for good.
+- Rejected: a code of its own for a broken gate, because the answer of the gate would need a second form for one case. A repeat costs a minute at most.
+- Accepted: a patch that git really cannot read stays at `publishing` until `abandon`.
+- Choice: `publish` asks gh for the pull request right before the push, also on the first try, and no longer before the gate and the checks. gh needs the token, and the change was not judged again by then. The question no longer depends on a commit on file either, which a crash during the checks takes away.
+- Accepted: a repeat hears only after the checks that somebody closed the pull request.
+- Choice: `start --pr` refuses with `usage` before anything is read as long as nothing reads the feedback of a pull request. It used to fail after the reset and count as a failed run.
+- Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
