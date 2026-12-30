@@ -46,7 +46,7 @@ const shared = upstreamRepo(), sharedRepo = openRepo(folder(), shared.dir);
 const task: Task = { id: "harness-123", title: "docs: describe the example pattern", why: "It was missing.", prompt: "Describe it.", check: { command: ["bun", "test", "./test/example.test.ts"], files: ["test/example.test.ts"] }, closes: [123] };
 const config = { ...example, agent: { ...example.agent, model: "claude-opus-5-6" } } as unknown as SandboxConfig;
 const TERMS = join(ROOT, "terms.json"), TERM = "moonflower annex";
-writeFileSync(TERMS, JSON.stringify({ terms: [TERM, `${String.fromCharCode(0x200b)} quagmire`] }));
+writeFileSync(TERMS, JSON.stringify({ terms: [TERM, `tama${String.fromCodePoint(0xfeff)}rind  gate`, `${String.fromCharCode(0x200b)} quagmire`] }));
 const JOB = { version: 1, stage: "done", agentExit: 0, toolCalls: 3, toolDenied: 0, checkBefore: 1, check: 0 };
 const OPEN: LeaseStatus = { state: "open", run: null, reason: null, cutOff: false, succeeded: 0, refused: 0, errors: 0, spentMicroUsd: 0, minutesLeft: 480 };
 const NEVER: LeaseStatus = { ...OPEN, state: "closed", reason: "never-opened", minutesLeft: 0 };
@@ -224,6 +224,8 @@ describe("start", () => {
   ];
   const wide = (words: string) => words.replace(/[a-z0-9]/gi, (c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0));
   const between = (blank: string) => TERM.split(" ").join(blank);
+  // All that \s takes, and the next line character, which it does not take.
+  const BLANKS = [...Array(0x10000).keys()].filter((code) => code === 0x85 || /\s/u.test(String.fromCodePoint(code)));
   const split = (words: string) => words.replace("a", `a${String.fromCharCode(0x200b)}`);
   test.each(fields.flatMap(([field, put]): [string, string, Partial<Task>][] => [
     ["a listed term", field, put(`the ${TERM} here`)], ["a listed term in capitals", field, put(TERM.toUpperCase())], ["a token", field, put(TOKEN)],
@@ -233,6 +235,11 @@ describe("start", () => {
   ]).concat([
     // Found only in the text as it is, because the plain form has no line ends.
     ["the first line of a private key", "prompt", { prompt: `${"-".repeat(5)}BEGIN PRIVATE KEY${"-".repeat(5)}${LF}and more` }],
+    ...BLANKS.map((code): [string, string, Partial<Task>] => [`a term split by U+${code.toString(16).padStart(4, "0")}`, "prompt", { prompt: between(String.fromCodePoint(code)) }]),
+    ["a term split by blanks with a hidden character between them", "prompt", { prompt: between(` ${String.fromCodePoint(0x200b)} `) }],
+    // Of the characters above, some do not show. In a word they must not count as a blank.
+    ["a term split by a line break, with a character that does not show in its first word,", "prompt", { prompt: between(LF).replace("flower", `${String.fromCodePoint(0xfeff)}flower`) }],
+    ["a term listed with two blanks and a character that does not show", "prompt", { prompt: "the tamarind gate" }], ["a term listed with two blanks, split by a line break,", "prompt", { prompt: `the tamarind${LF}gate` }],
     ["a term in one word", "id", { id: "the-quagmire-1" }], ["a term over two words", "command", { check: { ...task.check, command: ["echo", ...TERM.split(" ")] } }],
   ]))("%s in the %s refuses before anything is asked or saved, and the answer names neither", async (_name, _field, change) => {
     // A check file that the commit does not have refuses with the same code, so here it has every one.
@@ -242,7 +249,7 @@ describe("start", () => {
     expect(order).toEqual(["leaseStatus"]); expect(d.store.read()).toMatchObject({ run: null, failedInARow: 0 });
     expect(readdirSync(d.config.paths.stateDir).sort()).toEqual(["runner.log", "store.lock"]);
     const logged = readFileSync(join(d.config.paths.stateDir, "runner.log"), "utf8");
-    expect(logged).toContain("the task holds a listed term or a token"); expect(logged.includes(TOKEN)).toBe(false); expect(logged).not.toMatch(/moonflower|quagmire/i);
+    expect(logged).toContain("the task holds a listed term or a token"); expect(logged.includes(TOKEN)).toBe(false); expect(logged).not.toMatch(/moonflower|quagmire|tamarind/i);
   });
   test.each<[string, () => string]>([
     ["is not there", () => join(ROOT, "absent.json")], ["is empty", () => { const file = join(folder(), "terms.json"); writeFileSync(file, '{"terms":[]}'); return file; }],
