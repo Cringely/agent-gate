@@ -1,5 +1,6 @@
-# Paths where an approval by the reviewer App must not be enough to merge. The default ruleset asks for a
-# code-owner review on them. The operator is the only owner and cannot approve pull requests they
+# Paths where an approval by the reviewer App must not be enough to merge. The default ruleset is meant to ask
+# for a code-owner review on them. On agent-harness-core GitHub called such pull requests ready to merge without
+# one (#373 there), and why is not known. The publish tool refuses them by itself, by the paths below. The operator is the only owner and cannot approve pull requests they
 # opened, so these merges go through the administrator bypass, on the operator's order. The
 # "CI required" ruleset has no bypass, so its checks hold on every merge.
 #

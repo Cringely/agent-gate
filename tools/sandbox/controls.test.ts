@@ -1,10 +1,11 @@
 // Holds docs/security-controls.md to the files: every path in it exists, and no control has lost its row.
-// Whether a row still tells the truth stays with the reader. Also holds that this folder has an owner,
+// Whether a row still tells the truth stays with the reader. Also holds the code owner's paths, what CI runs,
 // and two passages of this folder's README that somebody acts on: who allows a rebuild, and where the GitHub token lies.
 // After test/security-controls.test.ts in agent-harness-core.
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { childEnv } from "./guard";
 
 const ROOT = join(import.meta.dir, "../..");
 const lines = (file: string) => readFileSync(join(ROOT, file), "utf8").split(/\r?\n/).filter((line) => line.trim() !== "");
@@ -36,30 +37,52 @@ test("the register has one row for each control", () => expect(rows.map(({ cells
   "Feedback for a later round", "Check results", "Ownership",
 ]));
 
-// GitHub goes by the last line that fits, so a later or deeper one could take the owner away again. The publish tool refuses a
-// pattern that does not begin with a slash or that holds a wildcard, so such a line counts as one that fits.
 const entries = lines(".github/CODEOWNERS").filter((line) => !line.startsWith("#")).map((line) => line.trim().split(/\s+/));
-test("the sandbox's own folder has a code owner, and no other line speaks about it", () => {
-  const own = "/tools/sandbox/";
-  expect(entries.filter(([pattern]) => !/^\/[A-Za-z0-9._/-]+$/.test(pattern!) || own.startsWith(pattern!) || pattern!.startsWith(own))).toEqual([[own, "@Cringely"]]);
+// Every line, so that none is lost, added or put behind another one without a change here.
+test("the code owner's paths are these", () => expect(entries).toEqual([
+  "/.github/", "/.gitattributes", "/.gitleaks.toml", "/.gitleaksignore", "/test/", "/tools/sandbox/", "/CONTRIBUTING.md",
+  "/bunfig.toml", "/package.json", "/tsconfig.json", "/bun.lock", "/bun.lockb",
+].map((path) => [path, "@Cringely"])));
+
+// So that a control cannot move to a place where the reviewer App's approval is enough. GitHub goes by the last line that fits.
+test("every file in the register has a code owner", () => {
+  const ownerOf = (path: string) => entries.findLast(([pattern]) => (pattern!.endsWith("/") ? `/${path}`.startsWith(pattern!) : `/${path}` === pattern))?.[1];
+  expect(ownerOf("elsewhere/gate.ts")).toBeUndefined();
+  expect(rows.flatMap(({ cells }) => [...paths(cells[2]!), ...paths(cells[3]!)]).filter((path) => ownerOf(path) !== "@Cringely")).toEqual([]);
 });
 
-// So that a control cannot move to a place where the reviewer App's approval is enough.
-test("every file in the register has a code owner", () => {
-  const isOwned = (path: string) => entries.some(([pattern, owner]) => owner === "@Cringely" && (pattern!.endsWith("/") ? `/${path}`.startsWith(pattern!) : `/${path}` === pattern));
-  expect(isOwned("elsewhere/gate.ts")).toBe(false);
-  expect(rows.flatMap(({ cells }) => [...paths(cells[2]!), ...paths(cells[3]!)]).filter((path) => !isOwned(path))).toEqual([]);
+const tracked = (): string[] => {
+  const end = Bun.spawnSync(["git", "-C", ROOT, "ls-files", "-z"], { env: childEnv(process.env), stdout: "pipe", stderr: "ignore" });
+  const files = end.exitCode === 0 ? end.stdout.toString().split(String.fromCharCode(0)).slice(0, -1) : [];
+  // Without git or outside a clone the list is empty, and every look at it would pass.
+  expect(files).toContain("tools/sandbox/controls.test.ts");
+  return files;
+};
+// CODEOWNERS goes by case and Windows does not, so there a file in tools/Sandbox/ lands beside the owned ones, and Bun can load it in
+// place of one of them. Windows can also read a name such as SANDBO~1 as the short form of another one.
+const landsElsewhere = (path: string) => /~[0-9]/.test(path) || entries.some(([pattern]) => `/${path}/`.toLowerCase().startsWith(pattern!.toLowerCase()) && !`/${path}/`.startsWith(pattern!));
+test.each<[string, boolean]>([
+  ["tools/Sandbox/errors.tsx", true], ["TOOLS/sandbox/errors.tsx", true], ["Test/a.ts", true], [".GitHub/workflows/test.yml", true], ["Package.json", true], ["tools/SANDBO~1/errors.tsx", true], ["a/b~2.ts", true],
+  ["tools/sandbox/errors.ts", false], ["tools/sandbox/Errors.tsx", false], ["tools/other/errors.ts", false], ["docs/Test/a.md", false], ["package.json", false], ["a/b~.ts", false],
+])("on Windows %s lands in place of an owned path: %p", (path, lands) => expect(landsElsewhere(path)).toBe(lands));
+test("no file of this repository lands in place of an owned path", () => expect(tracked().filter(landsElsewhere)).toEqual([]));
+
+// With a plain "bun test" one more test file anywhere, which nobody has to own, could end the whole run with success.
+test("CI runs the two owned folders of tests by name, and no test lies elsewhere", () => {
+  expect(lines(".github/workflows/test.yml").filter((line) => /\bbun\s+test\b/.test(line) && !/^\s*(#|(- )?name:)/.test(line)).map((line) => line.trim())).toEqual(["run: bun test ./test ./tools/sandbox"]);
+  expect(tracked().filter((path) => /[._](test|spec)\.[cm]?[jt]sx?$/i.test(path) && !/^(test|tools\/sandbox)\//.test(path))).toEqual([]);
 });
 
 // An agent that coordinates reads this before it destroys a machine, so the text may not claim an OK that nobody gave.
 test("a rebuild waits for the operator's OK", () => {
   const list = readme.slice(readme.indexOf("## The rebuild list"), readme.indexOf("## Run a task"));
-  expect(list).toContain("Ask for the operator's OK first");
+  // As the beginning of a sentence, so that no word in front turns it around.
+  expect(list).toMatch(/(^|\. )Ask for the operator's OK first/m);
 });
 // Whoever revokes after a break-in goes by this row. The publish tool asks gh for the same token, and pre-push gets it from git push.
 test("the README names every program that is given the GitHub token", () => {
   const row = readme.split(/\r?\n/).filter((line) => line.startsWith("| GitHub token "));
   expect(row).toHaveLength(1);
   const where = row[0]!.split(" | ")[1]!;
-  expect(["`git push`", "`pre-push`", "publish tool"].filter((name) => !where.includes(name))).toEqual([]);
+  expect(["environment of gh,", "`git push`", "`pre-push`", "publish tool"].filter((name) => !where.includes(name))).toEqual([]);
 });
