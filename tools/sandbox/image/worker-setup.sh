@@ -145,10 +145,10 @@ install_tools() {
 }
 
 # Neither has a password or sudo. sbx relies on nothing outliving the unit it runs them in, so the two ways around
-# that are closed: cron, and the user manager that anyone may ask logind to keep running.
+# that are closed: cron with at, and the user manager that anyone may ask logind to keep running.
 add_users() {
   local user
-  echo root > /etc/cron.allow
+  echo root | tee /etc/cron.allow > /etc/at.allow
   for user in agent check; do
     id "$user" > /dev/null 2>&1 || useradd --create-home --shell /bin/bash "$user"
     systemctl --quiet mask "user@$(id -u "$user").service"

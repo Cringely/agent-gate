@@ -171,9 +171,10 @@ describe.skipIf(!enabled)("a job", () => {
     }
   });
 
-  test("shows the check no temporary file that the agent left", async () => {
-    const left = "/tmp/left-by-agent /var/tmp/left-by-agent /dev/shm/left-by-agent";
-    const { get } = await job({ prompt: `touch ${left}`, check: { ...CHECK, command: ["sh", "-c", `ls ${left} 2> /dev/null; true`] } });
+  test("shows the check no temporary file, shared memory or queue that the agent left", async () => {
+    must(["install", "-d", "-m", "1777", "/run/lock", "/var/crash"]);
+    const places = ["/tmp", "/var/tmp", "/dev/shm", "/dev/mqueue", "/run/lock", "/var/crash"], left = places.map((place) => `${place}/left-by-agent`).join(" ");
+    const { get } = await job({ prompt: `touch ${left} 2> /dev/null; ipcmk -Q > /dev/null; true`, check: { ...CHECK, command: ["sh", "-c", `ls ${left} 2> /dev/null; tail -n +2 /proc/sysvipc/msg; true`] } });
     expect(get("check.log")).toBe("");
   });
 
