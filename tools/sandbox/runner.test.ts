@@ -688,5 +688,23 @@ describe("a task file", () => {
     ["no check file", (t) => { t.check.files = []; }], ["a check file with a line break", (t) => { t.check.files = [`a${LF}b`]; }], ["an empty check file", (t) => { t.check.files = [""]; }],
     ["an issue 0", (t) => { t.closes = [0]; }], ["an issue as text", (t) => { t.closes = ["1"]; }], ["half an issue", (t) => { t.closes = [1.5]; }],
   ])("with %s refuses", (_name, change) => expect(() => parse(change)).toThrow("task-invalid"));
+  const checked = (command: string[], files = ["test/a.test.ts", "test/run.sh", "tests/unit/"]) => () => parse((t) => { t.check = { command, files }; });
+  test.each([
+    ["bun", "test", "./test/a.test.ts"], ["bun", "test", "--timeout=30000", "./test/a.test.ts", "--bail"], ["bun", "test", "--bail=3", "./test/a.test.ts", "./tests/unit/b.test.ts"],
+    ["bun", "test", "./tests/unit/"], ["bun", "test", "./tests/unit/deep/"],
+    ["sh", "./test/run.sh"], ["bash", "./test/run.sh", "--fast", "name=1", "./test/a.test.ts"], ["bun", "./test/a.test.ts"], ["pwsh", "-NoProfile", "-File", "./tests/unit/x.ps1"],
+  ].map((command) => [command.join(" "), command] as const))("with the command %s is taken", (_words, command) => expect(checked(command)).not.toThrow());
+  // Each of these runs, or could run, a file that the worker may have written.
+  test.each([
+    ["bun test, which runs every test", ["bun", "test"]], ["bun test with options only", ["bun", "test", "--bail"]], ["a name without ./, which is a filter", ["bun", "test", "test/a.test.ts"]],
+    ["a file that is not listed", ["bun", "test", "./test/b.test.ts"]], ["a listed file and one that is not", ["bun", "test", "./test/a.test.ts", "./test/b.test.ts"]],
+    ["the start of a listed name", ["bun", "test", "./test/a.test"]], ["the folder of a listed file", ["bun", "test", "./test/"]], ["a listed folder without its slash", ["bun", "test", "./tests/unit"]],
+    ["the whole repository", ["bun", "test", "./"]], ["a way out of a listed folder", ["bun", "test", "./tests/unit/../../x.test.ts"]], ["another spelling of a listed file", ["bun", "test", "./test//a.test.ts"]],
+    ["a preload", ["bun", "test", "--preload=./x.ts", "./test/a.test.ts"]], ["a preload in two words", ["bun", "test", "--preload", "./test/a.test.ts"]], ["another settings file", ["bun", "test", "--config=x.toml", "./test/a.test.ts"]],
+    ["an option before test", ["bun", "--preload=./x.ts", "test", "./test/a.test.ts"]], ["a script of package.json", ["bun", "run", "test"]], ["npm", ["npm", "test"]],
+    ["shell code", ["sh", "-c", "bun test"]], ["a shell without a file", ["sh"]], ["a folder as a script", ["sh", "./tests/unit/"]], ["a script that is not listed", ["bash", "./x.sh"]],
+    ["a listed script that gets another file", ["sh", "./test/run.sh", "x/b.test.ts"]], ["PowerShell with code", ["pwsh", "-NoProfile", "-Command", "./test/run.sh"]], ["PowerShell with a profile", ["pwsh", "-File", "./test/run.sh"]],
+    ["a program that nobody named", ["make", "./test/run.sh"]], ["a program with a path", ["/bin/sh", "./test/run.sh"]], ["an inherited name", ["constructor", "./test/run.sh"]], ["the listed file as the program", ["./test/run.sh"]], ["true", ["true"]],
+  ])("with %s as its check refuses", (_what, command) => expect(checked(command)).toThrow("task-invalid"));
   test.each([["no JSON", "{"], ["a list", "[]"], ["a repeated key", `{"id":"harness-123",${JSON.stringify(task).slice(1)}`]])("that is %s refuses", (_name, raw) => expect(() => parseTask(raw)).toThrow(SandboxRefusal));
 });

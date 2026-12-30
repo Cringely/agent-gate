@@ -191,7 +191,7 @@ describe("the command line", () => {
     }
   }), SLOW);
   test("start reads the task of that name only, and gets as far as the gateway", async () => {
-    const task = { id: "harness-123", title: "docs: an example", why: "It was missing.", prompt: "Describe it.", check: { command: ["true"], files: ["a.md"] }, closes: [] };
+    const task = { id: "harness-123", title: "docs: an example", why: "It was missing.", prompt: "Describe it.", check: { command: ["sh", "./a.sh"], files: ["a.sh"] }, closes: [] };
     const start = () => cli(["start", "--task", "harness-123"]);
     expect(await start()).toMatchObject({ code: 2, line: { code: "task-invalid" } });
     mkdirSync(join(state, "tasks"));
@@ -206,7 +206,7 @@ describe("the command line", () => {
     const lease = { state: "closed", run: null, reason: "never-opened", cutOff: false, succeeded: 0, refused: 0, errors: 0, spentMicroUsd: 0, minutesLeft: 0, gatewayAgeDays: 3, kind: "api-key", files: filesHash("gateway") };
     config.ssh.program = sshThat(`if (process.argv.at(-1) !== "status") process.exit(255); process.stdout.write(${JSON.stringify(JSON.stringify({ ...lease, probe: { host: "192.0.2.77", port: 443 } }))});`);
     mkdirSync(join(state, "tasks"));
-    writeFileSync(join(state, "tasks", "harness-123.json"), JSON.stringify({ id: "harness-123", title: "docs: an example", why: "It was missing.", prompt: "Describe it.", check: { command: ["true"], files: ["a.md"] }, closes: [] }));
+    writeFileSync(join(state, "tasks", "harness-123.json"), JSON.stringify({ id: "harness-123", title: "docs: an example", why: "It was missing.", prompt: "Describe it.", check: { command: ["sh", "./a.sh"], files: ["a.sh"] }, closes: [] }));
     const end = await cli(["start", "--task", "harness-123"]);
     expect(end).toMatchObject({ code: 2, line: { code: "config-invalid", state: "none", lease: "closed" } });
     expect(JSON.stringify(end.line)).not.toMatch(/192\.0\.2\.(9|77)/);

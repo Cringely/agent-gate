@@ -310,3 +310,11 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Why: a link, an attribute or a settings key in the target's commit stops the gate whatever the patch is. That came out only after the run was paid for, and once for each run.
 - Rejected: a code of its own, because the list of codes is fixed. `task-invalid`, because the author of the task cannot mend it. The gate's separate process for this look, because there is no patch in it and the commit is one that was merged or that the gate has passed before.
 - Drafted by: worker agent. Decided by: coordinator for the look, worker agent for the code, as reversible defaults the operator may overturn.
+
+## 2026-12-29: a check command starts only listed files (agent-harness-core #236)
+
+- Choice: a task's command is `bun test` with listed files or folders and three options, or `sh`, `bash`, `bun` or `pwsh -NoProfile -File` with one listed script. Every other command refuses with `task-invalid`.
+- Why: with a plain `bun test` the worker could add a test file elsewhere that ends the whole run with success. The gate protects the listed files, and nothing compared the command with them.
+- Rejected: a list of forbidden options and programs, because it would be as long as their manuals. Shell code in the command, because nobody can tell from it which files it runs.
+- Accepted: a tool that needs another form gets a script in the target repository, which has to be merged there first.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.

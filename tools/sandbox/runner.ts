@@ -3,7 +3,7 @@
 // run's folder for the operator, and only numbers and fixed words come back from here.
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import type { LeaseStatus } from "./broker/lease";
 import type { ProbeWord } from "./broker/probe";
 import type { Code } from "./codes";
@@ -39,6 +39,29 @@ const CLOSING_KEYWORD_RE =
 const text = (accepts: (value: string) => boolean = () => true): Test => (value) => typeof value === "string" && value.trim() !== "" && accepts(value);
 const oneLine = (value: string) => !value.includes("\n") && !hasHiddenCharacter(value);
 const list = (test: Test, min: number): Test => (value) => Array.isArray(value) && value.length >= min && value.every(test);
+
+// A listed file, or one in a listed folder, as "./<path>". The patch gate keeps both as they were, new files in the folder included.
+function isListed(word: string, files: string[]): boolean {
+  const path = word.slice(2);
+  return word.startsWith("./") && posix.normalize(path) === path && files.some((f) => (f.endsWith("/") ? path.startsWith(f) : path === f));
+}
+// These two change no choice of files. --preload and --config would load a file that no list holds.
+const TEST_OPTION = /^--(bail(=[1-9][0-9]{0,3})?|timeout=[1-9][0-9]{0,6})$/;
+// What may stand between a program and its script.
+const SCRIPT_RUNNERS: Record<string, string[]> = { sh: [], bash: [], bun: [], pwsh: ["-NoProfile", "-File"] };
+// Whether the command starts nothing but check files. The worker may write any other file, and one more test file in the same
+// process can end the run with success. What a listed script starts by itself is not seen here.
+function startsOnlyListed({ command: [program, ...words], files }: Task["check"]): boolean {
+  if (program === "bun" && words[0] === "test") {
+    const names = words.slice(1).filter((word) => !TEST_OPTION.test(word));
+    return names.length > 0 && names.every((name) => isListed(name, files));
+  }
+  if (!Object.hasOwn(SCRIPT_RUNNERS, program!)) return false;
+  const before = SCRIPT_RUNNERS[program!]!, script = words[before.length] ?? "";
+  // A word with a dot or a slash can name a file, so it has to be a listed one.
+  return before.every((word, i) => words[i] === word) && !script.endsWith("/") && isListed(script, files) &&
+    words.slice(before.length + 1).every((word) => /^[A-Za-z0-9=,_-]+$/.test(word) || isListed(word, files));
+}
 const CHECK = { command: list(text(oneLine), 1), files: list(text(oneLine), 1) } satisfies Record<keyof Task["check"], Test>;
 const TASK = {
   id: text((value) => /^[a-z0-9-]{1,40}$/.test(value)),
@@ -46,7 +69,7 @@ const TASK = {
   // It goes into the pull request's body, where a keyword closes an issue that closes does not name.
   why: text((value) => value.length <= 600 && !hasHiddenCharacter(value) && !CLOSING_KEYWORD_RE.test(value)),
   prompt: text(),
-  check: (value) => hasShape(value, CHECK),
+  check: (value) => hasShape(value, CHECK) && startsOnlyListed(value as unknown as Task["check"]),
   closes: list((value) => Number.isSafeInteger(value) && (value as number) > 0, 0),
 } satisfies Record<keyof Task, Test>;
 
