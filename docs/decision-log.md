@@ -310,7 +310,7 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: `start` refuses with `task-invalid` when the id, the title, the reason, the prompt, the command or a check file holds a listed term or a token of a known form. `runner.log` says that much and not the word.
 - Why: the worker and the model provider get the whole task, and its title, reason and command become public later. Nothing looked at any of it before.
 - Choice: a term list that cannot be read refuses with `config-invalid`, because a check that finds nothing would look like a clean task.
-- Rejected: a look for the listed names and emails as well. The operator's git hooks do that before a push, and this would be a second reader of their identity file. A code of its own, because the list of codes is fixed.
+- Rejected: a look for the listed names and emails as well. The operator's git hooks do that for the pushed commit, whose message is the title, and this would be a second reader of their identity file. No git hook sees the text of the pull request, where the reason stands, so the change that adds `publish` has to look for them there itself, before it pushes. A code of its own, because the list of codes is fixed.
 - Drafted by: coordinator. Decided by: coordinator for the refusal, worker agent for the log line and the code of a missing list, as reversible defaults the operator may overturn.
 
 ## 2026-12-29: the runner's key lies outside every checkout (agent-harness-core #236)
@@ -338,7 +338,8 @@ One entry per consequential choice, written when the choice is made. Entries nam
 
 ## 2026-12-29: an address from the network is no drift of the host (agent-harness-core #236)
 
-- Choice: the preflight lets the network pass when `ifquery` fails only over IPv6 addresses on cards set to `inet manual`, and the kernel marks each one `dynamic` or `mngtmpaddr`.
+- Choice: the preflight lets the network pass when `ifquery` fails only over IPv6 addresses on cards set to `inet manual`, and `ip` marks each one `dynamic` and, where it says who made an address, names `kernel_ra`.
 - Why: a card without an address of its own takes one from a router's announcement. No file says so, and `ifquery` fails the card for it, so a host in good order could never pass.
-- Rejected: turning IPv6 off on the card, because the preflight changes nothing and the host's network is not the sandbox's to change. Leaving out every card set to `manual`, because an address set by hand or a missing card would pass as well.
+- Rejected: turning IPv6 off on the card, because the preflight changes nothing and the host's network is not the sandbox's to change. Leaving out every card set to `manual`, because an address set by hand or a missing card would pass as well. The mark `mngtmpaddr` alone, because somebody can set that by hand, and every address from an announcement is `dynamic` too.
+- Accepted: where `ip` does not say who made an address, one that somebody set by hand with a lifetime looks the same and passes.
 - Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.

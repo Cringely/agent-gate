@@ -253,10 +253,10 @@ const card = (name: string, how: string, ...addresses: string[]) => `auto ${name
 const FINE = `auto lo\n${state("iface lo inet loopback", "pass")}\nauto br0\n${state("iface br0 inet static", "pass")}${state("bridge-ports nic0", "pass", "\t")}${state("bridge-ageing 10", "", "\t")}\tmtu 1500\n${state("address 192.0.2.2/24", "pass", "\t")}\n`;
 const held = (address: string, flags: string) => `2: nic0    inet6 ${address} scope global ${flags} \\       valid_lft 86000sec preferred_lft 14000sec\n`;
 const A = "2001:db8::5/64", B = "2001:db8:1::5/64";
-const ROUTED = { drift: FINE + card("nic0", "fail", A), nic0: held(A, "dynamic mngtmpaddr noprefixroute") + held("fe80::5/64", ""), nic1: held(B, "dynamic") };
+const ROUTED = { drift: FINE + card("nic0", "fail", A), nic0: held(A, "dynamic mngtmpaddr noprefixroute") + held("fe80::5/64", "proto kernel_ll"), nic1: held(B, "dynamic") };
 test.each([
   ["an address from a router", {}],
-  ["an address that is only marked mngtmpaddr", { nic0: held(A, "mngtmpaddr") }],
+  ["an address whose maker is named", { nic0: held(A, "dynamic mngtmpaddr proto kernel_ra") }],
   ["two of them on one card", { drift: card("nic0", "fail", A, B) + FINE, nic0: held(A, "dynamic") + held(B, "temporary dynamic") }],
   ["one on each of two cards", { drift: card("nic0", "fail", A) + card("nic1", "fail", B) + FINE }],
 ])("preflight takes %s for no drift", (_what, files) => {
@@ -266,6 +266,10 @@ test.each([
 });
 test.each<[string, Record<string, string>, Record<string, string>?]>([
   ["an address that somebody set by hand", { nic0: held(A, "noprefixroute") }],
+  ["an address that is only marked mngtmpaddr", { nic0: held(A, "mngtmpaddr") }],
+  ["an address that is only marked mngtmpaddr, and whose maker is named", { nic0: held(A, "mngtmpaddr proto kernel_ra") }],
+  ["an address with a lifetime from another maker", { nic0: held(A, "dynamic proto 4") }],
+  ["an address with a lifetime from another maker, named first", { nic0: held(A, "proto kernel_ll dynamic") }],
   ["a second address that somebody set by hand", { drift: card("nic0", "fail", A, B), nic0: held(A, "dynamic") + held(B, "") }],
   ["an address that the card does not have", { nic0: held("2001:db8::55/64", "dynamic") }],
   ["the same address with another prefix", { nic0: held("2001:db8::5/128", "dynamic") }],
