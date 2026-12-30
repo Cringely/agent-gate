@@ -54,11 +54,12 @@ need_files() {
 
 # files_hash <gateway | worker>: one hash over the repository's files that this machine is built from, which are on
 # <machine>.files. The machine keeps it, and the runner compares it with its own checkout. ../files.ts has the same
-# steps. Without the carriage returns, so that a checkout with Windows line ends gives the same.
+# steps. Without the carriage returns, so that a checkout with Windows line ends gives the same, and without empty
+# lines on the list.
 files_hash() {
   local names name sum
   need_files "$1.files"
-  mapfile -t names < <(tr -d '\r' < "$here/$1.files")
+  mapfile -t names < <(tr -d '\r' < "$here/$1.files" | grep .)
   need_files "${names[@]/#/../}"
   for name in "${names[@]}"; do
     sum=$(tr -d '\r' < "$here/../$name" | sha256sum)

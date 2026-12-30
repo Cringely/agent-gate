@@ -161,6 +161,10 @@ const TOKEN_RE = new RegExp([
 ].map((part) => part.source).join("|"), "m");
 export const holdsToken = (text: string): boolean => TOKEN_RE.test(stripHidden(text));
 
+// Not copied. The text as the publish tool searches it for names: one plain blank for any white space, wide letters made plain and hidden
+// characters gone.
+export const plain = (text: string) => stripHidden(text.normalize("NFKC")).replace(/\s+/g, " ").trim();
+
 export type TermsLoad = { ok: true; terms: string[] } | { ok: false; reason: string };
 
 const MAX_TERMS_FILE_BYTES = 64 * 1024;

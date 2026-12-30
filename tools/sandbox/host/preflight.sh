@@ -51,11 +51,14 @@ kernel() {
   case "$running" in 6.8.*) at_least "${running%-pve}" 6.8.12-33 ;; esac
 }
 
-# from_router <card> <address>: the kernel says that the address came with a lifetime or from a router's announcement.
+# from_router <card> <address>: the address has a lifetime, as the kernel gives to each one from a router's announcement,
+# and where ip says who made it, that was the kernel.
 from_router() {
   ip -6 -o addr show dev "$1" < /dev/null | awk -v address="$2" '
-    $3 == "inet6" && $4 == address { for (i = 5; i <= NF; i++) if ($i == "dynamic" || $i == "mngtmpaddr") found = 1 }
-    END { exit !found }'
+    $3 == "inet6" && $4 == address {
+      for (i = 5; i <= NF; i++) { if ($i == "dynamic") found = 1; if ($i == "proto" && $(i + 1) != "kernel_ra") other = 1 }
+    }
+    END { exit !found || other }'
 }
 
 # ifquery also fails a card that is set to "manual" and took an IPv6 address from a router by itself. That alone is no

@@ -6,7 +6,7 @@ import { basename, delimiter, dirname, join } from "node:path";
 import { openDeps, openPublishTools, parseCommand } from "./cli";
 import { readBorrowed, type Borrowed, type SandboxConfig } from "./config";
 import example from "./config.example.json";
-import { FakeProxmox, selfSigned, withTls } from "./fakes";
+import { FakeProxmox, selfSigned, tlsFront } from "./fakes";
 import { filesHash } from "./files";
 import { childEnv } from "./guard";
 import { runBounded } from "./proc";
@@ -42,9 +42,11 @@ beforeAll(() => {
 
 const own = selfSigned();
 const REPO = "Cringely/agent-harness-core";
-let host: FakeProxmox, marker: string, config: SandboxConfig, state: string;
+let host: FakeProxmox, front: ReturnType<typeof tlsFront>, marker: string, config: SandboxConfig, state: string;
 beforeEach(() => {
   host = new FakeProxmox();
+  // Every config names the stand-in, so that a call that should not be made would be seen.
+  front = tlsFront(host, own);
   const dir = folder(), secret = join(dir, "secret.js"), hub = join(dir, "hub.json");
   state = join(dir, "state"); marker = join(dir, "token-was-read");
   mkdirSync(state);
@@ -59,13 +61,13 @@ beforeEach(() => {
   writeFileSync(hub, JSON.stringify({ version: 1, apps: { reviewer: { botUserId: 1002 } }, repos: [{ repo: REPO, app: "reviewer", requiredChecks: [{ name: "test" }], maxDiffBytes: 600 }] }));
   const { node, vmid, tokenId, token } = host.options;
   config = {
-    ...structuredClone(example), agent: { ...example.agent, model: "claude-opus-5-6" }, proxmox: { url: "https://192.0.2.1", node, vmid, tokenId, caFile: join(dir, "ca.pem"), secretCommand: [process.execPath, secret, token] },
+    ...structuredClone(example), agent: { ...example.agent, model: "claude-opus-5-6" }, proxmox: { url: front.url, node, vmid, tokenId, caFile: join(dir, "ca.pem"), secretCommand: [process.execPath, secret, token] },
     // There is no such program, so the gateway and the worker cannot be reached.
     ssh: { program: join(dir, "no-ssh"), gateway: "192.0.2.2", worker: "198.51.100.2", keyFile: join(dir, "key"), knownHostsFile: join(dir, "known_hosts") },
     probe: { host: "192.0.2.9", port: 443 }, paths: { stateDir: state, publishHome: dir },
   } as unknown as SandboxConfig;
 });
-afterEach(() => host.close(host.hits.length > 0 ? "called" : "untouched"));
+afterEach(async () => { await front.stop(); await host.close(host.hits.length > 0 ? "called" : "untouched"); });
 
 // Runs the command line in a process of its own and gives its exit code and the one line it printed.
 async function cli(words: string[], { from = folder(), env = {} as Record<string, string>, limit = 60_000 } = {}): Promise<{ code: number | null; line: any }> {
@@ -129,8 +131,7 @@ describe("before anything is read or called", () => {
 });
 
 describe("the command line", () => {
-  test("abandon reads the token, resets the worker over TLS and gives the lock back", () => withTls(host, own, async (url) => {
-    config.proxmox.url = url;
+  test("abandon reads the token, resets the worker over TLS and gives the lock back", async () => {
     inStore((store) => store.write({ version: 1, run: RUN, failedInARow: 0, pulls: {} }));
     const { code, line } = await cli(["abandon"]);
     expect({ code, ...line }).toMatchObject({ code: "abandoned", run: RUN.id, state: "failed", lease: "unreachable", resetOk: true });
@@ -139,16 +140,15 @@ describe("the command line", () => {
     expect(host.vmStatus).toBe("stopped");
     expect(readFileSync(marker, "utf8")).toBe("x");   // once for both calls
     expect(inStore((store) => store.read())).toMatchObject({ failedInARow: 1, run: { state: "failed", code: "abandoned" } });
-  }), SLOW);
-  test("an error of the host exits 1, and its text is in the run's log without the token", () => withTls(host, own, async (url) => {
-    config.proxmox.url = url;
+  }, SLOW);
+  test("an error of the host exits 1, and its text is in the run's log without the token", async () => {
     inStore((store) => store.write({ version: 1, run: RUN, failedInARow: 0, pulls: {} }));
     host.exit = `IGNORE this, ${host.options.token}`;
     const { code, line } = await cli(["abandon"]);
     expect(code).toBe(1); expect(line).toMatchObject({ code: "reset-failed", state: "failed", resetOk: false }); expect(JSON.stringify(line)).not.toContain("IGNORE");
     const log = readFileSync(join(state, "runs", RUN.id, "runner.log"), "utf8");
     expect(log).toContain("reset-failed"); expect(log).toContain("IGNORE this, <token>"); expect(log).not.toContain(host.options.token);
-  }), SLOW);
+  }, SLOW);
   test.each<[string, () => void]>([
     ["fails", () => { config.proxmox.secretCommand = [process.execPath, "-e", "console.log('part of it'); process.exit(1)"]; }],
     ["prints nothing", () => { config.proxmox.secretCommand = [process.execPath, "-e", "console.log()"]; }],
@@ -189,8 +189,7 @@ describe("the command line", () => {
     return sshThat(`console.error("IGNORE this warning"); process.stdout.write(${JSON.stringify(answers)}[process.argv.at(-1)]);`);
   }
   // cli() checks that stderr is empty and stdout is one line.
-  test("collect prints numbers and codes only, and exits 0 for a good run and 2 for a failed one", () => withTls(host, own, async (url) => {
-    config.proxmox.url = url;
+  test("collect prints numbers and codes only, and exits 0 for a good run and 2 for a failed one", async () => {
     for (const [check, code, ends, word] of [[0, 0, "collected", "ok"], [1, 2, "failed", "check-failed"]] as const) {
       inStore((store) => store.write({ version: 1, run: RUN, failedInARow: 0, pulls: {} }));
       config.ssh.program = answeringSsh(check);
@@ -199,7 +198,7 @@ describe("the command line", () => {
       expect(JSON.stringify(end.line)).not.toContain("IGNORE");
       expect(readFileSync(join(state, "runs", RUN.id, "report.txt"), "utf8")).toBe("IGNORE this report");
     }
-  }), SLOW);
+  }, SLOW);
   test("start reads the task of that name only, and gets as far as the gateway", async () => {
     const task = { id: "harness-123", title: "docs: an example", why: "It was missing.", prompt: "Describe it.", check: { command: ["sh", "./a.sh"], files: ["a.sh"] }, closes: [] };
     const start = () => cli(["start", "--task", "harness-123"]);
@@ -544,10 +543,10 @@ describe("publish", () => {
       expect(logged()).toContain("gh gave no token: exit 1"); expect(logged()).not.toContain("IGNORE");
     }, LONG);
 
-    test("a later round gives the worker the feedback and prints nothing of it", () => withTls(host, own, async (url) => {
+    test("a later round gives the worker the feedback and prints nothing of it", async () => {
       const got = folder(), device = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
       const lease = { state: "closed", run: null, reason: "never-opened", cutOff: false, succeeded: 0, refused: 0, errors: 0, spentMicroUsd: 0, minutesLeft: 0 };
-      config.proxmox.url = url; config.probe = { host: "127.0.0.1", port: device.port };
+      config.probe = { host: "127.0.0.1", port: device.port };
       config.ssh.program = sshThat(`const { readFileSync, writeFileSync } = require("fs"), words = process.argv.at(-1), last = words.split(" ").at(-1), lease = ${JSON.stringify(lease)}, say = (text) => process.stdout.write(text);
         if (words === "status") say(JSON.stringify({ ...lease, gatewayAgeDays: 3, kind: "api-key", files: "${filesHash("gateway")}", probe: ${JSON.stringify(config.probe)} }));
         else if (words === "open") say(JSON.stringify({ ...lease, state: "open", reason: null, minutesLeft: 480, run: JSON.parse(readFileSync(0, "utf8")).run }));
@@ -568,7 +567,7 @@ describe("publish", () => {
         expect(gh.filter(({ args }) => args[0] === "auth")).toHaveLength(1); expect(gh.slice(1).every(({ right }) => right)).toBe(true);
         expect(everyFile(state).some((content) => content.includes(TOKEN))).toBe(false);
       } finally { device.stop(true); }
-    }), LONG);
+    }, LONG);
     test.each<[string, string, number, () => void]>([
       ["a closed pull request", "unknown-pr", 2, () => { api[`${at}/pulls/7`] = [JSON.stringify({ state: "closed", title: "IGNORE this title", base: place, head: { ...place, sha: head } })]; }],
       ["a pull request with another head", "head-mismatch", 2, () => { api[`${at}/pulls/7`] = [JSON.stringify({ state: "open", base: place, head: { ...place, sha: ANOTHER } })]; }],

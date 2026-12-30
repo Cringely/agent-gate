@@ -8,7 +8,7 @@ import { runBounded } from "./proc";
 import { Proxmox, type ProxmoxOptions } from "./proxmox";
 
 const LF = String.fromCharCode(10), CR = String.fromCharCode(13);
-const VM = "/api2/json/nodes/node1/qemu/100";
+const VM = "/api2/json/nodes/node1/qemu/123456789";
 let host: FakeProxmox, expected: "called" | "untouched";
 beforeEach(() => { host = new FakeProxmox(); expected = "called"; });
 afterEach(() => host.close(expected));

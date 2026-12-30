@@ -9,5 +9,11 @@ table inet sandbox_host {
         type filter hook forward priority -300; policy accept;
         iifname "@SBX_BRIDGE@" oifname != "@SBX_BRIDGE@" counter drop
         oifname "@SBX_BRIDGE@" iifname != "@SBX_BRIDGE@" counter drop
+        iifname "fwbr@WORKER_ID@i0" oifname != "fwbr@WORKER_ID@i0" counter drop
+        iifname "fwbr@GATEWAY_ID@i0" oifname != "fwbr@GATEWAY_ID@i0" counter drop
+        iifname "fwbr@GATEWAY_ID@i1" oifname != "fwbr@GATEWAY_ID@i1" counter drop
+        oifname "fwbr@WORKER_ID@i0" iifname != "fwbr@WORKER_ID@i0" counter drop
+        oifname "fwbr@GATEWAY_ID@i0" iifname != "fwbr@GATEWAY_ID@i0" counter drop
+        oifname "fwbr@GATEWAY_ID@i1" iifname != "fwbr@GATEWAY_ID@i1" counter drop
     }
 }

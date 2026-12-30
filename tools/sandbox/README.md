@@ -77,6 +77,14 @@ bun --cwd <empty folder> <checkout>/tools/sandbox/cli.ts <command> --config <abs
 
 Each command prints one JSON line and nothing else. It exits with 0 when done, 2 when refused and 1 for anything else. A `collect` whose run failed also exits with 2. `"resetOk":false` means that the worker was not put back, and the next `start` does that first. The files of a run and `runner.log` lie in `<stateDir>/runs/<run>/`, but an error before a new run is on file goes to the log of the run before it, or to `<stateDir>/runner.log` when there is none. Except for `task.json`, the task as `start` read it, `body.md`, the text of the pull request, and `budget-end-seen.txt`, a time that `collect` writes, they hold what the agent wrote or what GitHub gave for a later round, so they are for the operator and never for the coordinator.
 
+Every command, `abandon` too, first asks GitHub whether this checkout stands at the head of the default branch, and refuses with `tool-stale` when GitHub does not answer or the checkout is behind. It refuses as well when the config is not accepted or a crash left the lock. A run that is on goes on meanwhile, but not past the deadline or the budget that the gateway holds, and the worker reaches nothing but the gateway. To stop it at once, close the lease by hand, which needs no GitHub:
+
+```bash
+<ssh program> -F <stateDir>/ssh_config sandbox-gateway close
+```
+
+The model is out of the worker's reach from then on. The machine still runs and the run stays on file, so repeat `abandon` once the cause is gone.
+
 A task file holds `id`, `title`, `why`, `prompt`, `check` with `command` and `files`, and `closes`, a list of issue numbers. All of it may become public. A closing keyword with an issue such as `fixes #12`, an attribution line, a link to a Claude Code session or a replacement character refuses in the title, the reason and the command, and so does an issue number of more than ten digits. An email address in the title refuses as well, because the title becomes the message of the pushed commit. Any `@` with text directly before and after it counts as one, also in wide letters, so write `checkout v4` and not `checkout@v4`. A bracket, a quote or a backtick is text here too, so `(@types/node)` refuses. The answer is `task-invalid` and does not say which. A listed term or a token in any text field, `prompt` included, refuses with `task-invalid`, and `runner.log` says so without the word. A token is told by its form, and names and email addresses are not looked for. `check-setup` means that the commit holds something the patch gate stops at whatever the patch is, such as a link or a settings key that is not on its list. `runner.log` names the kind, and no worker was started. The fix belongs in the target repository or in `gate/refused.json`, see "Patch gate".
 
 List the check file and every helper it imports in `files`, without `./`. An entry that ends in `/` stands for a whole folder. The words of `command` may start only what is listed, because the worker can write any other file, and one more test file in the same run can end it with success. Anything else refuses with `task-invalid`. These forms are taken:
@@ -93,16 +101,16 @@ What a listed script or test starts by itself is not looked at, so list those fi
 
 One JSON file in the operator's private folder, outside every checkout. Copy `config.example.json` and replace every `<placeholder>` and the example `vmid`, which must be the worker's. Every key is required and an unknown one refuses. A file with a mistake refuses with `config-invalid` and does not say where. The key in `keyFile` has to be a plain file outside every checkout too, not a link. With the key gone or in a checkout every command refuses with the same code, `abandon` included. `credentialKind` must name the kind that the gateway was built with, the argument of its setup script. Changing it here does not change the gateway. The worker is the same for both kinds.
 
-`probe` is the home device that `start` calls to show that it is on. The gateway calls its own `PROBE_HOST` and `PROBE_PORT` from its `gateway.env`, and both have to be written alike, or `start` refuses with `config-invalid`. When the device is replaced, change `gateway.env` and build the gateway again, and change `probe`.
+`probe` is the home device that `start` calls to show that it is on, once before the worker is touched and again right before the gateway's probe. If it does not answer, `start` refuses with `probe-target`, and the second time the run counts as failed. The gateway calls its own `PROBE_HOST` and `PROBE_PORT` from its `gateway.env`, and both have to be written alike, or `start` refuses with `config-invalid`. When the device is replaced, change `gateway.env` and build the gateway again, and change `probe`.
 
 The git identity, the pinned clone, the term list, the diff limit, the required checks and the reviewer's bot id are not in it. They are read from `config.json` in `publishHome`, which belongs to the publish tool, and from the hub config that file names.
 
 ## The runner's store
 
-`store.json` in `stateDir` holds the current run, the number of failed runs in a row and the pull requests that runs opened. The folder has to exist. A missing file counts as an empty store only while the folder `runs` beside it holds no run. After that it refuses with `internal`, because a new store would set the count of failed runs back to zero.
+`store.json` in `stateDir` holds the current run, the number of failed runs in a row and the pull requests that runs opened. The folder has to exist. A missing file counts as an empty store only while the folder `runs` beside it holds no run. After that every command ends with the error `internal` and exit code 1, because a new store would set the count of failed runs back to zero.
 
 - `store.lock` beside it is there while a command runs. A crash leaves it, and every later command then refuses with `locked`. Delete it only after checking that no runner is alive.
-- A store file with a mistake refuses with `internal` and is left alone. To start over, move the store and the folder `runs` away together. That forgets the run, the failure count and the pull requests, so it needs the operator's OK like `clear-failures`, and a later round on one of those pull requests is no longer possible.
+- A store file with a mistake is left alone, and every command ends with the error `internal` and exit code 1. To start over, move the store and the folder `runs` away together. That forgets the run, the failure count and the pull requests, so it needs the operator's OK like `clear-failures`, and a later round on one of those pull requests is no longer possible.
 
 ## The Proxmox client
 
@@ -174,6 +182,22 @@ To undo it, give the same command the old types alone. Do that only when both ma
 They print `OK` or `STOP` and no name or address of the host, except that `preflight.sh` gives the numbers of guests to restart and `api-token.sh` ends with the token's rights. What Proxmox itself printed is in `host.log` in that folder. `host-watch.sh` compares the machines' firewall files, the host's own rule and the machines' settings in Proxmox with the rendered ones, so a change has to be made in both places. A change to a finished machine on Proxmox's web page, one to its cards, memory or processor for example, stops both machines within a minute or two. Only notes and tags are free. Nothing but the two machines may be attached to the sandbox bridge. After a render with another machine number or bridge, run `net-down.sh` and `net-up.sh` again. `vm-finish.sh` refuses a worker that it finished before, so to change one, destroy it and build it again.
 
 When something is wrong, the watch stops the machines first and then mails root, so they stop whether or not the mail arrives. The mail may well not arrive, because many home providers block port 25. Prove it before the first run: `POOL_LIMIT=0 bash host-watch.sh` on the host sends the mail about the disk pool, and says STOP for it. It is a full look apart from that, so it stops the machines if the sandbox is not closed off. That the host took the mail does not mean that it left the host, so look for it where you read it. The same text goes out at most once an hour, so run a plain `host-watch.sh` between two tries. A full disk pool stops no machine and is only mailed, so without the mail nobody hears of it. When the mail does not get out, Proxmox can carry it: `proxmox-mail-forward` hands root's mail to Proxmox's own notifications when `/root/.forward` names it, and a matcher on the type `system-mail` picks it out for the target you want. Postfix needs its alias index for that. Run `newaliases` once, or nothing arrives. This way was seen to work on a real host.
+
+To destroy a finished machine, run these as root on the host. Check the number first, because the last line deletes every disk with it on every storage, along with the firewall file and all rights to the machine:
+
+```bash
+bash /root/sandbox/host-watch.sh timer-off
+qm stop <number>
+qm destroy <number> --purge 1 --destroy-unreferenced-disks 1
+```
+
+Do not put either machine under Proxmox's High Availability. A stop only asks that service then and comes back at once, so the watch cannot tell when the machine is off.
+
+`vm-build.sh`, the watch and the start check also refuse when a rule of another program stands in front of Proxmox's own in the chain `FORWARD`. An accept there would let the machines past every rule, and Proxmox would still say that its firewall runs. This shows the first rule of each, which has to be `-A FORWARD -j PVEFW-FORWARD`:
+
+```bash
+for tables in iptables ip6tables; do $tables-save -t filter | grep -m1 '^-A FORWARD'; done; ebtables-save | grep -m1 '^-A FORWARD'
+```
 
 `vm-finish.sh` sets the start check first of all. From then on the machine starts only when the host's own rule, the sandbox bridge, the firewall, its final firewall file and its settings are as the scripts made them, whether the runner, a person or Proxmox itself starts it. The worker also needs the timer of `host-watch.sh`, so run `host-watch.sh timer-on` again after a rebuild. A refused start names what is wrong in Proxmox's task log, and `qm config <number>` shows the settings. Before that, while a machine is being built, there is no such check, and the watch is off. In that time `vm-build.sh` holds back the first start until the preflight, the host's rule and the firewall with the build's file are right. The build's file lets the machine out to public addresses only and lets in only the workstation. A later start by hand during the build is not checked, so do not leave a machine half built.
 

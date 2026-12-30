@@ -66,7 +66,7 @@ export class FakeProxmox extends Fake {
   readonly #tasks = new Map<string, { path: string; asked: number }>();
 
   get options(): ProxmoxOptions {
-    return { url: this.url, node: "node1", vmid: 100, tokenId: "runner@pve!sandbox", token: this.#token, ca: null, pollMs: 1, taskTimeoutMs: 5000 };
+    return { url: this.url, node: "node1", vmid: 123_456_789, tokenId: "runner@pve!sandbox", token: this.#token, ca: null, pollMs: 1, taskTimeoutMs: 5000 };
   }
 
   protected async handle(req: Request): Promise<Response> {
@@ -82,15 +82,15 @@ export class FakeProxmox extends Fake {
   }
 
   #answer(method: string, path: string): unknown {
-    const node = "/api2/json/nodes/node1", vm = `${node}/qemu/100`;
+    const node = "/api2/json/nodes/node1", vm = `${node}/qemu/123456789`;
     if (method === "POST" && [`${vm}/status/start`, `${vm}/status/stop`, `${vm}/snapshot/clean/rollback`].includes(path)) {
-      const id = `UPID:node1:0000C3D4:00E5F6A7:${this.#tasks.size.toString(16).toUpperCase().padStart(8, "0")}:qmtask:100:runner@pve!sandbox:`;
+      const id = `UPID:node1:0000C3D4:00E5F6A7:${this.#tasks.size.toString(16).toUpperCase().padStart(8, "0")}:qmtask:123456789:runner@pve!sandbox:`;
       this.#tasks.set(id, { path: path.slice(vm.length), asked: 0 });
       return id;
     }
     if (method !== "GET") return null;
     if (path === `${vm}/status/current`) {
-      return { vmid: 100, status: this.vmStatus, qmpstatus: this.qmpstatus ?? this.vmStatus, ...(this.lock === null ? {} : { lock: this.lock }) };
+      return { vmid: 123_456_789, status: this.vmStatus, qmpstatus: this.qmpstatus ?? this.vmStatus, ...(this.lock === null ? {} : { lock: this.lock }) };
     }
     if (path === `${vm}/snapshot`) return [{ name: "clean", vmstate: 0 }, { name: "current", running: this.vmStatus === "running" ? 1 : 0, parent: this.parent }];
     const id = path.slice(`${node}/tasks/`.length, -"/status".length), task = this.#tasks.get(id);
@@ -130,9 +130,13 @@ export function selfSigned(): { cert: string; key: string } {
   return { cert: lines.join(String.fromCharCode(10)), key: privateKey.export({ type: "pkcs8", format: "pem" }) as string };
 }
 
-// Puts a fake behind a certificate while work runs.
-export async function withTls(fake: Fake, tls: { cert: string; key: string }, work: (url: string) => Promise<void>): Promise<void> {
+// Puts a fake behind a certificate, until stop() or while work runs.
+export function tlsFront(fake: Fake, tls: { cert: string; key: string }): { url: string; stop: () => Promise<void> } {
   const front = Bun.serve({ hostname: "127.0.0.1", port: 0, tls,
     fetch: (req) => fetch(fake.url + new URL(req.url).pathname, { method: req.method, headers: { authorization: req.headers.get("authorization") ?? "" } }) });
-  try { await work(`https://127.0.0.1:${front.port}`); } finally { await front.stop(true); }
+  return { url: `https://127.0.0.1:${front.port}`, stop: () => front.stop(true) };
+}
+export async function withTls(fake: Fake, tls: { cert: string; key: string }, work: (url: string) => Promise<void>): Promise<void> {
+  const front = tlsFront(fake, tls);
+  try { await work(front.url); } finally { await front.stop(); }
 }

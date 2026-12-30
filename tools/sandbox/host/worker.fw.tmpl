@@ -14,6 +14,7 @@ layer2_protocols: ARP
 
 [RULES]
 OUT ACCEPT -i net0 -source @WORKER_IP@ -dest @GATEWAY_SBX_IP@ -p tcp -dport @BROKER_PORT@
-# The policy alone would let some ICMP out.
-OUT DROP -i net0
 IN ACCEPT -i net0 -source @GATEWAY_SBX_IP@ -p tcp -dport 22
+# The policy alone would let some ICMP through.
+OUT DROP
+IN DROP

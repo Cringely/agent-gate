@@ -118,7 +118,7 @@ const set = (change: Partial<StoreData>) => d.store.write({ ...d.store.read(), .
 const inRunFolder = (name: string) => join(d.runDir(run().id), name);
 const posts = () => order.filter((name) => ["rollback", "start", "stop"].includes(name));
 
-const RESET = ["rollback", "start", "waitForWorker", "workerFiles", "probeWorker", "probeGateway"];
+const RESET = ["rollback", "start", "waitForWorker", "workerFiles", "probeWorker", "homeProbe", "probeGateway"];
 
 describe("start", () => {
   test("a whole start calls everything in order and leaves a run that is on", async () => {
@@ -222,11 +222,17 @@ describe("start", () => {
     ["title", (title) => ({ title })], ["reason", (why) => ({ why })], ["prompt", (prompt) => ({ prompt: `Do this:${LF}${prompt}${LF}and no more.` })],
     ["command", (word) => ({ check: { ...task.check, command: ["bun", "test", word] } })], ["check files", (file) => ({ check: { ...task.check, files: [...task.check.files, file] } })],
   ];
+  const wide = (words: string) => words.replace(/[a-z0-9]/gi, (c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0));
+  const between = (blank: string) => TERM.split(" ").join(blank);
   const split = (words: string) => words.replace("a", `a${String.fromCharCode(0x200b)}`);
   test.each(fields.flatMap(([field, put]): [string, string, Partial<Task>][] => [
     ["a listed term", field, put(`the ${TERM} here`)], ["a listed term in capitals", field, put(TERM.toUpperCase())], ["a token", field, put(TOKEN)],
     ["a term split by a hidden character", field, put(split(TERM))], ["a token split by a hidden character", field, put(split(TOKEN))],
+    ["a term split by a line break", field, put(between(LF))], ["a term split by a Windows line break", field, put(between(CR + LF))], ["a term split by a tab", field, put(between("\t"))],
+    ["a term split by two blanks", field, put(between("  "))], ["a term in wide letters", field, put(wide(TERM))], ["a token in wide letters", field, put(wide(TOKEN))],
   ]).concat([
+    // Found only in the text as it is, because the plain form has no line ends.
+    ["the first line of a private key", "prompt", { prompt: `${"-".repeat(5)}BEGIN PRIVATE KEY${"-".repeat(5)}${LF}and more` }],
     ["a term in one word", "id", { id: "the-quagmire-1" }], ["a term over two words", "command", { check: { ...task.check, command: ["echo", ...TERM.split(" ")] } }],
   ]))("%s in the %s refuses before anything is asked or saved, and the answer names neither", async (_name, _field, change) => {
     // A check file that the commit does not have refuses with the same code, so here it has every one.
@@ -267,6 +273,18 @@ describe("start", () => {
     expect(order).not.toContain("openLease"); expect(order).not.toContain("put base.tar");
     expect(host.vmStatus).toBe("stopped");
     expect(run()).toMatchObject({ state: "failed", code: "probe-answered" });
+  });
+  // The reset takes minutes, and the device can go off in them.
+  test.each<[string, () => Promise<"refused" | "blocked">]>([
+    ["is silent", async () => "blocked"], ["refuses", async () => "refused"], ["cannot be called", async () => { throw new Error("no such name"); }],
+  ])("a home device that answers before the reset and then %s gives the run up before the gateway's probe", async (_name, later) => {
+    const first = d.homeProbe;
+    d.homeProbe = () => (order.includes("homeProbe") ? later() : first());
+    await refuses(start(d, task, null), "probe-target");
+    expect(order).toContain("probeWorker");
+    for (const name of ["probeGateway", "put base.tar", "openLease"]) expect(order).not.toContain(name);
+    expect(host.vmStatus).toBe("stopped");
+    expect(d.store.read()).toMatchObject({ failedInARow: 1, run: { state: "failed", code: "probe-target" } });
   });
   test("a job that does not start closes the lease that is open by then", async () => {
     remote.broken.set("startJob", new SandboxError("worker-down", "exit 255"));
