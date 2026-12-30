@@ -353,6 +353,8 @@ test.each([
   ["a build time that is not text", { ...CONFIG, builtAt: 1 }],
   ["no hash of its files", { ...CONFIG, files: undefined }],
   ["a hash of its files that is none", { ...CONFIG, files: "" }],
+  ["a hash of its files that is one short", { ...CONFIG, files: "a".repeat(63) }], ["a hash of its files that is one long", { ...CONFIG, files: "a".repeat(65) }],
+  ["a hash of its files in capitals", { ...CONFIG, files: "A".repeat(64) }], ["a hash of its files that is not hex", { ...CONFIG, files: "g".repeat(64) }],
 ])("a gateway config is refused: %s", (_, value) => {
   untouched = true;
   expect(() => parseConfig(value, RULES)).toThrow("config is not usable");

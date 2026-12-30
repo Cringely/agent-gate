@@ -130,6 +130,10 @@ export function selfSigned(): { cert: string; key: string } {
   return { cert: lines.join(String.fromCharCode(10)), key: privateKey.export({ type: "pkcs8", format: "pem" }) as string };
 }
 
+// Settings for a test's clone, so that git reaches no real host when a refusal is missing: no SSH, and a proxy on a port that nobody
+// listens on. A test that has a server of its own names another proxy after this.
+export const CLOSED_GIT = [["core.sshCommand", "false"], ["http.proxy", "http://127.0.0.1:1"]] as const;
+
 // Puts a fake behind a certificate, until stop() or while work runs.
 export function tlsFront(fake: Fake, tls: { cert: string; key: string }): { url: string; stop: () => Promise<void> } {
   const front = Bun.serve({ hostname: "127.0.0.1", port: 0, tls,

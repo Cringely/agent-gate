@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { LeaseStatus, OpenArgs } from "./broker/lease";
@@ -97,7 +97,7 @@ beforeEach(() => {
   stores.push(store);
   d = {
     config: { ...config, paths: { stateDir: dir, publishHome: dir } }, borrowed: { maxDiffBytes: 600, termsFile: TERMS } as Borrowed, store, proxmox: new Proxmox(host.options), remote, repo: sharedRepo,
-    homeProbe: async () => { order.push("homeProbe"); return device; }, feedback: async () => bytes("feedback"), runDir: (run) => join(dir, "runs", run),
+    homeProbe: async () => { order.push("homeProbe"); return device; }, feedback: async () => bytes("feedback"), checkTexts: async () => {}, runDir: (run) => join(dir, "runs", run),
   };
 });
 afterEach(async () => {
@@ -273,6 +273,21 @@ describe("start", () => {
     expect(posts()).toEqual([]); expect(run()).toBeNull();
   });
 
+  test("every text of the task is held against the names, the id and the files as ones without blanks", async () => {
+    const seen: string[][] = [];
+    d.checkTexts = async (texts, named) => { seen.push([...texts], [...named]); };
+    await start(d, task, null);
+    expect(seen).toEqual([[task.title, task.why, task.prompt, task.check.command.join(" ")], [task.id, ...task.check.files]]);
+  });
+  test.each([["identity", "task-invalid", "the task holds a listed name or email"], ["term", "task-invalid", "the task holds a listed term"], ["canary-missed", "canary-missed", "the hooks could not search the task: canary-missed"], ["check-setup", "check-setup", "the hooks could not search the task: check-setup"]] as const)(
+    "a search of the task that ends with %s refuses with %s before anything is fetched or saved", async (said, code, words) => {
+      d.checkTexts = async () => { throw new SandboxRefusal(said); }; let isFetched = false;
+      d.repo = { export: async () => { isFetched = true; throw new Error("fetched"); } };
+      await refuses(start(d, task, null), code);
+      expect(isFetched).toBe(false); expect(order).toEqual(["leaseStatus"]); expect(d.store.read()).toMatchObject({ run: null, failedInARow: 0 });
+      expect(readFileSync(join(d.config.paths.stateDir, "runner.log"), "utf8")).toEndWith(`Z ${words}${LF}`);
+    });
+
   test("a rollback that fails ends the start there", async () => {
     host.exit = "no space";
     expect((await errorOf(start(d, task, null))).code).toBe("reset-failed");
@@ -294,6 +309,12 @@ describe("start", () => {
     expect(order).not.toContain("openLease"); expect(order).not.toContain("put base.tar");
     expect(host.vmStatus).toBe("stopped");
     expect(run()).toMatchObject({ state: "failed", code: "probe-answered" });
+    expect(readFileSync(inRunFolder("runner.log"), "utf8")).toEndWith(`Z start stopped at the ${which}'s probe: probe-answered${LF}`);
+  });
+  test("a worker that somebody locks after the first look is named in the log with its step", async () => {
+    d.proxmox = { needUnlocked: async () => {}, rollback: async () => { throw new SandboxRefusal("worker-locked"); }, start: async () => {}, stop: async () => {} };
+    await refuses(start(d, task, null), "worker-locked");
+    expect(readFileSync(inRunFolder("runner.log"), "utf8")).toEndWith(`Z start stopped at the worker's reset: worker-locked${LF}`);
   });
   // The reset takes minutes, and the device can go off in them.
   test.each<[string, () => Promise<"refused" | "blocked">]>([
@@ -306,6 +327,7 @@ describe("start", () => {
     for (const name of ["probeGateway", "put base.tar", "openLease"]) expect(order).not.toContain(name);
     expect(host.vmStatus).toBe("stopped");
     expect(d.store.read()).toMatchObject({ failedInARow: 1, run: { state: "failed", code: "probe-target" } });
+    expect(readFileSync(inRunFolder("runner.log"), "utf8")).toEndWith(`Z start stopped at the call of the home device: probe-target${LF}`);
   });
   test.each<[string, Partial<LeaseStatus>]>([["closed", { state: "closed" }], ["another run's", { run: "f".repeat(12) }]])("a lease that is %s after the open stops the start before the job", async (_name, change) => {
     const open = remote.openLease;
@@ -488,14 +510,16 @@ describe("the repository a run starts from", () => {
     expect((await openRepo(state, shared.dir).export(null)).onto).toBe(shared.head);
   });
   test("git gets no token from the environment and may not prompt", async () => {
-    // git reads its settings from HOME, and an address of this form has it start a command that sees its environment.
-    const home = folder(), script = join(home, "ssh.sh"), seen = join(home, "env.txt"), slashes = (path: string) => path.replaceAll("\\", "/");
+    // An address of this form has git start a command that sees its environment. The clone's file names one, and the user's one must not count.
+    const at = folder(), home = folder(), script = join(home, "ssh.sh"), seen = join(home, "env.txt"), slashes = (path: string) => path.replaceAll("\\", "/");
     writeFileSync(script, `env > '${slashes(seen)}'${LF}exec git upload-pack '${slashes(shared.dir)}'${LF}`);
-    writeFileSync(join(home, ".gitconfig"), `[core]${LF}sshCommand = sh '${slashes(script)}'${LF}[ssh]${LF}variant = simple${LF}`);
+    writeFileSync(join(home, ".gitconfig"), `[core]${LF}sshCommand = false${LF}[url "nowhere.invalid:"]${LF}insteadOf = git@example.invalid:${LF}`);
+    expect(Bun.spawnSync(["git", "init", "-q", "--bare", join(at, "repo.git")], { env: childEnv(process.env) }).exitCode).toBe(0);
+    appendFileSync(join(at, "repo.git", "config"), `[core]${LF}sshCommand = sh '${slashes(script)}'${LF}[ssh]${LF}variant = simple${LF}`);
     const { HOME, GH_TOKEN } = process.env, token = crypto.randomUUID();
     try {
       Object.assign(process.env, { HOME: home, GH_TOKEN: token });
-      expect((await openRepo(folder(), "git@example.invalid:example.git").export(null)).onto).toBe(shared.head);
+      expect((await openRepo(at, "git@example.invalid:example.git").export(null)).onto).toBe(shared.head);
     } finally {
       for (const [name, value] of Object.entries({ HOME, GH_TOKEN })) if (value === undefined) delete process.env[name]; else process.env[name] = value;
     }
