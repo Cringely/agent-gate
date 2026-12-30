@@ -79,7 +79,7 @@ describe("parseConfig", () => {
   });
 
   test("the shortest lease leaves the agent 300 seconds", () => { const c = filled(); c.limits.leaseMinutes = 27; c.limits.checkSeconds = 60; expect(agentSeconds(parseConfig(JSON.stringify(c)).limits)).toBe(300); });
-  test("a repeated key refuses", () => expect(() => parseConfig(JSON.stringify(filled()).replace("{", '{"version":1,'))).toThrow("config-invalid"));
+  test("a repeated key refuses", () => expect(() => parseConfig(`{"version":1,${JSON.stringify(filled()).slice(1)}`)).toThrow("config-invalid"));
   test.each([["no JSON", "{"], ["nothing", ""], ["a list", "[]"], ["null", "null"], ["nesting too deep to walk", `{"version":${"[".repeat(32_000)}${"]".repeat(32_000)}}`]])(
     "%s refuses", (_name, raw) => expect(() => parseConfig(raw)).toThrow("config-invalid"));
   test("both credential kinds are accepted", () => { for (const k of ["api-key", "subscription"]) expect(parseConfig(JSON.stringify({ ...filled(), credentialKind: k })).credentialKind).toBe(k as any); });

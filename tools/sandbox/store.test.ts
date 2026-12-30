@@ -112,7 +112,7 @@ describe("a file that is not exactly the contract", () => {
     ["pull request 0", change((d) => { d.run.pr = 0; })], ["a pull request that is no number", change((d) => { d.pulls.x = d.pulls["7"]; })],
     ["a time in another zone", change((d) => { d.run.startedAt = "2026-12-29T01:02:03+01:00"; })], ["no time", change((d) => { d.run.startedAt = "today"; })],
     ["part of a cent", change((d) => { d.run.lease.spentCents = 0.5; })], ["a path that is no text", change((d) => { d.run.gate.paths = [1]; })],
-    ["a repeated key", JSON.stringify(full).replace("{", '{"failedInARow":0,')], ["half a file", JSON.stringify(full).slice(0, 50)], ["an empty file", ""], ["null", "null"], ["a list", "[]"],
+    ["a repeated key", `{"failedInARow":0,${JSON.stringify(full).slice(1)}`], ["half a file", JSON.stringify(full).slice(0, 50)], ["an empty file", ""], ["null", "null"], ["a list", "[]"],
     ["bytes that are not UTF-8", Buffer.concat([Buffer.from(JSON.stringify(full)), Uint8Array.of(0xff)])],
   ];
   test.each(cases)("%s refuses, leaves the file alone and takes the lock back", (_name, content) => {
