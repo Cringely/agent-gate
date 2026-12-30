@@ -4,11 +4,15 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { isIPv4 } from "node:net";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
+import { isDevice } from "../broker/probe";
 
 // The end of a name says what its value has to look like. A whole network in place of the workstation's address, or
-// 0.0.0.0, would open a rule to everybody. PROBE_HOST may be a name.
+// 0.0.0.0, would open a rule to everybody.
 function allowed(name: string, value: string): boolean {
   if (/_IP$|^(ROUTER|WORKSTATION|RESOLVER)$/.test(name)) return isIPv4(value) && value !== "0.0.0.0";
+  if (name === "PROBE_HOST") return isDevice(value);
+  // Empty, or one card, whose name has 15 characters at most.
+  if (name === "ROUTER_CARD") return /^([A-Za-z0-9][A-Za-z0-9._-]{0,14})?$/.test(value);
   if (/_(ID|PORT|PREFIX|TAG|GB)$/.test(name)) return /^[1-9][0-9]{0,8}$/.test(value);
   return /^[A-Za-z0-9._:/-]{1,64}$/.test(value);
 }
@@ -16,10 +20,13 @@ function allowed(name: string, value: string): boolean {
 export function render(template: string, values: Record<string, string>): string {
   return template.replace(/@([A-Z][A-Z0-9_]*)@/g, (_, name: string) => {
     if (!Object.hasOwn(values, name)) throw new Error(`${name} has no value`);
-    // The value stays out of the message, because it can be an address.
-    if (!allowed(name, values[name]!)) throw new Error(`${name} has a value that is not allowed`);
-    return values[name]!;
+    return checked(name, values[name]!);
   });
+}
+function checked(name: string, value: string): string {
+  // The value stays out of the message, because it can be an address.
+  if (!allowed(name, value)) throw new Error(`${name} has a value that is not allowed`);
+  return value;
 }
 
 export function readValues(text: string): Record<string, string> {
@@ -31,6 +38,8 @@ export function readValues(text: string): Record<string, string> {
 
 // Everything the host gets, by file name. The two machines are built at different addresses.
 export function renderAll(values: Record<string, string>): Record<string, string> {
+  // Also the ones that no file holds. PROBE_HOST is only here to be copied into gateway.env.
+  for (const [name, value] of Object.entries(values)) checked(name, value);
   const read = (name: string) => readFileSync(join(import.meta.dir, name), "utf8");
   const files: Record<string, string> = { "pins.env": read("../image/pins.env") };
   for (const name of readdirSync(import.meta.dir)) {
