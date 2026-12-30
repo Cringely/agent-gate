@@ -517,8 +517,12 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: of a record over 32 MB the worker sends both ends. The end alone would let an agent that writes a lot hide how it began, and a refusal of the whole would let it hide everything.
 - Choice: the worker ends an agent whose stream reaches 200 MB, and the run fails with `stream-full`. The client goes on when nobody reads what it says, so the record would have ended before the agent did.
 - Rejected: only writing down that the record ended early, because such a run could still have counted as good.
-- Choice: a record that is kept once is not replaced, and a run that never had a lease gets none. The worker may still be up after a reset that failed, with changed files or with those of the run before.
-- Choice: whether a request cost something makes a kind of its own in the broker's list, and of too many paid ones the dearest stay. Lines of requests that were turned away go to the journal only up to the same limit, followed by their number.
+- Choice: a job always says that it is done, also when its disk is full and it cannot write a status. The run then fails on the status, and not only when its lease ends.
+- Rejected: a file that keeps some room for the status, because the run fails either way and the code would only be a nicer one.
+- Choice: a record that is kept once is not replaced, and the log says how large the first copy is. The worker may still be up after a reset that failed, with changed files.
+- Choice: the store has a field of its own for whether the lease of a run was opened, set right before its job starts. Without it the worker is not asked for records, because it may still hold those of the run before.
+- Rejected: going by the numbers of the lease, because they are also missing when the broker was started again. Writing zeros there at the start, because `abandon` takes numbers on file for the final ones.
+- Choice: whether a request cost something makes a kind of its own in the broker's list, and of too many paid ones the dearest stay. Of requests that were turned away the journal gets 4,000 lines for each lease, all kinds together, because it drops lines over 10,000 in 30 seconds, and the paid ones with them. How many more there were comes when the lease ends and before the next one opens.
 - Rejected: one limit for all lines, because a worker can send any number of requests that cost nothing.
 - Choice: nothing deletes old records. The README names their size, and the operator deletes them.
 - Choice: hidden characters are written out as their numbers. The other files of a run lose them, but here they can be what somebody is looking for.
