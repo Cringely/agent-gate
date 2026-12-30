@@ -162,8 +162,24 @@ test("an upload that never finishes also loses its connection, while an answer w
   expect(await Promise.race([gone.promise, Bun.sleep(11_000).then(() => "open")])).toBe("closed");
   expect(said).toStartWith(`HTTP/1.1 ${RULES.refusalStatus} `);
   expect(await long).toContain("message_stop");
+  expect(lease.status()).toMatchObject({ state: "open", succeeded: 1, errors: 0, refused: 0 });
   await server.stop(true);
 }, 30_000);
+test("main.ts lets Bun read no more of a body than the rules allow", () => {
+  untouched = true;
+  // main.ts reads files that only the gateway has and starts servers, so a child runs it with both replaced.
+  const child = Bun.spawnSync([process.execPath, "-e", `
+    import * as fs from "node:fs"; import { mock } from "bun:test";
+    const real = { ...fs }, served = [];
+    const files = { "/etc/sandbox-broker/config.json": ${JSON.stringify(JSON.stringify(CONFIG))}, "/etc/sandbox-broker/credential": "dummy" };
+    mock.module("node:fs", () => ({ ...real, readFileSync: (path, ...rest) => files[path] ?? real.readFileSync(path, ...rest) }));
+    Bun.serve = (options) => { served.push(options); };
+    await import("./main.ts");
+    console.log(JSON.stringify(served.filter((o) => o.port === ${CONFIG.port}).map((o) => o.maxRequestBodySize ?? null)));
+    process.exit(0);
+  `], { cwd: import.meta.dir });
+  expect(child.stdout.toString().trim()).toBe(JSON.stringify([RULES.maxBodyBytes]));
+});
 test("ten requests one after the other all get through", async () => {
   lease.open(ARGS); const fetch = broker();
   for (let i = 0; i < 10; i++) { const res = await fetch(post()); expect(res.status).toBe(200); await res.text(); }
