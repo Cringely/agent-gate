@@ -1,9 +1,12 @@
 // The two images' files, read and run without changing the machine. job.test.ts runs a whole job.
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { posixBash } from "../../../test/posix-sh";
+
+// Most tests start a shell, which can take many seconds on a busy Windows machine.
+setDefaultTimeout(60_000);
 
 const read = (name: string) => readFileSync(join(import.meta.dir, name), "utf8");
 const lines = (name: string) => read(name).split("\n").filter((l) => l !== "");

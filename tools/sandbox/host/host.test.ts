@@ -1,10 +1,13 @@
 // The host scripts and templates, with stand-ins for every Proxmox command. Nothing here touches a host.
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { posixBash } from "../../../test/posix-sh";
 import { readValues, render, renderAll } from "./render";
+
+// Each test starts at least one shell, and on a busy Windows machine one of them took 26 seconds.
+setDefaultTimeout(60_000);
 
 const read = (name: string) => readFileSync(join(import.meta.dir, name), "utf8");
 const VALUES = readValues(read("host.env.example"));
