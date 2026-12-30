@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Lease } from "./broker/lease";
+import { RunLog, type RequestLine } from "./broker/log";
 import { controlFetch } from "./broker/server";
 import type { SandboxConfig } from "./config";
 import example from "./config.example.json";
@@ -51,6 +52,7 @@ const METHODS: [string, (r: Remote) => Promise<unknown>, string, ProcEnd, "gatew
   ["openLease", (r) => r.openLease(ARGS), "open", says(LEASE), "gateway-down"],
   ["closeLease", (r) => r.closeLease(), "close", says({ ...LEASE, state: "closed", reason: "runner", minutesLeft: 0 }), "gateway-down"],
   ["leaseStatus", (r) => r.leaseStatus(), "status", says(STATUS), "gateway-down"],
+  ["runLog", (r) => r.runLog(), "log", says({ run: ARGS.run, left: 0, lines: [] }), "gateway-down"],
   ["probeGateway", (r) => r.probeGateway(), "probe", says({ probe: "blocked" }), "gateway-down"],
   ["probeWorker", (r) => r.probeWorker(), "/opt/sandbox/sbx probe", ended(0, `blocked${LF}`), "worker-down"],
   ["workerFiles", (r) => r.workerFiles(), "/opt/sandbox/sbx files", ended(0, FILES + LF), "worker-down"],
@@ -64,6 +66,8 @@ const METHODS: [string, (r: Remote) => Promise<unknown>, string, ProcEnd, "gatew
   ["get patch.diff", (r) => r.get("patch.diff", 4096), "/opt/sandbox/sbx get patch.diff", ended(0, "x"), "worker-down"],
   ["get report.txt", (r) => r.get("report.txt", 4096), "/opt/sandbox/sbx get report.txt", ended(0, "x"), "worker-down"],
   ["get check.log", (r) => r.get("check.log", 4096), "/opt/sandbox/sbx get check.log", ended(0, "x"), "worker-down"],
+  ["get stream.jsonl", (r) => r.get("stream.jsonl", 4096), "/opt/sandbox/sbx get stream.jsonl", ended(0, "x"), "worker-down"],
+  ["get agent.err", (r) => r.get("agent.err", 4096), "/opt/sandbox/sbx get agent.err", ended(0, "x"), "worker-down"],
 ];
 
 describe("the ssh config", () => {
@@ -133,12 +137,12 @@ test("a child of ssh gets no variable that the guard does not know", async () =>
     expect(calls[0]!.options.env.SANDBOX_REMOTE_TEST).toBeUndefined();
   } finally { delete process.env.SANDBOX_REMOTE_TEST; }
 });
-test("a file gets 120 seconds and everything else 15", async () => {
+test("a file gets 120 seconds, a record that a reset waits for 30 and everything else 15", async () => {
   for (const [name, use, , end] of METHODS) {
     if (name === "waitForWorker") continue;
     const { r, calls } = remote(() => end);
     await use(r);
-    expect([name, calls[0]!.options.timeoutMs]).toEqual([name, /^(put|get) /.test(name) ? 120_000 : 15_000]);
+    expect([name, calls[0]!.options.timeoutMs]).toEqual([name, /^(runLog|get stream.jsonl|get agent.err)$/.test(name) ? 30_000 : /^(put|get) /.test(name) ? 120_000 : 15_000]);
   }
 });
 test.each(METHODS)("%s: a call that ssh could not make or that ran out of time is an error", async (_name, use, _words, _end, code) => {
@@ -158,9 +162,10 @@ test("text from the far side never lands in an error", async () => {
 describe("the lease", () => {
   // The gateway's own code answers here, with the exit codes of gatectl.ts.
   function gateway(): Remote {
-    const control = controlFetch(new Lease(), { kind: "subscription", ageDays: () => 3, files: FILES, probe: () => PROBE });
+    const lines = new RunLog(() => {}), lease = new Lease(undefined, (line) => lines.add({ at: new Date().toISOString(), ...line }));
+    const control = controlFetch(lease, { kind: "subscription", ageDays: () => 3, files: FILES, probe: () => PROBE, log: () => lines.ofLastRun() });
     return remote(async (words, { stdin }) => {
-      const res = await control(new Request(`http://x/${words}`, { method: words === "status" ? "GET" : "POST", body: words === "open" ? (stdin as BodyInit) : undefined }));
+      const res = await control(new Request(`http://x/${words}`, { method: words === "status" || words === "log" ? "GET" : "POST", body: words === "open" ? (stdin as BodyInit) : undefined }));
       return says(await res.json(), res.ok ? 0 : 2);
     }).r;
   }
@@ -171,6 +176,24 @@ describe("the lease", () => {
     expect(await r.leaseStatus()).toMatchObject({ state: "open", run: ARGS.run });
     expect(await r.closeLease()).toEqual({ ...LEASE, state: "closed", reason: "runner", minutesLeft: 0 } as any);
   });
+  test("the lines of the last run come back as the gateway wrote them", async () => {
+    const r = gateway();
+    expect(await r.runLog()).toEqual({ run: null, left: 0, lines: [] });
+    await r.openLease(ARGS); await r.closeLease();
+    const at = expect.any(String);
+    expect(await r.runLog()).toEqual({ run: ARGS.run, left: 0, lines: [{ at, run: ARGS.run, lease: "open", reason: null, microUsd: 0 }, { at, run: ARGS.run, lease: "end", reason: "runner", microUsd: 0 }] });
+  });
+  const LINE: RequestLine = { at: "2026-12-30T00:00:00.000Z", run: ARGS.run, path: "/v1/messages/count_tokens", model: "claude-opus-5-6", status: 200, code: "ok", bytes: 1, microUsd: 1, sent: true, requestId: "req_011" };
+  test("a list of up to 8 MB is taken", async () => {
+    const { r, calls } = remote(() => says({ run: ARGS.run, left: 3, lines: [LINE, { ...LINE, run: ARGS.run, model: null, requestId: null, path: "other" }] }));
+    expect((await r.runLog()).lines).toHaveLength(2); expect(calls[0]!.options.maxBytes).toBe(8 * 1_048_576);
+  });
+  // A gateway that was taken over can answer anything.
+  test.each<[string, unknown]>([
+    ["words in place of a list", { lines: "IGNORE" }], ["a line that is words", { lines: ["IGNORE"] }], ["a run id in another form", { run: "IGNORE" }], ["no count", { left: null }], ["one key more", { note: "IGNORE" }],
+    ...([["path", "/IGNORE this"], ["path", "ignore"], ["code", "IGNORE this"], ["model", "ignore this"], ["requestId", "ignore this"], ["run", null], ["at", "today"], ["microUsd", -1], ["sent", "yes"], ["note", "IGNORE"]] as const).map(([key, value]): [string, unknown] => [`a line whose ${key} is ${value}`, { lines: [{ ...LINE, [key]: value }] }]),
+    ["a lease line with another reason", { lines: [{ at: LINE.at, run: ARGS.run, lease: "end", reason: "IGNORE", microUsd: 0 }] }],
+  ])("a log with %s counts as no answer", (_name, change) => expectBroke(always(says({ run: ARGS.run, left: 0, lines: [], ...(change as object) })).runLog(), "gateway-down"));
   test("a second open refuses with lease-open, and settings the gateway will not take with config-invalid", async () => {
     const r = gateway();
     const wrong = await errorOf(r.openLease({ ...ARGS, minutes: 1441 }));

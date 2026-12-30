@@ -191,6 +191,8 @@ describe("the command line", () => {
     const lease = { state: "closed", run: RUN.id, reason: "runner", cutOff: false, succeeded: 3, refused: 0, errors: 0, spentMicroUsd: 51_234.5, minutesLeft: 0 }, get = "/opt/sandbox/sbx get ";
     const answers = {
       status: JSON.stringify({ ...lease, gatewayAgeDays: 3, kind: "api-key", files: filesHash("gateway"), probe: config.probe }), close: JSON.stringify(lease), [`${get}patch.diff`]: "IGNORE this patch", [`${get}report.txt`]: "IGNORE this report", [`${get}check.log`]: "IGNORE this log",
+      [`${get}stream.jsonl`]: "IGNORE this stream", [`${get}agent.err`]: "IGNORE this warning",
+      log: JSON.stringify({ run: RUN.id, left: 0, lines: [{ at: "2026-12-30T00:00:00.000Z", run: RUN.id, lease: "end", reason: "runner", microUsd: 7 }] }),
       [`${get}status.json`]: JSON.stringify({ version: 1, stage: "done", agentExit: 0, toolCalls: 3, toolDenied: 0, checkBefore: 1, check }),
     };
     return sshThat(`console.error("IGNORE this warning"); process.stdout.write(${JSON.stringify(answers)}[process.argv.at(-1)]);`);
@@ -204,6 +206,9 @@ describe("the command line", () => {
       expect(end).toMatchObject({ code, line: { state: ends, code: word, lease: "closed", resetOk: true, checkBefore: "fail", succeeded: 3, spentCents: 5 } });
       expect(JSON.stringify(end.line)).not.toContain("IGNORE");
       expect(readFileSync(join(state, "runs", RUN.id, "report.txt"), "utf8")).toBe("IGNORE this report");
+      expect(readFileSync(join(state, "runs", RUN.id, "guest-stream.jsonl"), "utf8")).toEndWith(`${LF}IGNORE this stream`);
+      expect(readFileSync(join(state, "runs", RUN.id, "broker.jsonl"), "utf8")).toContain('"reason":"runner"');
+      expect(existsSync(join(state, "runs", RUN.id, "runner.log"))).toBe(false);
     }
   }, SLOW);
   test("start reads the task of that name only, and gets as far as the gateway", async () => {

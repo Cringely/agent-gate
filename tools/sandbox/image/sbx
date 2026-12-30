@@ -105,6 +105,10 @@ job() {
 case "${1:-} ${2:-}" in
   "put base.tar" | "put task.json" | "put feedback.txt") install -d -m 700 "$run/in"; cat > "$run/in/$2" ;;
   "get status.json" | "get patch.diff" | "get report.txt" | "get check.log") cat "$out/$2" ;;
+  # What the agent did, for whoever looks into the run later. The runner takes 32 MB. Of a longer one both ends are kept, so that
+  # an agent that writes a lot hides neither how it began nor how it ended. The file can still grow while it is read.
+  "get stream.jsonl" | "get agent.err")
+    if [ "$(stat -c %s "$out/$2")" -le 32000000 ]; then head -c 32000000 "$out/$2"; else head -c 16000000 "$out/$2"; tail -c 16000000 "$out/$2"; fi ;;
   "start ") systemd-run --quiet --unit=sandbox-job --collect /opt/sandbox/sbx job ;;
   "done ") if [ -f "$out/done" ]; then echo yes; else echo no; fi ;;
   "probe ") read -r host port < /opt/sandbox/probe.target; exec /usr/local/bin/bun /opt/sandbox/probe.ts "$host" "$port" ;;

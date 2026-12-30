@@ -37,6 +37,24 @@ test.each([
   [[]],
 ])("sbx refuses %p", (args) => expect(bash("sbx", ...args)).toEqual({ code: 2, out: "", err: "unknown\n" }));
 
+// Without the rest of the worker, on files that a test puts where a job leaves them.
+test.each<[string, (seed: string) => string, (sent: string, whole: string) => void]>([
+  ["a short one whole", () => "one line", (sent, whole) => expect(sent).toBe(whole)], ["an empty one", () => "", (sent) => expect(sent).toBe("")],
+  ["one of 32 MB whole", (seed) => seed.repeat(3_200_000), (sent, whole) => expect(sent === whole).toBe(true)],
+  ["both ends of a longer one", (seed) => `START${seed.repeat(4_000_000)}END`, (sent, whole) => expect(sent === whole.slice(0, 16_000_000) + whole.slice(-16_000_000)).toBe(true)],
+])("sbx sends %s of the agent's two records", (_name, content, check) => {
+  const dir = mkdtempSync(join(tmpdir(), "records-")).replaceAll("\\", "/"), whole = content("0123456789");
+  folders.push(dir);
+  mkdirSync(join(dir, "out"));
+  writeFileSync(join(dir, "sbx"), read("sbx").replace("run=/srv/run ", `run='${dir}' `));
+  for (const name of ["stream.jsonl", "agent.err"]) {
+    expect(bash(join(dir, "sbx").replaceAll("\\", "/"), "get", name)).toMatchObject({ code: 1, out: "" });
+    writeFileSync(join(dir, "out", name), whole);
+    const { code, out } = bash(join(dir, "sbx").replaceAll("\\", "/"), "get", name);
+    expect(code).toBe(0); check(out, whole);
+  }
+});
+
 test("claude.env holds each name once, and a dummy", () => {
   const names = lines("claude.env").map((l) => l.split("=")[0]!);
   expect(names.filter((n, i) => names.indexOf(n) !== i)).toEqual([]);

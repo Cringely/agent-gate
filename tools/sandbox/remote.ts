@@ -3,6 +3,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LeaseStatus, OpenArgs } from "./broker/lease";
+import type { LeaseLine, LogLine, RequestLine, RunLines } from "./broker/log";
 import { isDevice, type ProbeWord } from "./broker/probe";
 import type { CredentialKind, SandboxConfig } from "./config";
 import { SandboxError, SandboxRefusal } from "./errors";
@@ -10,12 +11,15 @@ import { childEnv } from "./guard";
 import { hasShape, isWhole, parseStrict, type Test } from "./json";
 import { runBounded, type ProcEnd } from "./proc";
 
-export type WorkerFile = "status.json" | "patch.diff" | "report.txt" | "check.log";
+export type WorkerFile = "status.json" | "patch.diff" | "report.txt" | "check.log" | RecordName;
+// What only somebody who looks into the run later wants.
+export type RecordName = "stream.jsonl" | "agent.err";
 export interface GatewayStatus extends LeaseStatus { gatewayAgeDays: number; kind: CredentialKind; files: string; probe: { host: string; port: number } }
 export interface Remote {
   openLease(args: OpenArgs): Promise<LeaseStatus>;
   closeLease(): Promise<LeaseStatus>;
   leaseStatus(): Promise<GatewayStatus>;
+  runLog(): Promise<RunLines>;   // the broker's lines about the run of its last lease, whichever that was
   probeGateway(): Promise<ProbeWord>;
   probeWorker(): Promise<ProbeWord>;
   workerFiles(): Promise<string>;   // one hash over the files on image/worker.files, as the machine was built
@@ -29,12 +33,15 @@ export interface Remote {
 const GATEWAY = "sandbox-gateway", WORKER = "sandbox-worker", SBX = "/opt/sandbox/sbx";
 const SMALL_LIMIT_MS = 15_000, FILE_LIMIT_MS = 120_000, WAIT_BETWEEN_TRIES_MS = 1000;
 const SMALL_ANSWER_BYTES = 65_536;
+// A reset waits for these, so they get less time than the files that decide the run.
+const RECORD_LIMIT_MS = 30_000, MAX_LOG_BYTES = 8 * 1_048_576;
 
 const oneOf = (...allowed: readonly unknown[]): Test => (value) => allowed.includes(value);
+const REASONS = ["never-opened", "runner", "deadline", "budget", "failures", "server-tool"];
 const LEASE = {
   state: oneOf("closed", "open"),
   run: (value) => value === null || (typeof value === "string" && /^[0-9a-f]{12}$/.test(value)),
-  reason: oneOf(null, "never-opened", "runner", "deadline", "budget", "failures", "server-tool"),
+  reason: oneOf(null, ...REASONS),
   cutOff: oneOf(true, false),
   succeeded: isWhole, refused: isWhole, errors: isWhole,
   spentMicroUsd: (value) => Number.isFinite(value) && (value as number) >= 0,   // a price can be a fraction of one
@@ -46,6 +53,18 @@ const PROBE = {
 } satisfies Record<keyof GatewayStatus["probe"], Test>;
 // An age below zero means that the gateway's clock is wrong. Taken as it is, it would pass every limit on the age.
 const GATEWAY_STATUS = { ...LEASE, gatewayAgeDays: isWhole, kind: oneOf("api-key", "subscription"), files: (value) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value), probe: (value) => hasShape(value, PROBE) } satisfies Record<keyof GatewayStatus, Test>;
+const matches = (pattern: RegExp): Test => (value) => typeof value === "string" && pattern.test(value);
+const orNull = (test: Test): Test => (value) => value === null || test(value);
+const RUN = matches(/^[0-9a-f]{12}$/), TIME = matches(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+const LEASE_LINE = { at: TIME, run: RUN, lease: oneOf("open", "end"), reason: oneOf(null, ...REASONS), microUsd: isWhole } satisfies Record<keyof LeaseLine, Test>;
+const REQUEST_LINE = {
+  at: TIME, run: RUN, path: matches(/^(other|\/[a-z0-9_\/]{1,60})$/), model: orNull(matches(/^[a-z0-9.-]{1,60}$/)), status: isWhole, code: matches(/^[a-z0-9-]{1,40}$/), bytes: isWhole, microUsd: isWhole,
+  sent: oneOf(true, false), requestId: orNull(matches(/^[A-Za-z0-9_-]{1,100}$/)),
+} satisfies Record<keyof RequestLine, Test>;
+const RUN_LINES = {
+  run: orNull(RUN), left: isWhole,
+  lines: (value) => Array.isArray(value) && value.every((line: LogLine) => hasShape(line, LEASE_LINE) || hasShape(line, REQUEST_LINE)),
+} satisfies Record<keyof RunLines, Test>;
 const PROBE_WORDS = ["answered", "refused", "blocked"] as const satisfies readonly ProbeWord[];
 
 // config.ts refuses the characters that ssh or a shell would read as more than a part of a path, except the backslash on
@@ -94,8 +113,8 @@ export function openRemote(c: SandboxConfig, run: typeof runBounded = runBounded
     new SandboxError(host === GATEWAY ? "gateway-down" : "worker-down", `${words}: no usable answer, ${end.failure ?? `exit ${end.code}`}`);
 
   // broker/gatectl.ts prints one JSON object and ends with 0 when it was done, 2 when it was refused.
-  async function askGateway(word: "open" | "close" | "status" | "probe", shape: Record<string, Test>, args?: OpenArgs): Promise<unknown> {
-    const end = await call(GATEWAY, word, { stdin: args && new TextEncoder().encode(JSON.stringify(args)) });
+  async function askGateway(word: "open" | "close" | "status" | "probe" | "log", shape: Record<string, Test>, args?: OpenArgs, limits: { timeoutMs?: number; maxBytes?: number } = {}): Promise<unknown> {
+    const end = await call(GATEWAY, word, { stdin: args && new TextEncoder().encode(JSON.stringify(args)), ...limits });
     let answer: unknown;
     try { answer = parseStrict(end.stdout); } catch {}
     if (end.code === 0 && hasShape(answer, shape)) return answer;
@@ -120,6 +139,7 @@ export function openRemote(c: SandboxConfig, run: typeof runBounded = runBounded
     openLease: async (args) => (await askGateway("open", LEASE, args)) as LeaseStatus,
     closeLease: async () => (await askGateway("close", LEASE)) as LeaseStatus,
     leaseStatus: async () => (await askGateway("status", GATEWAY_STATUS)) as GatewayStatus,
+    runLog: async () => (await askGateway("log", RUN_LINES, undefined, { timeoutMs: RECORD_LIMIT_MS, maxBytes: MAX_LOG_BYTES })) as RunLines,
     probeGateway: async () => ((await askGateway("probe", { probe: oneOf(...PROBE_WORDS) })) as { probe: ProbeWord }).probe,
     probeWorker: () => askWorker("probe", PROBE_WORDS),
     async workerFiles() {
@@ -143,7 +163,7 @@ export function openRemote(c: SandboxConfig, run: typeof runBounded = runBounded
     startJob: () => tellWorker("start"),
     jobDone: async () => (await askWorker("done", ["yes", "no"])) === "yes",
     async get(name, maxBytes) {
-      const words = `get ${name}`, end = await call(WORKER, `${SBX} ${words}`, { timeoutMs: FILE_LIMIT_MS, maxBytes });
+      const words = `get ${name}`, end = await call(WORKER, `${SBX} ${words}`, { timeoutMs: name === "stream.jsonl" || name === "agent.err" ? RECORD_LIMIT_MS : FILE_LIMIT_MS, maxBytes });
       // 1 is what the worker's script ends with when the file is missing. ssh's own failures end with 255.
       if (end.failure === "output" || end.code === 1) return null;
       if (end.code !== 0) throw broke(WORKER, words, end);

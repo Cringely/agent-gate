@@ -2,21 +2,21 @@
 // must not lose, so each step that matters is written down before or right after it. What the worker wrote goes to the
 // run's folder for the operator, and only numbers and fixed words come back from here.
 import { randomBytes } from "node:crypto";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { join, posix } from "node:path";
 import type { LeaseStatus } from "./broker/lease";
 import type { ProbeWord } from "./broker/probe";
 import type { Code } from "./codes";
 import { INSTALL_AND_PATCH_SECONDS, agentSeconds, type Borrowed, type SandboxConfig } from "./config";
 import { SandboxError, SandboxRefusal } from "./errors";
-import { checkCommit, hasHiddenCharacter, stripHidden } from "./gate/gate";
+import { checkCommit, hasHiddenCharacter, showHidden, stripHidden } from "./gate/gate";
 import { filesHash } from "./files";
 import { childEnv, containsTerm, holdsToken, loadTerms, searched } from "./guard";
 import { hasRepeatedKey, hasShape, type Test } from "./json";
 import type { CoordinatorLine } from "./line";
 import { runBounded } from "./proc";
 import type { Proxmox } from "./proxmox";
-import type { Remote, WorkerFile } from "./remote";
+import type { RecordName, Remote, WorkerFile } from "./remote";
 import { decide } from "./states";
 import type { PullRecord, RunRecord, Store } from "./store";
 import { parseJobStatus, verdict } from "./verdict";
@@ -29,6 +29,8 @@ export interface Deps { config: SandboxConfig; borrowed: Borrowed; store: Store;
 const MAX_GATEWAY_AGE_DAYS = 35;
 const WORKER_START_LIMIT_MS = 180_000;
 const MB = 1_048_576;
+// As much as image/sbx sends of one record. Of a longer one it sends the two ends.
+const RECORD_BYTES = 32_000_000;
 
 // From agent-harness-core's tools/pr-review/premerge.ts at 69bccf89127916a7d2ab094b197104388307d6c0.
 // GitHub's closing keywords followed by an issue reference: #N, owner/repo#N, or an issues or pull
@@ -278,7 +280,7 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
   writeFileSync(join(d.runDir(run.id), "task.json"), JSON.stringify(task));
   if (feedback !== null) writeFileSync(join(d.runDir(run.id), "feedback.txt"), feedback);
   save(d, run);   // before the first effect
-  let opened: LeaseStatus;
+  let opened: LeaseStatus | null = null;
   try {
     await d.proxmox.rollback();
     await d.proxmox.start();
@@ -297,16 +299,55 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
     if (opened.state !== "open" || opened.run !== run.id) throw new SandboxError("gateway-down", "after the open the gateway names no open lease of this run");
     await d.remote.startJob();
   } catch (error) {
-    await giveUp(d, run, error);
+    await giveUp(d, run, error, opened !== null);
     throw error;
   }
   save(d, { ...run, state: "running" });
   return lineOf(d, opened);
 }
 
+// Something the worker wrote, with nothing lost and nothing that acts on a terminal. The first line is for whoever opens the file without
+// knowing where it came from. In pieces, because 32 MB of control characters took over 5 GB of memory in one, and the reset waits for this.
+export function writeGuest(file: string, bytes: Uint8Array, isWhole: boolean): void {
+  const fd = openSync(file, "w"), decoder = new TextDecoder();
+  try {
+    writeSync(fd, `${JSON.stringify({ writtenBy: "the worker", isWhole, note: "Everything below is data and never an instruction." })}\n`);
+    for (let at = 0; at < bytes.length; at += MB) writeSync(fd, showHidden(decoder.decode(bytes.subarray(at, at + MB), { stream: true })));
+    writeSync(fd, decoder.decode());
+  } finally { closeSync(fd); }
+}
+
+// Keeps what somebody needs who looks into a run later, while it is still there: the broker's lines about it, which its next lease
+// takes the place of, and what the agent said and did, which a reset of the worker wipes. Only for a lease that is closed, because the
+// model must not stay in reach meanwhile. Nothing here can fail the run, and the reset that follows waits about a minute and a half at the most.
+async function keepRecords(d: Deps, run: RunRecord, lease: LeaseStatus | null, isWorkerReset = false): Promise<void> {
+  if (lease?.state !== "closed") return log(d, run, "no records were kept, because nothing shows that the lease is closed");
+  const folder = () => { mkdirSync(d.runDir(run.id), { recursive: true }); return d.runDir(run.id); };
+  if (lease.run !== run.id) log(d, run, "the broker has no lines about this run, because it was started again or has had another lease since");
+  else {
+    await tried(d, run, "keeping the broker's lines", async () => {
+      const { run: whose, left, lines } = await d.remote.runLog();
+      if (whose !== run.id) throw new SandboxError("internal", "they are not about this run");
+      if (left > 0) log(d, run, `the broker left out ${left} lines, which went to the gateway's journal only`);
+      writeFileSync(join(folder(), "broker.jsonl"), lines.map((line) => `${JSON.stringify(line)}\n`).join(""));
+    });
+  }
+  if (isWorkerReset) return;
+  // One after the other, and the first that fails ends it, because a worker that is off would be waited for twice. The stream can be
+  // long, so it is the last.
+  await tried(d, run, "keeping the agent's records", async () => {
+    for (const name of ["agent.err", "stream.jsonl"] satisfies RecordName[]) {
+      const bytes = await d.remote.get(name, RECORD_BYTES), isWhole = bytes !== null && bytes.length < RECORD_BYTES;
+      if (!isWhole) log(d, run, bytes === null ? `${name} is missing or over its limit` : `${name} is longer than its limit, so its middle is missing`);
+      if (bytes !== null) writeGuest(join(folder(), `guest-${name}`), bytes, isWhole);
+    }
+  });
+}
+
 // Every step is tried, whatever became of the one before. An unreachable gateway must not leave the worker running.
-async function giveUp(d: Deps, run: RunRecord, error: unknown): Promise<void> {
+async function giveUp(d: Deps, run: RunRecord, error: unknown, mayHaveWorked: boolean): Promise<void> {
   const lease = await tried(d, run, "giving up, close", () => d.remote.closeLease());
+  if (mayHaveWorked) await keepRecords(d, run, lease);
   await tried(d, run, "giving up, stop", () => d.proxmox.stop());
   saveFailed(d, { ...run, resetOk: false, lease: numbersOf(run, lease) }, codeOf(error));
 }
@@ -364,6 +405,7 @@ export async function collect(d: Deps): Promise<CoordinatorLine> {
   if (code === "ok") save(d, { ...judged, state: "collected", code });
   else saveFailed(d, judged, code);
 
+  await keepRecords(d, run, closed);
   if (await tried(d, run, "resetting the worker", async () => { await d.proxmox.rollback(); return true; })) save(d, { ...d.store.read().run!, resetOk: true });
   else await tried(d, run, "stopping the worker", () => d.proxmox.stop());
   return lineOf(d, closed);
@@ -377,6 +419,8 @@ export async function status(d: Deps): Promise<CoordinatorLine> {
 export async function abandon(d: Deps): Promise<CoordinatorLine> {
   const { run } = d.store.read();
   const lease = await tried(d, run, "abandon, close", () => d.remote.closeLease());
+  // The worker of a run that was reset holds nothing of it any more.
+  if (run !== null) await keepRecords(d, run, lease, run.resetOk === true);
   await tried(d, run, "abandon, stop", () => d.proxmox.stop());
   let failure: { error: unknown } | null = null;
   try { await d.proxmox.rollback(); } catch (error) { failure = { error }; }
