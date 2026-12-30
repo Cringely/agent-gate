@@ -34,6 +34,10 @@ type Said = Code | "unexplained";   // "ok", the class of the hit, or a refusal 
 const CLOSING_KEYWORD_RE =
   /(close[sd]?|fix(e[sd])?|resolve[sd]?)[ \t]*:?[ \t]*(?:(?:[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)?#|https?:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/(?:issues|pull)\/)[0-9]+/i;
 
+// The text as the publish tool searches it for names: one plain blank for any white space, wide letters made plain and hidden
+// characters gone.
+const plain = (text: string) => stripHidden(text.normalize("NFKC")).replace(/\s+/g, " ").trim();
+
 const setup = () => new SandboxRefusal("check-setup");
 
 // The names the hooks look for. A file that names nobody is refused, although the hooks take one with only an email.
@@ -78,6 +82,7 @@ export async function runChecks(i: CheckInput): Promise<{ commit: string }> {
   const terms = list.terms.map((term) => stripHidden(term).trim()), termsFile = join(i.gitDir, "sandbox-terms.json"), tools = await hookTools();
   const dir = mkdtempSync(join(tmpdir(), "sandbox-checks-"));
 
+  const now = `@${Math.floor(Date.now() / 1000)} +0000`;
   const envFor = (gitDir: string, index: string) => childEnv(process.env, {
     PATH: tools.path, HOME: i.identityHome, USERPROFILE: i.identityHome,
     // The hooks look for these two as well. Left empty, a hook asks the machine itself.
@@ -85,6 +90,8 @@ export async function runChecks(i: CheckInput): Promise<{ commit: string }> {
     // As Git for Windows starts a hook.
     LC_ALL: "C.UTF-8",
     GIT_DIR: gitDir, GIT_INDEX_FILE: join(dir, index), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0",
+    // In UTC, because a commit shows the time zone of the machine that made it.
+    GIT_AUTHOR_DATE: now, GIT_COMMITTER_DATE: now,
     GIT_AUTHOR_NAME: i.owner.gitName, GIT_AUTHOR_EMAIL: i.owner.gitEmail, GIT_COMMITTER_NAME: i.owner.gitName, GIT_COMMITTER_EMAIL: i.owner.gitEmail,
   });
   type Env = ReturnType<typeof envFor>;
@@ -173,10 +180,11 @@ export async function runChecks(i: CheckInput): Promise<{ commit: string }> {
     refuse(await commitMsg(env, "message", i.title), "attribution");
     refuse(await prePush(env, i.branch, commit, i.parent), "check-setup");
 
-    // No hook sees the body on its way out, and after the push it is too late to find a name in it.
-    refuse(await asMessage(`${i.body}\n${stripHidden(i.body)}`), "check-setup");
-    // The terms and tokens are looked for here without hidden characters in between.
-    for (const text of [i.title, i.body, i.branch]) {
+    // No hook sees the body on its way out, and the hooks saw the title only as it is written. After the push it is too late to
+    // find a name in either.
+    refuse(await asMessage([i.body, stripHidden(i.body), plain(i.title), plain(i.body)].join("\n")), "check-setup");
+    // The terms and tokens are looked for here without hidden characters in between. pre-commit looks for no token in a path.
+    for (const text of [i.title, i.body, i.branch, ...i.paths].flatMap((text) => [text, plain(text)])) {
       if (terms.some((term) => containsTerm(text, term))) throw new SandboxRefusal("term");
       if (holdsToken(text)) throw new SandboxRefusal("secret");
     }

@@ -103,6 +103,8 @@ describe("the commit", () => {
     const { commit } = await runChecks(input);
     const who = `${OWNER.gitName} <${OWNER.gitEmail}>`;
     expect(git(input.gitDir, ["log", "-1", "--format=%an <%ae>|%cn <%ce>|%P|%T|%B", commit])).toBe([who, who, BASE, input.tree, input.title].join("|"));
+    // Without the time zone of the machine. This can fail only where that is not UTC.
+    expect(git(input.gitDir, ["log", "-1", "--format=%ad|%cd", "--date=format:%z", commit])).toBe("+0000|+0000");
   }, LIMIT_MS);
 
   test("a second round is judged against base and stands on the pull request's head", async () => {
@@ -127,6 +129,8 @@ describe("the commit", () => {
 
 describe("what is refused", () => {
   const branch = (text: string) => `sandbox/${text.replace(" ", "-")}-0123456789ab`;
+  // The same letters from the block of full-width forms. The blank stays.
+  const wide = (text: string) => text.replace(/[!-~]/g, (letter) => String.fromCharCode(letter.charCodeAt(0) + 0xfee0));
   // A name whose branch form needs no space.
   const oneWord = () => ({ identityHome: homeWith(JSON.stringify({ names: ["Quagmire"], emails: [] })), termsFile: termsWith({ terms: ["moonflower"] }) });
   const cases: [string, () => Case, string][] = [
@@ -140,6 +144,14 @@ describe("what is refused", () => {
     ["the name in the title", () => ({ title: `docs: thank ${NAME}` }), "identity"],
     ["the name in the body", () => ({ body: `It was missing.${LF}${LF}Thanks to ${NAME.toUpperCase()}.` }), "identity"],
     ["the name in the body, split by a hidden character", () => ({ body: `Thanks to Zebu${ZWSP}lon Quagmire.` }), "identity"],
+    ["the name in the title, with two blanks", () => ({ title: `docs: thank ${NAME.replace(" ", "  ")}` }), "identity"],
+    ["the name in the title, with a no-break space", () => ({ title: `docs: thank ${NAME.replace(" ", String.fromCharCode(0xa0))}` }), "identity"],
+    ["the name in the title, in wide letters", () => ({ title: `docs: thank ${wide(NAME)}` }), "identity"],
+    ["the name in the body, over two lines", () => ({ body: `Thanks to ${NAME.replace(" ", LF)}.` }), "identity"],
+    ["a listed email in the body, in wide letters", () => ({ body: `Ask ${wide(EMAIL)}.` }), "identity"],
+    ["a term in the title, with two blanks", () => ({ title: `docs: the ${TERM.replace(" ", "  ")}` }), "term"],
+    ["a term in the body, over two lines", () => ({ body: `For the ${TERM.replace(" ", LF)}.` }), "term"],
+    ["a token in a path", () => ({ files: { [`docs/${TOKEN}.md`]: `x${LF}` } }), "secret"],
     ["a listed email in the body", () => ({ body: `Ask ${EMAIL}.` }), "identity"],
     ["a term in a file", () => ({ files: { "docs/a.md": `the ${SECOND_TERM}${LF}` } }), "term"],
     ["a term in the title", () => ({ title: `docs: the ${TERM}` }), "term"],

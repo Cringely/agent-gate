@@ -405,3 +405,12 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: a pattern for addresses with a dot in the domain, which misses `root@example` and would have to tell a version from a domain. Comparing with the address of the claude CLI's account, because the runner would then read that account's file.
 - Rejected: the same rule for the reason and the command. That text goes out only through the publish tool, which refuses first.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: what else is looked for before the push (agent-harness-core #236)
+
+- Choice: `pre-push` also searches a plain copy of the title and the text, with single blanks, plain letters and no hidden characters. This closes what the entry above accepts, and it needs no second reader of the operator's list, because the hook does the search.
+- Choice: `publish` refuses with `check-setup` while a `.netrc` or `_netrc` lies in the home folder, or when git would send `origin` to another address than the target's. A test showed that git pushes with the login from such a file and never asks the runner's helper.
+- Accepted: a `.netrc` that names other hosts only refuses as well, because reading it right would take a parser of its own.
+- Choice: the commit's time is in UTC, so that a public commit does not show the time zone of the operator's machine.
+- Rejected: a git without the user's settings, because a proxy or a certificate of the network stands there. A home folder of its own for the push, because `pre-push` finds the list of names in the real one.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
