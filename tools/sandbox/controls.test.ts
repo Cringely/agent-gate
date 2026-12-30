@@ -1,5 +1,6 @@
 // Holds docs/security-controls.md to the files: every path in it exists, and no control has lost its row.
-// Whether a row still tells the truth stays with the reader. Also holds that this folder has an owner.
+// Whether a row still tells the truth stays with the reader. Also holds that this folder has an owner,
+// and two passages of this folder's README that somebody acts on: who allows a rebuild, and where the GitHub token lies.
 // After test/security-controls.test.ts in agent-harness-core.
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
@@ -8,6 +9,7 @@ import { join } from "node:path";
 const ROOT = join(import.meta.dir, "../..");
 const lines = (file: string) => readFileSync(join(ROOT, file), "utf8").split(/\r?\n/).filter((line) => line.trim() !== "");
 
+const readme = readFileSync(join(ROOT, "tools/sandbox/README.md"), "utf8");
 const PATHS = /^`[^`]+`(, `[^`]+`)*$/;
 // With its blank lines, because GitHub ends the table at the first one and shows the rest as text.
 const register = readFileSync(join(ROOT, "docs/security-controls.md"), "utf8").trimEnd().split(/\r?\n/);
@@ -40,4 +42,17 @@ test("the sandbox's own folder has a code owner, and no other line speaks about 
   const entries = lines(".github/CODEOWNERS").filter((line) => !line.startsWith("#")).map((line) => line.trim().split(/\s+/));
   const own = "/tools/sandbox/";
   expect(entries.filter(([pattern]) => !/^\/[A-Za-z0-9._/-]+$/.test(pattern!) || own.startsWith(pattern!) || pattern!.startsWith(own))).toEqual([[own, "@Cringely"]]);
+});
+
+// An agent that coordinates reads this before it destroys a machine, so the text may not claim an OK that nobody gave.
+test("a rebuild waits for the operator's OK", () => {
+  const list = readme.slice(readme.indexOf("## The rebuild list"), readme.indexOf("## Run a task"));
+  expect(list).toContain("Ask for the operator's OK first");
+});
+// Whoever revokes after a break-in goes by this row. The publish tool asks gh for the same token, and pre-push gets it from git push.
+test("the README names every program that is given the GitHub token", () => {
+  const row = readme.split(/\r?\n/).filter((line) => line.startsWith("| GitHub token "));
+  expect(row).toHaveLength(1);
+  const where = row[0]!.split(" | ")[1]!;
+  expect(["`git push`", "`pre-push`", "publish tool"].filter((name) => !where.includes(name))).toEqual([]);
 });
