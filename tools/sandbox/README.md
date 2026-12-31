@@ -102,11 +102,17 @@ Do this before any machine is built again, because a rebuild and a reset wipe wh
    <ssh program> -F <stateDir>/ssh_config sandbox-gateway log > <file>
    ```
 
-3. When the gateway itself is not under suspicion, log in to it as `root` and run `journalctl --sync`, because a hard stop can lose the journal's last minutes.
+3. When the gateway itself is not under suspicion, log in to it as `root` and run `journalctl --sync`, because a hard stop can lose the journal's last minutes. For the same reason run `sync` on the worker, because the agent's own records lie only there:
+
+   ```bash
+   <ssh program> -F <stateDir>/ssh_config sandbox-worker sync
+   ```
+
+   What a suspected worker answers proves nothing, so go on either way.
 4. Stop both machines, the third step above.
 5. Run none of `abandon`, `collect`, `start` and `publish`. The first three reset the worker, and the last one would publish the change of the run that is under suspicion.
-6. Revoke the credentials. The model credential always, because it lies on the gateway. When the workstation or the Proxmox host may be affected, also the GitHub token, the runner's token on the host, both SSH keys and what opens the password manager.
-7. Keep both disks. Neither destroy a machine nor roll it back before they are copied. A backup by Proxmox leaves them out, because the build sets `backup=0`. The gateway's journal should be on its disk, as Ubuntu keeps it, which nobody has looked at on a gateway yet. `runs/` in `stateDir` has what was fetched from earlier runs.
+6. Revoke the credentials. The model credential always, because it lies on the gateway. When the workstation or the Proxmox host may be affected, also the GitHub token, the runner's token on the host, both SSH keys and what opens the password manager. The two SSH keys open nothing on the machines while these are off, so do not start one to take a key out. The rebuild brings new ones when it gets new key files.
+7. Keep both disks. Neither destroy a machine nor roll it back before they are copied. Put the copies into files on another machine or outside every Proxmox storage, never into a volume with the number of one of the two machines, because the destroy command under "The host scripts" deletes every disk with that number. A backup by Proxmox leaves the disks out, because the build sets `backup=0`. The gateway's journal should be on its disk, as Ubuntu keeps it, which nobody has looked at on a gateway yet. `runs/` in `stateDir` has what was fetched from earlier runs.
 8. Tell the providers whose terms ask for it.
 
 Whoever looks into it reads files that a hostile agent may have written. An agent that does so may hold no login.
