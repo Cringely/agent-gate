@@ -218,12 +218,37 @@ test("packages come only from lists with a good signature, and what is not neede
 test("the job's files are put in place, and a probe that does not work stops the build", () => {
   const dir = mkdtempSync(join(tmpdir(), "job-")).replaceAll("\\", "/");
   folders.push(dir);
-  const job = (setup = "") => call(`opt='${dir}/sandbox' GATEWAY_SBX_IP=192.0.2.1; ${setup} install_job; echo done`);
+  const job = (setup = "") => call(`opt='${dir}/sandbox' GATEWAY_SBX_IP=192.0.2.1 BROKER_PORT=8080; ${setup} install_job; echo done`);
   expect(job()).toEqual({ code: 0, out: "done\n", err: "" });
   expect(readdirSync(`${dir}/sandbox`).sort()).toEqual(["claude.args", "files.sha256", "preamble.txt", "probe.target", "probe.ts", "sbx"]);
-  expect(readFileSync(`${dir}/sandbox/probe.target`, "utf8")).toBe("192.0.2.1 22\n");
+  expect(readFileSync(`${dir}/sandbox/probe.target`, "utf8")).toBe("192.0.2.1 8080\n");
   expect(readFileSync(`${dir}/sandbox/files.sha256`, "utf8")).toBe(`${filesHash("worker")}\n`);
   expect(job("bun() { echo answered; };")).toEqual({ code: 1, out: "", err: "STOP probe.ts does not work\n" });
+});
+
+// sbx with the machine's own folders moved, and a stand-in for bun or curl.
+function askSbx(words: string, setup: string) {
+  const dir = mkdtempSync(join(tmpdir(), "sbx-")).replaceAll("\\", "/");
+  folders.push(dir);
+  writeFileSync(join(dir, "probe.target"), "127.0.0.1 1\n"); writeFileSync(join(dir, "sbx"), read("sbx").replaceAll("/opt/sandbox/", `${dir}/`).replace("exec /usr/local/bin/bun", "bun"));
+  return bash("-c", `${setup}; set -- ${words}; . '${dir}/sbx'`);
+}
+test("a probe calls the broker from a source port that the worker's firewall file does not let out", () => {
+  const { out } = askSbx("probe", `curl() { echo "$*" >&2; printf '0.000000'; return 28; }`), { err } = askSbx("probe", `curl() { echo "$*" >&2; return 28; }`);
+  expect(out).toBe("blocked\n"); expect(err).toContain("--local-port 1023 http://127.0.0.1:1/");
+  const [, from] = readFileSync(join(sandbox, "host/worker.fw.tmpl"), "utf8").match(/^OUT ACCEPT .* -sport ([0-9]+):65535$/m)!;
+  expect(Number(from)).toBeGreaterThan(1023);
+  expect(askSbx("probe broker", `bun() { echo "$*"; }`).out).toEndWith("/probe.ts 127.0.0.1 1\n");
+  expect(askSbx("probe other", "true")).toEqual({ code: 2, out: "", err: "unknown\n" });
+});
+// curl's exit code alone does not say it: 28 stands also for a connection that was made and then gave no answer in time.
+test.each([
+  ["no connection before the limit", "0.000000", 28, "blocked"], ["a connection that is refused", "0.000000", 7, "refused"], ["an answer", "0.000412", 0, "answered"],
+  ["a connection without an answer", "0.000412", 28, "answered"], ["a connection that is cut", "0.000412", 56, "answered"],
+  ["a source port that is taken", "0.000000", 45, null], ["no curl", "", 127, null], ["a curl that says nothing", "", 0, null],
+])("a probe with %s", (_what, connected, exit, word) => {
+  const run = askSbx("probe", `curl() { printf '${connected}'; return ${exit}; }`);
+  if (word === null) { expect(run.code).not.toBe(0); expect(run.out).toBe(""); } else expect(run).toEqual({ code: 0, out: `${word}\n`, err: "" });
 });
 
 // The functions of worker-setup.sh, called the way the script calls them. CI has jq. Git Bash does not.

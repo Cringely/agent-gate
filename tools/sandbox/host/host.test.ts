@@ -149,9 +149,10 @@ test("the gateway reaches the resolver, the provider and the worker's SSH, and n
     "IN DROP",
   ]);
 });
+// The gateway's rule for the broker names no source port, and this one does. The worker's probe rests on that difference.
 test("the worker reaches the broker only, and drops what the policy would let through", () => {
   expect(section("worker.fw", "RULES")).toEqual([
-    `OUT ACCEPT -i net0 -source ${VALUES.WORKER_IP} -dest ${VALUES.GATEWAY_SBX_IP} -p tcp -dport ${VALUES.BROKER_PORT}`,
+    `OUT ACCEPT -i net0 -source ${VALUES.WORKER_IP} -dest ${VALUES.GATEWAY_SBX_IP} -p tcp -dport ${VALUES.BROKER_PORT} -sport 1024:65535`,
     `IN ACCEPT -i net0 -source ${VALUES.GATEWAY_SBX_IP} -p tcp -dport 22`,
     "OUT DROP",
     "IN DROP",

@@ -33,6 +33,7 @@ OUT ACCEPT -i net0 -source @GATEWAY_HOME_IP@ -dest @RESOLVER@ -p tcp -dport 53
 OUT ACCEPT -i net0 -source @GATEWAY_HOME_IP@ -dest 160.79.104.0/23 -p tcp -dport 443
 OUT ACCEPT -i net0 -source @GATEWAY_HOME_IP@ -dest 153.61.224.0/22 -p tcp -dport 443
 IN ACCEPT -i net0 -source @WORKSTATION@ -p tcp -dport 22
+# From any source port, or the worker's probe would be silent without the worker's own filter. See worker.fw.
 IN ACCEPT -i net1 -source @WORKER_IP@ -p tcp -dport @BROKER_PORT@
 OUT ACCEPT -i net1 -dest @WORKER_IP@ -p tcp -dport 22
 # The policy alone would let some ICMP through.

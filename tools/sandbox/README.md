@@ -27,7 +27,7 @@ What is here now:
 
 `worker-setup.sh <api-key | subscription>` turns a fresh Ubuntu 24.04 machine into the worker and shuts it down. Its first lines say which three files to put beside it. Make `harness.tar` on the workstation from a clean clone of agent-harness-core with `git archive --output=harness.tar <full commit id>`, run `sha256sum harness.tar` there and put the hash into `worker.env` as `HARNESS_SHA256`. The build stops when the file on the machine has another one. It checks every download against `pins.env`, and stops when the processor offers virtualization or lacks AVX2. The pinned git is the one the pinned Ubuntu image holds, so a new image can need a new git pin.
 
-`sbx` is the only thing the runner calls on the worker: `put`, `start`, `done`, `get`, `probe` and `files`. A job runs the task's check on the untouched files, installs the harness, runs the agent as one user, takes the patch, puts the check files back and runs the check as another user.
+`sbx` is the only thing the runner calls on the worker: `put`, `start`, `done`, `get`, `probe`, `probe broker` and `files`. A job runs the task's check on the untouched files, installs the harness, runs the agent as one user, takes the patch, puts the check files back and runs the check as another user.
 
 `image/job.test.ts` runs whole jobs with a stand-in for Claude Code. It adds users and writes to system folders, so it runs only on a GitHub runner, or as root with `SANDBOX_JOB_TEST=1` on a Linux machine you can throw away.
 
@@ -165,6 +165,8 @@ One JSON file in the operator's private folder, outside every checkout. Copy `co
 
 `probe` is the home device that `start` calls, as an IPv4 address and a port, to show that it is on, once before the worker is touched and again right before the gateway's probe. If it does not answer, `start` refuses with `probe-target`, and the second time the run counts as failed. The gateway calls its own `PROBE_HOST` and `PROBE_PORT` from its `gateway.env`, and both have to be the same, or `start` refuses with `config-invalid`. Neither side takes a name, because each could find another device under it, nor an address of this machine itself, of a group or of everybody. The device has to stand in the home network itself, because a router on the way could be what stops the gateway's call. `render.ts` and the gateway's setup refuse another one, and the gateway, the workstation and the network's first and last address as well. The runner's config is only held against what the gateway says. A gateway that holds such a host gives no status, and `start` refuses with `gateway-down`. When the device is replaced, change `gateway.env` and build the gateway again, and change `probe`.
 
+`start` also refuses with `probe-target` when the worker does not reach the broker. `runner.log` says so then. `GATEWAY_SBX_IP` and `BROKER_PORT` have to be the same in `host.env`, `gateway.env` and `worker.env`.
+
 The git identity, the pinned clone, the term list, the diff limit, the required checks and the reviewer's bot id are not in it. They are read from `config.json` in `publishHome`, which belongs to the publish tool, and from the hub config that file names.
 
 ## The runner's store
@@ -248,6 +250,14 @@ To undo it, give the same command the old types alone. Do that only when both ma
 They print `OK` or `STOP` and no name or address of the host, except that `preflight.sh` gives the numbers of guests to restart and `api-token.sh` ends with the token's rights. What Proxmox itself printed is in `host.log` in that folder. `host-watch.sh` compares the machines' firewall files, the host's own rule and the machines' settings in Proxmox with the rendered ones, so a change has to be made in both places. A change to a finished machine on Proxmox's web page, one to its cards, memory or processor for example, stops both machines within a minute or two. Only notes and tags are free. Nothing but the two machines may be attached to the sandbox bridge. After a render with another machine number or bridge, run `net-down.sh` and `net-up.sh` again. `vm-finish.sh` refuses a worker that it finished before, so to change one, destroy it and build it again.
 
 When something is wrong, the watch stops the machines first and then mails root, so they stop whether or not the mail arrives. The mail may well not arrive, because many home providers block port 25. Prove it before the first run: `POOL_LIMIT=0 bash host-watch.sh` on the host sends the mail about the disk pool, and says STOP for it. It is a full look apart from that, so it stops the machines if the sandbox is not closed off. That the host took the mail does not mean that it left the host, so look for it where you read it. The same text goes out at most once an hour, so run a plain `host-watch.sh` between two tries. A full disk pool stops no machine and is only mailed, so without the mail nobody hears of it. When the mail does not get out, Proxmox can carry it: `proxmox-mail-forward` hands root's mail to Proxmox's own notifications when `/root/.forward` names it, and a matcher on the type `system-mail` picks it out for the target you want. Postfix needs its alias index for that. Run `newaliases` once, or nothing arrives. This way was seen to work on a real host.
+
+Before the first run, see once that the worker's probe notices a missing filter. The probe calls the broker from source port 1023, and only the worker's firewall file stops that. This opens nothing but that one source port:
+
+1. With both machines finished, the gateway running and the timer on, run `qm start <number of the worker>` on the host and then `bash /root/sandbox/host-watch.sh timer-off`.
+2. In `/etc/pve/firewall/<number of the worker>.fw` delete ` -sport 1024:65535`, and wait half a minute.
+3. On the workstation run `<ssh program> -F <stateDir>/ssh_config sandbox-worker '/opt/sandbox/sbx probe'`. It has to say `answered`. When it says `blocked`, the probe shows nothing on this host, so start no run.
+4. On the host run `cp /root/sandbox/worker.fw /etc/pve/firewall/<number of the worker>.fw`, wait half a minute and ask again. Now it has to say `blocked`.
+5. Run `qm stop <number of the worker>` and `bash /root/sandbox/host-watch.sh timer-on`.
 
 To destroy a finished machine, run these as root on the host. Check the number first, because the last line deletes every disk with it on every storage, along with the firewall file and all rights to the machine:
 

@@ -56,6 +56,7 @@ const METHODS: [string, (r: Remote) => Promise<unknown>, string, ProcEnd, "gatew
   ["runLog", (r) => r.runLog(), "log", says({ run: ARGS.run, left: 0, lines: [] }), "gateway-down"],
   ["probeGateway", (r) => r.probeGateway(), "probe", says({ probe: "blocked" }), "gateway-down"],
   ["probeWorker", (r) => r.probeWorker(), "/opt/sandbox/sbx probe", ended(0, `blocked${LF}`), "worker-down"],
+  ["probeBroker", (r) => r.probeBroker(), "/opt/sandbox/sbx probe broker", ended(0, `answered${LF}`), "worker-down"],
   ["workerFiles", (r) => r.workerFiles(), "/opt/sandbox/sbx files", ended(0, FILES + LF), "worker-down"],
   ["waitForWorker", (r) => r.waitForWorker(100), "/opt/sandbox/sbx done", ended(0, `no${LF}`), "worker-down"],
   ["put base.tar", (r) => r.put("base.tar", bytes("x")), "/opt/sandbox/sbx put base.tar", ended(0), "worker-down"],

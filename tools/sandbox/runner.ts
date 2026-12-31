@@ -307,6 +307,12 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
       log(d, run, "the worker was built from other files than this checkout holds, so build it again");
       throw new SandboxRefusal("tool-stale");
     }
+    // First, because the worker's probe calls the same address and port, and where nobody answers it would be silent without any firewall.
+    step = "the worker's call of the broker";
+    if ((await d.remote.probeBroker()) !== "answered") {
+      log(d, run, "the worker gets no answer from the broker, so compare GATEWAY_SBX_IP and BROKER_PORT in host.env, gateway.env and worker.env");
+      throw new SandboxRefusal("probe-target");
+    }
     // Two firewalls stand behind the two probes, so the log says which one.
     step = "the worker's probe";
     if ((await d.remote.probeWorker()) !== "blocked") throw new SandboxRefusal("probe-answered");
