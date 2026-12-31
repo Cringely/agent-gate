@@ -459,7 +459,7 @@ describe("a later round", () => {
     expect(run()).toMatchObject({ state: "running", pr: 7, base, onto: head, branch });
     expect(run().id).not.toBe("0123456789ab");
     expect(order.slice(-5)).toEqual(["put base.tar", "put task.json", "put feedback.txt", "openLease", "startJob"]);
-    expect(seen).toEqual([[7, head]]);
+    expect(seen).toEqual([[{ pr: 7, branch, head }]]);
     expect(listTar(remote.sent.get("base.tar")!)).toEqual([".gitattributes", "docs/a.md", "docs/first round.md", "test/example.test.ts"]);
     expect(new TextDecoder().decode(remote.sent.get("feedback.txt"))).toBe("feedback"); expect(readFileSync(inRunFolder("feedback.txt"), "utf8")).toBe("feedback");
   });
@@ -557,6 +557,17 @@ describe("the repository a run starts from", () => {
     expect(env.includes("GIT_TERMINAL_PROMPT=0")).toBe(true); expect(env.includes(token)).toBe(false);
   });
   test("a branch that is not there refuses", () => refuses(openRepo(folder(), shared.dir).export("sandbox/absent"), "head-mismatch"));
+  test("a fetch of the default branch that fails here is an error and no missing branch, although the remote answers", async () => {
+    const at = folder(), refs = join(at, "repo.git", "refs", "remotes", "origin");
+    mkdirSync(refs, { recursive: true }); writeFileSync(join(refs, "HEAD.lock"), "");
+    const error = await errorOf(openRepo(at, shared.dir).export(null));
+    expect(error).toBeInstanceOf(SandboxError); expect(error.detail).toBe("git fetch: exit 1");
+  });
+  test("a branch that was deleted refuses although another one ends in its whole name", async () => {
+    const dir = folder(), branch = "sandbox/harness-123-0123456789ab";
+    git(dir, "init", "-q", "-b", "master"); commit(dir, { "docs/a.md": "one" }); git(dir, "update-ref", `refs/heads/x/refs/heads/${branch}`, "HEAD");
+    await refuses(openRepo(folder(), dir).export(branch), "head-mismatch");
+  });
   test("a remote that is not there is an error, whatever the branch", async () => {
     for (const [address, branch] of [[join(ROOT, "absent"), null], [join(ROOT, "absent"), "sandbox/absent"]] as const) {
       const error = await errorOf(openRepo(folder(), address).export(branch));

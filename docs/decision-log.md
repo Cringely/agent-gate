@@ -449,6 +449,27 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: a home folder of its own for the push, because `pre-push` finds the list of names in the real one.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
 
+## 2026-12-29: a pull request that is closed takes no other round (agent-harness-core #236)
+
+- Choice: `start` and `publish` refuse with `unknown-pr` when the pull request is closed or merged, and no new one is opened in its place. A branch that was deleted refuses with `head-mismatch` and is not made again.
+- Rejected: a code of its own for each, because the list of codes is fixed and these two say what is wrong: the number names no pull request that takes a round, and the branch does not stand where the runner left it.
+- The two refusals and their codes, above this line. Drafted by: worker agent. Decided by: coordinator for the refusals, worker agent for the codes, both as reversible defaults the operator may overturn.
+- Choice: both are read before the worker is reset, together with the feedback. A GitHub that does not answer then costs no failed run.
+- Choice: a later push names the commit it expects on the branch, with `--force-with-lease`. A plain push makes a branch again that was deleted after the last look. The new commit always stands on the expected one, so nothing can be overwritten.
+- Choice: the number of a pull request goes into the run as soon as `publish` sees it. A repeat of a first round then opens no second one after the first was closed.
+- The three choices after them: when both are read, the commit a later push expects, and the number in the run. Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: how the feedback for a later round is read (agent-harness-core #236)
+
+- Choice: the runner asks for the workflow runs of the commit, their jobs and the log of each failed job, one page at a time. A listing ends at its own count or at an empty page, and anything else is an error, also a count that changes between two pages.
+- Choice: the log of a canceled job is sent too when the failed ones leave a place among the twenty, because GitHub may report a job over its time limit as canceled. That was not checked against a real answer. The text also counts how the workflow runs ended or that they have not, so a commit without a failed job does not read as a good one.
+- Rejected: `gh run view --log-failed`, which gives only the failed steps but keeps the logs in a cache on the workstation. `gh api --paginate` with a filter, because no test here could run what gh does with either.
+- Choice: a log that is too long or gone is named in the text and does not stop the round. Otherwise one noisy test could end every later round of a pull request.
+- Choice: a long text loses its beginning. A job's failure is near the end of its log, and the newest review stands last. The reviews on earlier commits are in it too, with a word about which they are, as far as the limit leaves room.
+- Accepted: the whole log of a failed job is sent, also the steps that passed.
+- Choice: a required check that has not reported reads as `pending`, and with several results under one name a failure counts first. A list without the missing name would read as if all was well.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
 ## 2026-12-30: start looks for listed names as well (agent-harness-core #236)
 
 - Choice: `start` has the hooks search every text of the task for the operator's names and emails before the target repository is fetched, and refuses with `task-invalid`. This replaces what the entry on the term list rejected.
@@ -468,28 +489,7 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: `start --pr` refuses with `usage` before anything is read as long as nothing reads the feedback of a pull request. It used to fail after the reset and count as a failed run.
 - Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
 
-## 2026-12-29: a pull request that is closed takes no other round (agent-harness-core #236)
-
-- Choice: `start` and `publish` refuse with `unknown-pr` when the pull request is closed or merged, and no new one is opened in its place. A branch that was deleted refuses with `head-mismatch` and is not made again.
-- Rejected: a code of its own for each, because the list of codes is fixed and these two say what is wrong: the number names no pull request that takes a round, and the branch does not stand where the runner left it.
-- Drafted by: worker agent. Decided by: coordinator for the refusals, worker agent for the codes, both as reversible defaults the operator may overturn.
-- Choice: both are read before the worker is reset, together with the feedback. A GitHub that does not answer then costs no failed run.
-- Choice: a later push names the commit it expects on the branch, with `--force-with-lease`. A plain push makes a branch again that was deleted after the last look. The new commit always stands on the expected one, so nothing can be overwritten.
-- Choice: the number of a pull request goes into the run as soon as `publish` sees it. A repeat of a first round then opens no second one after the first was closed.
-- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
-
-## 2026-12-29: how the feedback for a later round is read (agent-harness-core #236)
-
-- Choice: the runner asks for the workflow runs of the commit, their jobs and the log of each failed job, one page at a time. A listing ends at its own count or at an empty page, and anything else is an error, also a count that changes between two pages.
-- Choice: the log of a canceled job is sent too when the failed ones leave a place among the twenty, because GitHub may report a job over its time limit as canceled. That was not checked against a real answer. The text also counts how the workflow runs ended or that they have not, so a commit without a failed job does not read as a good one.
-- Rejected: `gh run view --log-failed`, which gives only the failed steps but keeps the logs in a cache on the workstation. `gh api --paginate` with a filter, because no test here could run what gh does with either.
-- Choice: a log that is too long or gone is named in the text and does not stop the round. Otherwise one noisy test could end every later round of a pull request.
-- Choice: a long text loses its beginning. A job's failure is near the end of its log, and the newest review stands last. The reviews on earlier commits are in it too, with a word about which they are, as far as the limit leaves room.
-- Accepted: the whole log of a failed job is sent, also the steps that passed.
-- Choice: a required check that has not reported reads as `pending`, and with several results under one name a failure counts first. A list without the missing name would read as if all was well.
-- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
-
-## 2026-12-29: the feedback of a later round is at most 300 KB (agent-harness-core #236)
+## 2026-12-30: the feedback of a later round is at most 300 KB (agent-harness-core #236)
 
 - Choice: the whole text keeps its last 300,000 bytes. One log still keeps 200,000. The limit was 1 MB.
 - Why: all of it goes into the agent's first prompt. The beta value for a context of a million tokens is not allowed, so three failed jobs with long logs could give a prompt that the model cannot read. Every later round on that pull request would then have failed in the same way.
@@ -497,14 +497,14 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: a smaller limit for each log, because one failed job is the usual case and the end of its log is what the agent needs.
 - Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
 
-## 2026-12-29: what a later round says about the check before it (agent-harness-core #236)
+## 2026-12-30: what a later round says about the check before it (agent-harness-core #236)
 
 - Choice: in a later round the text of the pull request says that the check before the round ran on the pull request's last commit. A first round still says "Before the change".
 - Why: a later round starts from that commit and not from the base. The check normally passes there, so the text of the whole change claimed that its check had passed all along.
 - Rejected: keeping the answer of the first round, because the store holds no field for it and the text is about the last run. Running the check on the base in every round, because that costs up to one more check limit out of the lease.
 - Drafted by: coordinator. Decided by: coordinator for the outcome, worker agent for the wording, as reversible defaults the operator may overturn.
 
-## 2026-12-29: a pull request or a repository that moved (agent-harness-core #236)
+## 2026-12-30: a pull request or a repository that moved (agent-harness-core #236)
 
 - Choice: `start --pr` refuses with `unknown-pr` when the pull request no longer goes to the default branch, or when it or its branch lies in another repository than the config's. The run would be paid for before `publish` finds the first, and nothing found the second.
 - Why: GitHub answers a question about a repository that was renamed or given away with the one that it is now, so the feedback of another project could have come back, and git's push would have followed too.
@@ -512,7 +512,7 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: asking for the repository's numeric id once and keeping it, because the config and the files it borrows from name it by its name.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
 
-## 2026-12-29: what the worker reads as the reviewer's word (agent-harness-core #236)
+## 2026-12-30: what the worker reads as the reviewer's word (agent-harness-core #236)
 
 - Choice: each line of a log, a review or a comment in the feedback gets `| ` in front, and the first line of the text says so. The author of a review is told by number, but a log could print the heading of a review, and the worker's own code writes that log.
 - Rejected: a random word in each heading, because the agent would have to compare words, and a mark in front of each line is plain to see. Leaving the logs out, because a failed job's log is the most useful part.
@@ -534,9 +534,38 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: a run of CodeQL's default setup counts when its branch reads `refs/pull/<n>/head` with the number of this pull request. GitHub's API gave that form, with the repository itself as the run's own, for this repository and for agent-harness-core on 2026-12-30.
 - Not seen: what the API gives for the CodeQL run of a pull request from a fork.
 - Choice: a review or comment without a readable author, text or commit is an error. It used to be left out, and the text could then say that the reviewer wrote nothing. An author that is null is an account that is gone and is left out.
-- Rejected: the same filter for `status --pr`, because a check does not name its branch, and a stranger's result can only make it look worse.
 - Accepted: enough reviews or comments of strangers stop the later rounds of a pull request, because a list has to be read whole before anybody's words in it count. Closing it and starting without `--pr` is the way out.
 - Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-31: a listing that changes while it is read (agent-harness-core #236)
+
+- Choice: when a listing had entries on more than one page, the first page is read once more at the end. Another count, another entry or another order there is an error. A check that is run again takes the old one off the list and puts a new one on it, so the count stayed, and the old success stood for a check that was still running.
+- Accepted: a change that the first page does not show is not seen, such as a comment further back that is deleted.
+- Rejected: reading the whole list twice, because a list can have ten pages, and a change after the second look would still be missed.
+- Choice: every sign that can end a line does so in quoted text, and each piece gets its mark. They were taken out before, which kept a heading behind one from standing alone and glued two lines together.
+- Choice: the word for how a run ended comes from a fixed list, and any other one reads as "ended in another way".
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-31: whose checks `status --pr` shows (agent-harness-core #236)
+
+- Choice: a check counts for a required name only when its suite is that of a workflow run of this pull request, told as for the feedback. GitHub names the suite in both answers. A name without such a check is `pending`, also when another pull request at the same commit has reported it. This replaces the choice to take every check of the commit, because a check names no branch.
+- Choice: a required name that only an app without a workflow run reported is `other`, whatever it says. Nothing in the answer tells which pull request it is about. The check that CodeQL's app adds beside its run is one of these, so it cannot be a required name that ever reads as a success here.
+- Choice: `others` leaves out the checks of another pull request's workflow runs. Those of an app without a run are still counted.
+- Rejected: only the names from the feedback's runs, because the list of runs does not say how a single check ended.
+- Accepted: one more question to GitHub for each `status --pr`.
+- Choice: `start` and `status` refuse with `head-mismatch` when GitHub names another branch for the pull request than the one on file.
+- Choice: `start --pr` runs again, because the feedback is read now. This replaces the refusal with `usage` in the entry on what ends a run at publish.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-31: the token for reads of a later round (agent-harness-core #236)
+
+- Choice: `start --pr` and `status --pr` read from GitHub with the token of the publish account.
+- Why: GitHub refuses a job's log without a login, also in a public repository (403, seen 2026-12-31). Any program that runs as the operator can already get that token from gh, as the runner itself does, so a second token beside it would protect very little.
+- The token goes to each gh that is started for a question as a variable of that one child, and never to the worker or an agent.
+- Rejected: a read-only token of its own, because it has to be made, kept and replaced, and it leaves the first one where it is.
+- Accepted: a flaw in gh itself, met while it reads an answer that a stranger wrote, would meet a token that can push.
+- Looked at again when the runner moves to a machine or an account without that login.
+- Drafted by: coordinator. Decided by: operator.
 
 ## 2026-12-30: what a run leaves for a later look (agent-harness-core #236)
 
