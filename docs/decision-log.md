@@ -620,11 +620,13 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: the builds delete the files that were put beside their scripts, and refuse a key file with a comment. Every run starts from the same snapshot, so a name in it could be read in each of them and leave in a patch in a form that no search finds.
 - Why both: a deleted file can stay in free blocks of the disk, and root can read those.
 - Rejected: cutting the comment off without a word, as before, because the file itself still holds it.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
 
 ## 2026-12-31: a run whose lease the broker no longer knows (agent-harness-core #236)
 
 - Choice: `collect` fails such a run with a code of its own, `lease-lost`, and the printed line has `null` for the calls and the cost. The broker keeps a lease in memory only, so a restart during a run loses both. Before, the line said `no-model-call` and zero cents, although up to the whole budget may have been spent.
 - Rejected: `gateway-down`, because that code asks for a repeat, and here a repeat finds nothing. `null` with the old code, because `no-model-call` says that nothing was called.
+- This departs from the entries above that rejected a new code because the list of codes is fixed. In those cases a code on the list told the reader what was wrong and what to do next. Here each one says something false about the money or about a repeat. `stream-full` was added for a like reason.
 - Rejected: reading the numbers back from the journal, because the runner's user on the gateway would then need a right to it.
 - Accepted: the change of such a run is thrown away, also when it is good.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
