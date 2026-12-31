@@ -270,9 +270,9 @@ describe("a check that does not work", () => {
 
   // These hooks work on the throwaway repository and go wrong on the real one.
   const wrongOnClone = (name: string, code: number) => hooksWith(name, (old) => old.replace(LF, `${LF}case "$GIT_DIR" in *clone.git) exit ${code};; esac${LF}`));
-  test.each([["pre-commit", 1, "secret"], ["pre-commit", 3, "check-setup"], ["commit-msg", 3, "check-setup"], ["pre-push", 1, "check-setup"]] as const)(
-    "a %s that ends with %d and does not say why", async (name, end, code) => {
-      expect(await codeOf(inputOf({ hooks: wrongOnClone(name, end) }))).toBe(code);
+  test.each([["pre-commit", 1], ["pre-commit", 3], ["commit-msg", 1], ["commit-msg", 3], ["pre-push", 1]] as const)(
+    "a %s that ends with %d and does not say why refuses, and not for the change", async (name, end) => {
+      expect(await codeOf(inputOf({ hooks: wrongOnClone(name, end) }))).toBe("check-setup");
     }, LIMIT_MS);
 
   const setups: [string, () => Case][] = [

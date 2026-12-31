@@ -604,3 +604,11 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: reading the numbers back from the journal, because the runner's user on the gateway would then need a right to it.
 - Accepted: the change of such a run is thrown away, also when it is good.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-31: a hook that refuses and does not say why (agent-harness-core #236)
+
+- Choice: every hook that ends in an unknown way gives `check-setup`. This replaces the exception for `pre-commit` in the entry of 2026-12-29 on what counts as a proof that a hook works. `commit-msg` had one too, which that entry did not name.
+- Why: `pre-commit` also ends with 1 when it cannot read something, and `commit-msg` names itself in every refusal, so a 1 without words is none. The codes `secret` and `attribution` end a run for good, so a short disturbance threw a paid run away.
+- Why it is safe: `check-setup` pushes nothing either. Both hooks name a real hit, which the planted faults have just shown in the same call.
+- Accepted: a hook that finds something in words nobody knows can be asked again and again. It refuses each time.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.

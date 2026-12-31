@@ -176,14 +176,16 @@ async function judge(i: HookInput, change: CheckInput | null, plainTexts: string
       throw setup();
     }
     const asMessage = await canaries();
-    const refuse = (said: Said, unexplained: Code) => {
-      if (said !== "ok") throw new SandboxRefusal(said === "unexplained" ? unexplained : said);
+    // An answer that names no hit says that a hook could not look, and nothing about the change. publish ends a run for good on the
+    // codes of a hit, and this one can be repeated.
+    const refuse = (said: Said) => {
+      if (said !== "ok") throw new SandboxRefusal(said === "unexplained" ? "check-setup" : said);
     };
     // The hooks see a text only as it is written, line by line, if at all. After the push it is too late to find a name. A branch and
     // a path hold no blanks, so a name of two words stands there with another sign between them.
     const search = async (texts: string[], named: string[], files: string[]) => {
       const forms = [...texts, ...named, ...named.map((text) => text.replace(/[-_./]+/g, " "))].flatMap(searched), all = [...forms, ...files.flatMap(searched)];
-      refuse(await asMessage(all.join("\n")), "check-setup");
+      refuse(await asMessage(all.join("\n")));
       // The terms and tokens are looked for here without hidden characters in between. pre-commit looks for no token in a path, and
       // for the ones in a file its word is enough, because it lets one example key through.
       const listed = list.terms.flatMap(searched);
@@ -202,10 +204,10 @@ async function judge(i: HookInput, change: CheckInput | null, plainTexts: string
     const changed = async (filter: string[]) => (await git(env, ["diff", "--cached", "--name-only", "--no-renames", "-z", ...filter])).split("\0").filter((path) => path !== "");
     if ((await changed([])).sort().join("\0") !== [...change.paths].sort().join("\0")) throw new SandboxRefusal("path-mismatch");
 
-    refuse(await hook(env, "pre-commit"), "secret");
+    refuse(await hook(env, "pre-commit"));
     const commit = await git(env, ["commit-tree", "-p", change.parent, change.tree], `${change.title}\n`);
-    refuse(await commitMsg(env, "message", change.title), "attribution");
-    refuse(await prePush(env, change.branch, commit, change.parent), "check-setup");
+    refuse(await commitMsg(env, "message", change.title));
+    refuse(await prePush(env, change.branch, commit, change.parent));
     const files: string[] = [];
     for (const path of await changed(["--diff-filter=d"])) files.push(await git(env, ["cat-file", "blob", `${change.tree}:${path}`], undefined, MAX_FILE));
     await search([change.title, change.body], [change.branch, ...change.paths], files);
