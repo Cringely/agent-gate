@@ -198,15 +198,18 @@ export function saveFailed(d: Deps, run: RunRecord, code: Code): void {
 }
 
 // What a lease says about this run. The broker's own numbers are fractions of a cent, and the store takes whole ones only.
+// Rounded up, because a run that spent something must not read as free.
 function numbersOf(run: RunRecord, lease: LeaseStatus | null): RunRecord["lease"] {
   if (lease === null || lease.run !== run.id) return null;
-  return { succeeded: lease.succeeded, refused: lease.refused, spentCents: Math.min(Math.round(lease.spentMicroUsd / 10_000), Number.MAX_SAFE_INTEGER) };
+  return { succeeded: lease.succeeded, refused: lease.refused, spentCents: Math.min(Math.ceil(lease.spentMicroUsd / 10_000), Number.MAX_SAFE_INTEGER) };
 }
 
 function lineOf(d: Deps, lease: LeaseStatus | null): CoordinatorLine {
   const { run } = d.store.read();
   const isOn = run !== null && ["starting", "running", "collecting"].includes(run.state);
-  const numbers = (isOn ? numbersOf(run, lease) : null) ?? run?.lease ?? { succeeded: 0, refused: 0, spentCents: 0 };
+  // Zeros only where no lease was opened. Otherwise the run may have spent anything up to its budget.
+  const unknown = run?.leaseOpened ? null : 0;
+  const numbers = (isOn ? numbersOf(run, lease) : null) ?? run?.lease ?? { succeeded: unknown, refused: unknown, spentCents: unknown };
   const gate = run?.gate ?? { changed: 0, added: 0, diffBytes: 0, paths: [] };
   return {
     run: run?.id ?? null, task: run?.task ?? null, state: run?.state ?? "none", code: run?.code ?? "ok", lease: lease?.state ?? "unreachable",
@@ -332,13 +335,13 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
     if (opened.state !== "open" || opened.run !== run.id) throw new SandboxError("gateway-down", "after the open the gateway names no open lease of this run");
     save(d, run = { ...run, leaseOpened: true });   // before the job, so that whoever gives the run up knows that there can be one
     await d.remote.startJob();
+    save(d, { ...run, state: "running" });   // in here, because a job that no store calls running can only be thrown away
   } catch (error) {
     // cli.ts writes down an error, and a refusal only here.
     if (error instanceof SandboxRefusal) log(d, run, `start stopped at ${step}: ${error.code}`);
     await giveUp(d, run, error);
     throw error;
   }
-  save(d, { ...run, state: "running" });
   return lineOf(d, opened);
 }
 
@@ -434,9 +437,8 @@ export async function collect(d: Deps): Promise<CoordinatorLine> {
   // An answer alone does not prove it. The numbers of an open lease are not final. The run stays "collecting", which can
   // be repeated.
   if (closed.state !== "closed") throw new SandboxError("gateway-down", "the lease stayed open after a close");
-  // Another run or none: the broker was restarted, and what it counts now is not this run's.
-  const lease = closed.run === run.id ? closed : { ...closed, succeeded: 0, refused: 0 };
-  const held: RunRecord = { ...run, state: "collecting", lease: numbersOf(run, closed) };
+  // The gateway may have started again since an earlier try of this command, which has put the numbers on file.
+  const held: RunRecord = { ...run, state: "collecting", lease: numbersOf(run, closed) ?? run.lease };
   save(d, held);
 
   // The patch is kept as it came. The rest is text for a person, so nothing in it may act on a terminal.
@@ -453,7 +455,8 @@ export async function collect(d: Deps): Promise<CoordinatorLine> {
 
   const job = statusFile === null ? null : parseJobStatus(statusFile);
   // A job that got as far as "done" left a patch, so a missing one was over the limit.
-  const found = verdict(lease, job, patch === null ? 1 : patch.length);
+  // Where the gateway names another run or none, the broker was started again, and why the lease ended is lost with the numbers.
+  const found = closed.run === run.id ? verdict(closed, job, patch === null ? 1 : patch.length) : "lease-lost";
   const code = patch === null && (found === "ok" || found === "check-failed") ? "result-size" : found;
   const judged: RunRecord = { ...held, checkBefore: job === null || job.checkBefore < 0 ? null : job.checkBefore === 0 ? "pass" : "fail", resetOk: false };
   // Saved before the reset, which wipes the results. A crash before this line leaves them on the worker for a repeat.

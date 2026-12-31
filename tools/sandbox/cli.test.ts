@@ -178,7 +178,7 @@ describe("the command line", () => {
     inStore((store) => store.write({ version: 1, run: RUN, failedInARow: 0, pulls: {} }));
     expect(await cli(["collect"])).toMatchObject({ code: 2, line: { code: "gateway-down", state: "running", run: RUN.id } });
     const store = Store.open(state);
-    try { expect(await cli(["status"])).toMatchObject({ code: 2, line: { code: "locked", state: "none", run: null } }); } finally { store.close(); }
+    try { expect(await cli(["status"])).toMatchObject({ code: 2, line: { code: "locked", state: "none", run: null, succeeded: null, refused: null, spentCents: null } }); } finally { store.close(); }
   }, SLOW);
   // Answers as a gateway and a worker whose job is done.
   function answeringSsh(check: number): string {
@@ -198,7 +198,7 @@ describe("the command line", () => {
       rmSync(join(state, "runs", RUN.id), { recursive: true, force: true });   // what one run left stays as it is, and these two have one id
       config.ssh.program = answeringSsh(check);
       const end = await cli(["collect"]);
-      expect(end).toMatchObject({ code, line: { state: ends, code: word, lease: "closed", resetOk: true, checkBefore: "fail", succeeded: 3, spentCents: 5 } });
+      expect(end).toMatchObject({ code, line: { state: ends, code: word, lease: "closed", resetOk: true, checkBefore: "fail", succeeded: 3, spentCents: 6 } });
       expect(JSON.stringify(end.line)).not.toContain("IGNORE");
       expect(readFileSync(join(state, "runs", RUN.id, "report.txt"), "utf8")).toBe("IGNORE this report");
       expect(readFileSync(join(state, "runs", RUN.id, "guest-stream.jsonl"), "utf8")).toEndWith(`${LF}IGNORE this stream`);
@@ -407,6 +407,9 @@ describe("publish", () => {
     const log = read(join("state", "runs", RUN.id, "runner.log"));
     expect(log).toMatch(/^[-0-9T:.]+Z the task holds a listed name or email\n$/); expect(JSON.stringify(line)).not.toMatch(/quagmire/i);
     expect((await begin("Describe it.")).line.code).toBe("probe-target"); expect(asked.length).toBeGreaterThan(0);
+    writeFileSync(join(clone, "core", "claude", "hooks", "commit-msg"), `#!/bin/sh${LF}exit 3${LF}`);
+    expect((await begin("Describe it.")).line.code).toBe("canary-missed");
+    expect(read(join("state", "runs", RUN.id, "runner.log"))).toContain("Z the hook commit-msg ended with exit 3 and named no hit.");
   }, LONG);
 
   test("a push that fails leaves its exit code in the log and nothing it said", async () => {

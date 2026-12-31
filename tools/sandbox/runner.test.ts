@@ -414,7 +414,7 @@ describe("start", () => {
     await refuses(start(d, task, null), "lease-open");
   });
   // The store takes whole cents only, and a save that is refused here would count no failure.
-  test.each([[12_345.6, 1], [15_000, 2], [0.4, 0], [1e300, Number.MAX_SAFE_INTEGER]])("giving up over a lease that spent %d millionths of a dollar is saved as %d cents", async (spentMicroUsd, spentCents) => {
+  test.each([[12_345.6, 2], [15_000, 2], [0.4, 1], [0, 0], [1e300, Number.MAX_SAFE_INTEGER]])("giving up over a lease that spent %d millionths of a dollar is saved as %d cents", async (spentMicroUsd, spentCents) => {
     remote.startJob = async () => { remote.lease = { ...remote.lease, spentMicroUsd, succeeded: 1, refused: 2 }; throw new SandboxError("worker-down"); };
     await errorOf(start(d, task, null));
     expect(d.store.read()).toMatchObject({ failedInARow: 1, run: { state: "failed", lease: { succeeded: 1, refused: 2, spentCents } } });
@@ -425,6 +425,16 @@ describe("start", () => {
     expect(run()).toMatchObject({ state: "failed", code: "internal" });
   });
 
+  // The job is on by then, so without this it would work on with an open lease, and only abandon would be left.
+  test("a start that cannot save that the run is on gives it up", async () => {
+    const write = d.store.write.bind(d.store);
+    const spy = spyOn(d.store, "write").mockImplementation((data) => { if (data.run?.state === "running") throw new Error("the disk is full"); write(data); });
+    const error = await errorOf(start(d, task, null));
+    spy.mockRestore();
+    expect(error.message).toBe("the disk is full"); expect(order).toContain("startJob");
+    expect(remote.lease.state).toBe("closed"); expect(host.vmStatus).toBe("stopped"); expect(run()).toMatchObject({ state: "failed", code: "internal" });
+    expect(d.store.read().failedInARow).toBe(1); expect(order).toContain("get stream.jsonl");
+  });
   test("a process that dies after the first save leaves a run that only abandon ends", async () => {
     const write = d.store.write.bind(d.store);
     const spy = spyOn(d.store, "write").mockImplementation((data) => { write(data); if (data.run !== null) throw new Error("killed"); });
@@ -608,9 +618,9 @@ describe("collect", () => {
   test("a good run is collected, its files are kept and the worker is reset", async () => {
     const line = await collect(d);
     expect(order).toEqual(["leaseStatus", "jobDone", "closeLease", "get status.json", "get patch.diff", "get report.txt", "get check.log", ...KEPT, "rollback"]);
-    expect(run()).toMatchObject({ state: "collected", code: "ok", checkBefore: "fail", resetOk: true, lease: { succeeded: 5, refused: 1, spentCents: 42 } });
+    expect(run()).toMatchObject({ state: "collected", code: "ok", checkBefore: "fail", resetOk: true, lease: { succeeded: 5, refused: 1, spentCents: 43 } });
     expect(d.store.read().failedInARow).toBe(0);
-    expect(line).toMatchObject({ run: run().id, state: "collected", code: "ok", lease: "closed", resetOk: true, checkBefore: "fail", succeeded: 5, refused: 1, spentCents: 42 });
+    expect(line).toMatchObject({ run: run().id, state: "collected", code: "ok", lease: "closed", resetOk: true, checkBefore: "fail", succeeded: 5, refused: 1, spentCents: 43 });
     for (const [name, content] of [["patch.diff", "a patch"], ["report.txt", "a report"], ["check.log", "a log"], ["status.json", JSON.stringify(JOB)]]) expect(readFileSync(inRunFolder(name!), "utf8")).toBe(content!);
   });
   test("a job that still runs refuses and changes nothing", async () => {
@@ -670,7 +680,7 @@ describe("collect", () => {
     test.each<[string, string, () => void]>([
       ["a request that was turned away since then", reason, () => { remote.lease = { ...remote.lease, cutOff: true }; }],
       ["another reason for the end of the lease", "failures", () => { remote.lease = { ...remote.lease, reason: "failures" }; }],
-      ["a lease of another run", "job-unfinished", () => { remote.lease = { ...remote.lease, run: "f".repeat(12) }; }],
+      ["a lease of another run", "lease-lost", () => { remote.lease = { ...remote.lease, run: "f".repeat(12) }; }],
     ])("%s ends the wait", async (_name, code, change) => {
       checking(); change();
       expect(await collect(d)).toMatchObject({ state: "failed", code }); failed();
@@ -698,13 +708,22 @@ describe("collect", () => {
     remote.closeLease = closeLease;
     expect(await collect(d)).toMatchObject({ state: "collected", code: "ok", lease: "closed", succeeded: 5 });
   });
-  test("after a restart of the broker no model call counts", async () => {
+  // Up to the whole budget may be gone by then, so no zero may stand there.
+  test("after a restart of the broker the run fails and nobody knows its numbers", async () => {
     remote.lease = { ...NEVER };
-    expect(await collect(d)).toMatchObject({ state: "failed", code: "no-model-call" }); failed();
+    expect(await collect(d)).toMatchObject({ state: "failed", code: "lease-lost", succeeded: null, refused: null, spentCents: null }); failed();
+    expect(await status(d)).toMatchObject({ code: "lease-lost", succeeded: null, refused: null, spentCents: null });
   });
   test("a lease of another run lends this one nothing", async () => {
     remote.lease = { ...remote.lease, run: "f".repeat(12) };
-    expect(await collect(d)).toMatchObject({ state: "failed", code: "no-model-call", succeeded: 0, spentCents: 0 });
+    expect(await collect(d)).toMatchObject({ state: "failed", code: "lease-lost", succeeded: null, spentCents: null });
+  });
+  test("a restart of the broker between two tries of collect leaves the numbers of the first", async () => {
+    remote.lease = { ...remote.lease, refused: 2, spentMicroUsd: 420_000 };
+    remote.broken.set("get status.json", new SandboxError("worker-down", "timeout"));
+    expect((await errorOf(collect(d))).code).toBe("worker-down");
+    remote.broken.clear(); remote.lease = { ...NEVER };
+    expect(await collect(d)).toMatchObject({ state: "failed", code: "lease-lost", succeeded: 5, refused: 2, spentCents: 42 });
   });
   test("a patch over the reviewer's limit, and one just at it", async () => {
     remote.files["patch.diff"] = new Uint8Array(601);
@@ -754,7 +773,7 @@ describe("collect", () => {
     await errorOf(collect(d));
     spy.mockRestore();
     expect(run().state).toBe("collecting"); expect(posts()).toEqual([]);
-    expect(await collect(d)).toMatchObject({ state: "collected", code: "ok", resetOk: true, checkBefore: "fail", succeeded: 5, refused: 1, spentCents: 42 });
+    expect(await collect(d)).toMatchObject({ state: "collected", code: "ok", resetOk: true, checkBefore: "fail", succeeded: 5, refused: 1, spentCents: 43 });
   });
   test("a reset and a stop that both fail leave the verdict as it was saved", async () => {
     d.proxmox = { ...d.proxmox, rollback: () => { throw new Error("no answer"); }, stop: () => { throw new Error("no answer"); } };
@@ -883,7 +902,7 @@ describe("what is kept for a later look", () => {
     const usual = d.proxmox, broken = async () => { throw new SandboxError("proxmox", "no answer"); };
     remote.lease = { ...NEVER }; remote.broken.set("get stream.jsonl", new SandboxError("worker-down", "timeout"));
     d.proxmox = { needUnlocked: broken, rollback: broken, start: broken, stop: broken };
-    expect(await collect(d)).toMatchObject({ state: "failed", code: "no-model-call", resetOk: false }); expect(run().lease).toBeNull(); expect(kept("guest-stream.jsonl")).toBeNull();
+    expect(await collect(d)).toMatchObject({ state: "failed", code: "lease-lost", resetOk: false }); expect(run().lease).toBeNull(); expect(kept("guest-stream.jsonl")).toBeNull();
     d.proxmox = usual; remote.broken.clear();
     expect(await abandon(d)).toMatchObject({ resetOk: true });
     expect(kept("guest-stream.jsonl")).toBe(marked("a stream")); expect(kept("guest-agent.err")).toBe(marked("a warning"));
@@ -1023,8 +1042,20 @@ describe("status", () => {
     const before = d.store.read();
     expect(await status(d)).toMatchObject({ state: "running", lease: "open", succeeded: 4, refused: 1, spentCents: 10 });
     remote.lease = { ...remote.lease, run: "f".repeat(12) };
-    expect(await status(d)).toMatchObject({ succeeded: 0, spentCents: 0 });
+    expect(await status(d)).toMatchObject({ succeeded: null, refused: null, spentCents: null });
+    remote.broken.set("leaseStatus", new SandboxError("gateway-down"));
+    expect(await status(d)).toMatchObject({ lease: "unreachable", succeeded: null, refused: null, spentCents: null });
     expect(d.store.read()).toEqual(before);
+  });
+  test.each([[0, 0], [1, 1], [4_000, 1], [10_000, 1], [10_001, 2]])("%d millionths of a dollar read as %d cents, so that a cost never reads lower than it was", async (spentMicroUsd, spentCents) => {
+    await start(d, task, null);
+    remote.lease = { ...remote.lease, spentMicroUsd };
+    expect((await status(d)).spentCents).toBe(spentCents); expect((await collect(d)).spentCents).toBe(spentCents);
+  });
+  test("a run that never had a lease spent nothing", async () => {
+    remote.broken.set("waitForWorker", new SandboxError("worker-down"));
+    await errorOf(start(d, task, null));
+    expect(await status(d)).toMatchObject({ state: "failed", succeeded: 0, refused: 0, spentCents: 0 });
   });
   test("one that has ended takes them from the record", async () => {
     await start(d, task, null);

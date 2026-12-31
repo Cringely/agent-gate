@@ -601,7 +601,7 @@ One entry per consequential choice, written when the choice is made. Entries nam
 
 - Choice: the worker's firewall file lets calls of the broker out only from a source port of 1024 or more, and the gateway's file takes any. The probe calls the broker from port 1023, so only the worker's own filter can make it silent. Before, it called port 22 of the gateway, which the gateway's filter drops as well.
 - Choice: before and after that, `start` wants the same address and port to answer a call from an ordinary source port. That shows that the address is the gateway's and that the broker listens there. When it does not answer, the code is `probe-target`.
-- Accepted: a broker that ends right before the probe and is back when it is over is not noticed. systemd starts it again after two seconds, and the probe tries again each second for three, so the gap is a fraction of a second. In the copy named below, a broker that ended 0.2 seconds before the probe was back in time to answer it, in six of six tries.
+- Accepted: a broker that ends right before the probe and is back when it is over is not noticed. systemd starts it again after two seconds. The probe makes one call with a limit of three seconds, and the kernel sends its first packet again in that time, so the gap is small. In the copy named below, a broker that ended 0.2 seconds before the probe was back in time to answer it, in six of six tries.
 - Rejected: a reject on the gateway for the port that the probe calls. In a copy of the bridges in network namespaces the refusal passed the gateway's bridge and was lost at the worker's. The host keeps one table of connections for both, a refusal ends the connection there, and Proxmox drops what belongs to no known connection. The probe then said `blocked` with and without the worker's filter. A port that is open and has no listener fails in the same way.
 - Rejected: a second port with a listener on the gateway, because that opens something, and the broker's port is there already.
 - Why `curl`: Bun 1.3.14 takes another source port than the one it is given and does not say so.
@@ -620,4 +620,19 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: the builds delete the files that were put beside their scripts, and refuse a key file with a comment. Every run starts from the same snapshot, so a name in it could be read in each of them and leave in a patch in a form that no search finds.
 - Why both: a deleted file can stay in free blocks of the disk, and root can read those.
 - Rejected: cutting the comment off without a word, as before, because the file itself still holds it.
+
+## 2026-12-31: a run whose lease the broker no longer knows (agent-harness-core #236)
+
+- Choice: `collect` fails such a run with a code of its own, `lease-lost`, and the printed line has `null` for the calls and the cost. The broker keeps a lease in memory only, so a restart during a run loses both. Before, the line said `no-model-call` and zero cents, although up to the whole budget may have been spent.
+- Rejected: `gateway-down`, because that code asks for a repeat, and here a repeat finds nothing. `null` with the old code, because `no-model-call` says that nothing was called.
+- Rejected: reading the numbers back from the journal, because the runner's user on the gateway would then need a right to it.
+- Accepted: the change of such a run is thrown away, also when it is good.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-31: a hook that refuses and does not say why (agent-harness-core #236)
+
+- Choice: every hook that ends in an unknown way gives `check-setup`. This replaces the exception for `pre-commit` in the entry of 2026-12-29 on what counts as a proof that a hook works. `commit-msg` had one too, which that entry did not name.
+- Why: `pre-commit` also ends with 1 when it cannot read something, and `commit-msg` names itself in every refusal, so a 1 without words is none. The codes `secret` and `attribution` end a run for good, so a short disturbance threw a paid run away.
+- Why it is safe: `check-setup` pushes nothing either. Both hooks name a real hit, which the planted faults have just shown in the same call.
+- Accepted: a hook that finds something in words nobody knows can be asked again and again. It refuses each time.
 - Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.

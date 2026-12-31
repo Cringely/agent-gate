@@ -160,6 +160,8 @@ async function prepare(d: Deps, tools: PublishTools, found: RunRecord, task: Tas
   } catch (error) {
     const code = codeOf(error);
     if (ABOUT_THE_CHANGE.includes(code)) return refuse(code);
+    // cli.ts writes down an error, and a refusal only here.
+    if (error instanceof SandboxRefusal) log(d, run, `the checks before the push could not be made: ${code}`);
     throw error;
   }
   // The body first, so that every commit on file has the text that was checked with it.

@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -96,3 +96,16 @@ test("this process can end while a grandchild that nothing finds lives on", asyn
   expect(code).toBe(0);
   expect((await new Response(caller.stdout).text()).trim()).toBe("timeout");
 }, 30_000);
+// The system can keep a killed process for a while, for example while it waits for a drive.
+test("a child whose end nobody hears of does not hold the call", async () => {
+  const real = Bun.spawn;
+  const spy = spyOn(Bun, "spawn").mockImplementation(((cmd: string[], options: object) => {
+    const child = real(cmd, options);
+    return new Proxy(child, { get: (_, key) => { const value = key === "exited" ? new Promise(() => {}) : Reflect.get(child, key, child); return typeof value === "function" ? value.bind(child) : value; } });
+  }) as never);
+  // With nothing left to wait for, Bun would stand still here and not even end the test by its limit.
+  const from = performance.now(), awake = setInterval(() => {}, 100);
+  let end;
+  try { end = await runBounded(bun("await Bun.sleep(30_000)"), { ...base, timeoutMs: 500 }); } finally { clearInterval(awake); spy.mockRestore(); }
+  expect(end).toEqual({ ...EMPTY, failure: "timeout" }); expect(performance.now() - from).toBeLessThan(10_000);
+}, 20_000);

@@ -72,7 +72,7 @@ export function openDeps(config: SandboxConfig, borrowed: Borrowed, store: Store
     // Never with a longer limit. A device that is off would then read as refused and not as blocked, see broker/probe.ts.
     homeProbe: () => tcpProbe(config.probe.host, config.probe.port),
     feedback: (at) => readFeedback(config.repo, at, borrowed.botUserId, openGhRead(d)),
-    checkTexts: (texts, named) => checkTexts({ hooks: hooksOf(borrowed.toolClone), owner: borrowed.owner, termsFile: borrowed.termsFile, identityHome: homedir() }, texts, named),
+    checkTexts: (texts, named) => checkTexts({ hooks: hooksOf(borrowed.toolClone), owner: borrowed.owner, termsFile: borrowed.termsFile, identityHome: homedir() }, texts, named, (what) => log(d, d.store.read().run, what)),
     runDir: (run) => join(stateDir, "runs", run),
   };
   return d;
@@ -133,7 +133,7 @@ export function openPublishTools(config: SandboxConfig, borrowed: Borrowed, note
   const failed = (what: string, end: { code: number | null; failure?: string | null }) => new SandboxError("publish-failed", `${what}: ${end.failure ?? `exit ${end.code}`}`);
   const token = () => ghToken(config, borrowed);
   return {
-    gate: runGateChild, checks: runChecks, token,
+    gate: runGateChild, checks: (input) => runChecks(input, note), token,
     toolState: () => toolState(toolClone, childEnv(process.env), note),
     async goesToGitHub() {
       // git's curl takes a login from here before it asks the helper, so the push would come from another account.
@@ -202,8 +202,9 @@ export function openPublishTools(config: SandboxConfig, borrowed: Borrowed, note
   };
 }
 
+// The store may hold a run that has spent something, so its numbers are not zero here.
 const NOTHING_KNOWN: CoordinatorLine = {
-  run: null, task: null, state: "none", code: "ok", lease: "unreachable", resetOk: null, checkBefore: null, succeeded: 0, refused: 0, spentCents: 0,
+  run: null, task: null, state: "none", code: "ok", lease: "unreachable", resetOk: null, checkBefore: null, succeeded: null, refused: null, spentCents: null,
   changed: 0, added: 0, diffBytes: 0, paths: [], pr: null, head: null, checks: [], others: 0,
 };
 
