@@ -35,8 +35,9 @@ export function verdict(lease: LeaseStatus, job: JobStatus | null, patchBytes: n
   if (job.streamFull) return "stream-full";
   if (lease.succeeded === 0) return lease.refused > 0 ? "all-refused" : "no-model-call";
   // A time limit, a turn limit or an API error left the work half done, even if the check passes. It comes after the
-  // line above only because those codes say more.
-  if (job.agentExit !== 0) return "job-unfinished";
+  // line above only because those codes say more. A request that was still running at the runner's own close says the same,
+  // and it is the broker's word against that of the worker, which writes the status.
+  if (job.agentExit !== 0 || lease.cutOff) return "job-unfinished";
   if (job.toolCalls === 0) return "no-tool-use";
   if (job.toolDenied >= job.toolCalls) return "all-refused";
   if (patchBytes === 0) return "empty-patch";
