@@ -19,6 +19,9 @@ const ENDS: readonly unknown[] = ["success", "failure", "neutral", "cancelled", 
 const CUT = "[The beginning is missing here, because the text is too long.]\n";
 const GUIDE = 'Lines that begin with "| " are quoted: from a log, from the reviewer, or the name of a job or a file. Only the other lines are from the program that started this round.\n\n';
 
+// A pull request as the runner left it: its number, its branch and the last commit there.
+export interface PullAt { pr: number; branch: string; head: string }
+
 type Entry = Record<string, unknown>;
 const unreadable = (what: string) => new SandboxError("internal", `${what} could not be read whole`);
 const question = (path: string, fields: string[] = []) => ["api", "--method", "GET", path, ...fields.flatMap((field) => ["-f", field])];
@@ -73,38 +76,40 @@ const part = (title: string, text: string) => `${title}:\n${text}\n`;
 
 const isRepo = (value: unknown, repo: string) => isRecord(value) && String(value.full_name).toLowerCase() === repo.toLowerCase();
 
-// Refuses unless the pull request still is what the runner left: open, on the default branch, with this commit as its last.
-// Gives back the name of its branch.
-export async function requireSamePull(repo: string, pr: number, head: string, gh: GhRead): Promise<string> {
-  const pull = await ask(gh, "the pull request", `repos/${repo}/pulls/${pr}`);
+// Refuses unless the pull request still is what the runner left: open, on the default branch, from the same branch, with this commit as its last.
+export async function requireSamePull(repo: string, at: PullAt, gh: GhRead): Promise<void> {
+  const pull = await ask(gh, "the pull request", `repos/${repo}/pulls/${at.pr}`);
   if (!isRecord(pull) || typeof pull.state !== "string" || !isRecord(pull.base) || !isRecord(pull.head) || typeof pull.head.sha !== "string" || typeof pull.head.ref !== "string") throw unreadable("the pull request");
   // Closed or merged. Its round is over for good, and a new pull request in its place is not this one.
   if (pull.state !== "open") throw new SandboxRefusal("unknown-pr");
   // Its base can be changed, and GitHub answers for a repository that was renamed or given away with the one it is now.
   if (pull.base.ref !== DEFAULT_BRANCH || !isRepo(pull.base.repo, repo) || !isRepo(pull.head.repo, repo)) throw new SandboxRefusal("unknown-pr");
-  if (pull.head.sha !== head) throw new SandboxRefusal("head-mismatch");
-  return pull.head.ref;
+  if (pull.head.ref !== at.branch || pull.head.sha !== at.head) throw new SandboxRefusal("head-mismatch");
 }
 
 // Whether a workflow run belongs to this pull request. Anybody can fork the repository and open another one at the same commit,
 // and GitHub names its runs too. A repository that is null is a fork that was deleted. A run of CodeQL's default setup has the
 // number of its pull request in place of the branch.
-function isRunOf(run: Entry, repo: string, pr: number, branch: string): boolean {
+function isRunOf(run: Entry, repo: string, at: PullAt): boolean {
   const from = run.head_repository;
   if (from === null) return false;
   if (!isRecord(from) || typeof from.full_name !== "string") throw unreadable("the workflow runs");
   if (!isRepo(from, repo)) return false;
   if (typeof run.head_branch !== "string") throw unreadable("the workflow runs");
-  return run.head_branch === branch || run.head_branch === `refs/pull/${pr}/head`;
+  return run.head_branch === at.branch || run.head_branch === `refs/pull/${at.pr}/head`;
+}
+// All workflow runs of the commit, those of another pull request included.
+async function listRuns(repo: string, at: PullAt, gh: GhRead): Promise<Entry[]> {
+  const runs = await list(gh, "the workflow runs", `repos/${repo}/actions/runs`, "workflow_runs", [`head_sha=${at.head}`]);
+  if (runs.some((run) => run.head_sha !== at.head)) throw unreadable("the workflow runs");
+  return runs;
 }
 
 // The logs come first and the newest review last, because a text that is too long loses its beginning.
-export async function readFeedback(repo: string, pr: number, head: string, botUserId: number, gh: GhRead): Promise<Uint8Array> {
-  const branch = await requireSamePull(repo, pr, head, gh);
+export async function readFeedback(repo: string, at: PullAt, botUserId: number, gh: GhRead): Promise<Uint8Array> {
+  await requireSamePull(repo, at, gh);
 
-  const all = await list(gh, "the workflow runs", `repos/${repo}/actions/runs`, "workflow_runs", [`head_sha=${head}`]);
-  if (all.some((run) => run.head_sha !== head)) throw unreadable("the workflow runs");
-  const runs = all.filter((run) => isRunOf(run, repo, pr, branch));
+  const runs = (await listRuns(repo, at, gh)).filter((run) => isRunOf(run, repo, at));
   const failed: Entry[] = [], canceled: Entry[] = [], parts: string[] = [];
   // A run that has not ended can hold a job that failed already.
   for (const run of runs.filter((run) => run.conclusion !== "success")) {
@@ -130,11 +135,11 @@ export async function readFeedback(repo: string, pr: number, head: string, botUs
   // the reviewer's, and leaving it out would read as "wrote nothing".
   const orText = (value: unknown) => value === null || typeof value === "string";
   const written = async (what: string, path: string, commit: string) => {
-    const entries = await list(gh, what, `repos/${repo}/pulls/${pr}/${path}`, null);
+    const entries = await list(gh, what, `repos/${repo}/pulls/${at.pr}/${path}`, null);
     if (!entries.every(({ user, body, [commit]: on }) => (user === null || (isRecord(user) && isWhole(user.id))) && orText(body) && orText(on))) throw unreadable(what);
     return entries.flatMap((entry) => (isRecord(entry.user) && entry.user.id === botUserId && typeof entry.body === "string" && entry.body.trim() !== "" ? [{ ...entry, body: entry.body }] : []));
   };
-  const by = (commit: unknown) => `The reviewer on ${commit === head ? "this" : "an earlier"} commit`;
+  const by = (commit: unknown) => `The reviewer on ${commit === at.head ? "this" : "an earlier"} commit`;
   const before = parts.length;
   for (const comment of (await written("the comments", "comments", "original_commit_id")) as (Entry & { body: string })[]) {
     parts.push(part(`${by(comment.original_commit_id)}, the place first`, quoted(`${comment.path}${isWhole(comment.line) ? ` line ${comment.line}` : ""}\n${comment.body}`)));
@@ -147,14 +152,23 @@ export async function readFeedback(repo: string, pr: number, head: string, botUs
   return new TextEncoder().encode(GUIDE + (whole.length <= room ? new TextDecoder().decode(whole) : `${CUT}| ${lastOf(whole, room - CUT.length - 2)}`));
 }
 
-export async function checkResults(repo: string, head: string, required: string[], gh: GhRead): Promise<{ checks: CheckResult[]; others: number }> {
-  const runs = await list(gh, "the checks", `repos/${repo}/commits/${head}/check-runs`, "check_runs", ["filter=latest"]);
-  if (runs.some((run) => run.head_sha !== head)) throw unreadable("the checks");
-  const resultOf = (run: Entry): CheckResult["result"] => run.status !== "completed" ? "pending" : run.conclusion === "success" ? "success" : FAILED.includes(run.conclusion) ? "failure" : "other";
+// How the required checks of the pull request stand. GitHub lists the checks of a commit, also those of another pull request at the same
+// one, and a check names no branch. Its suite is that of the workflow run that it belongs to, and the run says whose it is.
+export async function checkResults(repo: string, at: PullAt, required: string[], gh: GhRead): Promise<{ checks: CheckResult[]; others: number }> {
+  const found = await list(gh, "the checks", `repos/${repo}/commits/${at.head}/check-runs`, "check_runs", ["filter=latest"]);
+  if (found.some((check) => check.head_sha !== at.head || !isRecord(check.check_suite) || !isWhole(check.check_suite.id))) throw unreadable("the checks");
+  // After the checks, so that the run of each of them is there.
+  const runs = await listRuns(repo, at, gh);
+  if (runs.some((run) => !isWhole(run.check_suite_id))) throw unreadable("the workflow runs");
+  const isOwn = new Map(runs.map((run) => [run.check_suite_id, isRunOf(run, repo, at)]));
+  const ownership = (check: Entry) => isOwn.get((check.check_suite as Entry).id);
+  const resultOf = (check: Entry): CheckResult["result"] => check.status !== "completed" ? "pending" : check.conclusion === "success" ? "success" : FAILED.includes(check.conclusion) ? "failure" : "other";
   const checks = [...new Set(required)].map((name) => {
-    const results = runs.filter((run) => run.name === name).map(resultOf);
-    // Any workflow can report under a required name, so a success never hides another result. No report yet is pending.
-    return { name, result: (["failure", "pending", "other", "success"] as const).find((result) => results.includes(result)) ?? "pending" };
+    const named = found.filter((check) => check.name === name), results = named.filter((check) => ownership(check) === true).map(resultOf);
+    // A check without a workflow run is another app's, and nothing says which pull request it is about.
+    if (results.length === 0) return { name, result: named.some((check) => ownership(check) === undefined) ? "other" as const : "pending" as const };
+    // Any workflow of the branch can report under a required name, so a success never hides another result.
+    return { name, result: (["failure", "pending", "other", "success"] as const).find((result) => results.includes(result))! };
   });
-  return { checks, others: runs.filter((run) => !(required as unknown[]).includes(run.name)).length };
+  return { checks, others: found.filter((check) => ownership(check) !== false && !(required as unknown[]).includes(check.name)).length };
 }

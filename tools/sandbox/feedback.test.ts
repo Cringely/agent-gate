@@ -67,10 +67,11 @@ class FakeGitHub {
 }
 let github: FakeGitHub;
 beforeEach(() => { github = new FakeGitHub(); });
-const feedback = async () => text(await readFeedback(REPO, PR, HEAD, BOT, github.read));
+const AT = { pr: PR, branch: BRANCH, head: HEAD };
+const feedback = async () => text(await readFeedback(REPO, AT, BOT, github.read));
 // What stands behind the line that says which lines are quoted.
 const behind = (all: string) => { expect(all).toStartWith('Lines that begin with "| " are quoted'); return all.slice(all.indexOf(LF) + 2); };
-const results = (required = ["test"]) => checkResults(REPO, HEAD, required, github.read);
+const results = (required = ["test"]) => checkResults(REPO, AT, required, github.read);
 async function errorOf(call: Promise<unknown>): Promise<any> {
   return call.then(() => { throw new Error("it worked"); }, (error) => error);
 }
@@ -82,9 +83,10 @@ async function breaks(call: Promise<unknown>, what: string): Promise<void> {
 
 const review = (id: number, body: string, { user = BOT as unknown, commit = HEAD } = {}) => ({ id, user: user === null ? null : { id: user, login: "reviewer[bot]", type: "Bot" }, commit_id: commit, state: "COMMENTED", body });
 const comment = (id: number, body: string, { user = BOT, commit = HEAD, line = 3 as number | null } = {}) => ({ id, user: { id: user, login: "reviewer[bot]" }, original_commit_id: commit, path: "docs/a.md", line, body });
-const run = (id: number, conclusion: string | null, head = HEAD) => ({ id, head_sha: head, head_branch: BRANCH, head_repository: { full_name: REPO }, status: conclusion === null ? "in_progress" : "completed", conclusion });
+const run = (id: number, conclusion: string | null, head = HEAD) => ({ id, head_sha: head, head_branch: BRANCH, head_repository: { full_name: REPO }, check_suite_id: 1000 + id, status: conclusion === null ? "in_progress" : "completed", conclusion });
 const job = (id: number, conclusion: string | null) => ({ id, name: `job ${id}`, conclusion });
-const check = (id: number, name: string, conclusion: string | null, status = "completed") => ({ id, head_sha: HEAD, name, status, conclusion });
+// In the suite of run 1, unless it names another one.
+const check = (id: number, name: string, conclusion: string | null, status = "completed", suite: unknown = 1001) => ({ id, head_sha: HEAD, name, status, conclusion, check_suite: { id: suite } });
 
 describe("the feedback of a pull request", () => {
   test("holds the logs of failed jobs and the reviewer's reviews and comments, the newest last", async () => {
@@ -191,12 +193,12 @@ describe("the feedback of a pull request", () => {
     expect(all.match(/The log of a failed job/g)).toHaveLength(20); expect(all).not.toContain("The log of a canceled job");
     expect(all).toContain("More jobs failed or were canceled than the 20 whose logs are here.");
   });
-  test("has no terminal sequences", async () => {
+  test("has no control character, so that no terminal sequence works", async () => {
     github.reviews = [review(1, `${ESC}[2Ja finding`)]; github.comments = [{ ...comment(5, "a comment"), path: `docs/${ESC}[2Ja.md` }];
     github.runs = [run(1, "failure")]; github.jobs = { 1: [{ ...job(11, "failure"), name: `${ESC}[2Ja job` }] }; github.logs = { 11: `${ESC}[2Ja log` };
     const all = await feedback();
     for (const words of ["a finding", "a comment", "a job", "a log"]) expect(all).toContain(words);
-    expect(all).not.toContain(ESC);
+    expect(all).not.toContain(ESC); expect(all).toContain("[2Ja finding");   // the rest of a sequence stays, as plain text
   });
 
   test("reads every page", async () => {
@@ -286,7 +288,7 @@ describe("the feedback of a pull request", () => {
   test("a long log loses its beginning and not the review, and says so", async () => {
     github.runs = [run(1, "failure")]; github.jobs = { 1: [job(11, "failure"), job(12, "failure")] };
     github.logs = { 11: `START${"x".repeat(2 * MB)}END OF ONE`, 12: "log twelve" }; github.reviews = [review(1, "a finding")];
-    const bytes = await readFeedback(REPO, PR, HEAD, BOT, github.read), all = text(bytes);
+    const bytes = await readFeedback(REPO, AT, BOT, github.read), all = text(bytes);
     expect(bytes.length).toBeLessThan(TOTAL);
     expect(all).toContain("The beginning is missing here, because the text is too long."); expect(all).not.toContain("START");
     for (const words of ["END OF ONE", "log twelve", "a finding"]) expect(all).toContain(words);
@@ -299,7 +301,7 @@ describe("the feedback of a pull request", () => {
   test("three long logs together lose the oldest first and never the review", async () => {
     github.runs = [run(1, "failure")]; github.jobs = { 1: [job(11, "failure"), job(12, "failure"), job(13, "failure")] };
     github.logs = Object.fromEntries([11, 12, 13].map((id) => [id, `${"x".repeat(MB)}END OF ${id}`])); github.reviews = [review(1, "a finding")];
-    const bytes = await readFeedback(REPO, PR, HEAD, BOT, github.read), all = text(bytes);
+    const bytes = await readFeedback(REPO, AT, BOT, github.read), all = text(bytes);
     expect(bytes.length).toBeLessThanOrEqual(TOTAL); expect(all).not.toContain("END OF 11");
     for (const words of ["END OF 12", "END OF 13", "a finding"]) expect(all).toContain(words);
   });
@@ -308,7 +310,7 @@ describe("the feedback of a pull request", () => {
     const wide = String.fromCharCode(0x20ac);
     for (const more of ["", "x", "xx"]) {
       github.reviews = [review(1, `START${wide.repeat(400_000)}`), review(2, `the newest${more}`)];
-      const bytes = await readFeedback(REPO, PR, HEAD, BOT, github.read), all = text(bytes);
+      const bytes = await readFeedback(REPO, AT, BOT, github.read), all = text(bytes);
       expect(bytes.length).toBeLessThanOrEqual(TOTAL); expect(bytes.length).toBeGreaterThan(TOTAL - 10);
       expect(all).toContain(`${LF}[The beginning is missing here, because the text is too long.]${LF}| `); expect(all).not.toContain("START"); expect(all).toContain("the newest");
       expect(all).not.toContain(String.fromCharCode(0xfffd));
@@ -324,7 +326,7 @@ describe("a pull request that takes no other round", () => {
     ["lies in a repository whose name only begins like the config's", pullAt(HEAD, { base: { ref: "master", repo: { full_name: REPO.slice(0, -1) } } }), "unknown-pr"],
     ["lies in a repository whose name goes on behind the config's", pullAt(HEAD, { base: { ref: "master", repo: { full_name: `${REPO}-2` } } }), "unknown-pr"],
     ["comes from another repository", pullAt(HEAD, { head: { sha: HEAD, ref: BRANCH, repo: { full_name: "Another/agent-harness-core" } } }), "unknown-pr"], ["lost the repository it came from", pullAt(HEAD, { head: { sha: HEAD, ref: BRANCH, repo: null } }), "unknown-pr"],
-    ["got a push from somebody else", pullAt(OLD), "head-mismatch"],
+    ["got a push from somebody else", pullAt(OLD), "head-mismatch"], ["has a branch of another name now", pullAt(HEAD, { head: { ...PLACE, ref: "sandbox/renamed", sha: HEAD } }), "head-mismatch"],
   ])("one that %s refuses before anything else is read", async (_name, pull, code) => {
     github.pull = pull;
     const error = await errorOf(feedback());
@@ -334,6 +336,41 @@ describe("a pull request that takes no other round", () => {
 });
 
 describe("the checks of a commit", () => {
+  beforeEach(() => { github.runs = [run(1, null)]; });
+  // Anybody can fork the repository and open a pull request at the same commit, whose checks GitHub lists here as well.
+  test.each<[string, object]>([["another repository", { head_repository: { full_name: "another/agent-harness-core" } }], ["a fork that was deleted", { head_repository: null }], ["another branch", { head_branch: "another" }], ["CodeQL's run of another pull request", { head_branch: `refs/pull/${PR + 1}/head` }]])("a result of %s counts nowhere, before and after the own one", async (_name, more) => {
+    github.runs = [run(1, null), { ...run(2, "success"), ...more }];
+    const theirs = [check(1, "test", "success", "completed", 1002), check(2, "test", "failure", "completed", 1002), check(3, "lint", "failure", "completed", 1002)];
+    github.checkRuns = theirs;
+    expect(await results()).toEqual({ checks: [{ name: "test", result: "pending" }], others: 0 });
+    github.checkRuns = [...theirs, check(4, "test", "success"), check(5, "lint", "success")];
+    expect(await results()).toEqual({ checks: [{ name: "test", result: "success" }], others: 1 });
+  });
+  test("a CodeQL run of this pull request counts", async () => {
+    github.runs = [run(1, "success"), { ...run(2, "success"), head_branch: `refs/pull/${PR}/head` }];
+    github.checkRuns = [check(1, "test", "success"), check(2, "Analyze", "failure", "completed", 1002)];
+    expect(await results(["test", "Analyze"])).toEqual({ checks: [{ name: "test", result: "success" }, { name: "Analyze", result: "failure" }], others: 0 });
+  });
+  // Such as the one that CodeQL's app adds beside its run. Nothing says which pull request it is about.
+  test("a check of an app that has no workflow run is never a success, and never stands before the own one", async () => {
+    github.checkRuns = [check(1, "test", "success", "completed", 5), check(2, "lint", "success", "completed", 5)];
+    expect(await results()).toEqual({ checks: [{ name: "test", result: "other" }], others: 1 });
+    for (const [conclusion, result] of [["success", "success"], ["failure", "failure"]] as const) {
+      github.checkRuns = [check(1, "test", conclusion === "success" ? "failure" : "success", "completed", 5), check(2, "test", conclusion)];
+      expect((await results()).checks).toEqual([{ name: "test", result }]);
+    }
+  });
+  test.each<[string, string, () => void]>([
+    ["a check without a suite", "the checks", () => { github.checkRuns = [{ ...check(1, "test", "success"), check_suite: undefined }]; }], ["a check whose suite is null", "the checks", () => { github.checkRuns = [{ ...check(1, "test", "success"), check_suite: null }]; }],
+    ["a check whose suite has a text for a number", "the checks", () => { github.checkRuns = [check(1, "test", "success", "completed", "1001")]; }], ["a run without a suite", "the workflow runs", () => { github.runs = [{ ...run(1, null), check_suite_id: undefined }]; }],
+    ["a run whose suite is a text", "the workflow runs", () => { github.runs = [{ ...run(1, null), check_suite_id: "1001" }]; }], ["a run of another commit", "the workflow runs", () => { github.instead["actions/runs"] = () => JSON.stringify({ total_count: 1, workflow_runs: [run(1, null, OLD)] }); }],
+    ["runs that cannot be read", "the workflow runs", () => { github.instead["actions/runs"] = () => null; }],
+  ])("%s is an error", async (_name, what, change) => {
+    github.checkRuns = [check(1, "test", "success")];
+    expect((await results()).checks).toEqual([{ name: "test", result: "success" }]);
+    change();
+    await breaks(results(), what);
+  });
   test("a name that is not required is counted and never named", async () => {
     github.checkRuns = [check(1, "test", "success"), check(2, ORDER, "failure"), check(3, "test ", "success"), check(4, "lint", null, "queued")];
     expect(await results()).toEqual({ checks: [{ name: "test", result: "success" }], others: 3 });
@@ -454,7 +491,7 @@ describe("a whole second round", () => {
       },
     };
     d = { config, borrowed, store, remote, repo: openRepo(state, far), runDir: (run) => join(state, "runs", run), homeProbe: async () => "answered",
-      proxmox: { needUnlocked: async () => {}, rollback: async () => {}, start: async () => {}, stop: async () => {} } as Deps["proxmox"], feedback: (pr, head) => readFeedback(REPO, pr, head, BOT, github.read), checkTexts: (texts, named) => checkTexts({ hooks: join(clone, "core", "claude", "hooks"), owner: borrowed.owner, termsFile: borrowed.termsFile, identityHome: home }, texts, named) };
+      proxmox: { needUnlocked: async () => {}, rollback: async () => {}, start: async () => {}, stop: async () => {} } as Deps["proxmox"], feedback: (at) => readFeedback(REPO, at, BOT, github.read), checkTexts: (texts, named) => checkTexts({ hooks: join(clone, "core", "claude", "hooks"), owner: borrowed.owner, termsFile: borrowed.termsFile, identityHome: home }, texts, named) };
 
     const real = openPublishTools(config, borrowed, (what) => log(d, store.read().run, what)), branch = () => store.read().run!.branch;
     tools = {
@@ -473,6 +510,8 @@ describe("a whole second round", () => {
   // One that has to work. A refusal is only a code, so the log goes with it.
   const published = () => publish(d, tools).catch((error) => { const file = join(d.runDir(store.read().run!.id), "runner.log"); throw new Error(`${error.code ?? error}: ${existsSync(file) ? readFileSync(file, "utf8") : "no log"}`); });
 
+  // As GitHub shows the pull request and its runs, with the branch that the first round made.
+  const shown = (sha: string, more = {}) => pullAt(sha, { head: { ...PLACE, ref: store.read().run!.branch, sha }, ...more });
   test("a refusal that writes no log still shows its code", async () => {
     edits = { [NEW]: `new${LF}` };
     await start(d, task, null); await collect(d);
@@ -493,8 +532,8 @@ describe("a whole second round", () => {
 
       // The default branch moves on, and the pinned clone with it.
       later = commit(clone, { "docs/later.md": `later${LF}` }); git(clone, "push", "-q", far, "master");
-      github.pull = pullAt(first);
-      github.runs = [run(1, "failure", first)]; github.jobs = { 1: [job(11, "failure")] }; github.logs = { 11: `the failed log. ${ORDER}` }; github.reviews = [review(1, `the finding. ${ORDER}`, { commit: first })]; github.comments = [comment(2, `the comment. ${ORDER}`, { commit: first })];
+      github.pull = shown(first);
+      github.runs = [{ ...run(1, "failure", first), head_branch: branch }]; github.jobs = { 1: [job(11, "failure")] }; github.logs = { 11: `the failed log. ${ORDER}` }; github.reviews = [review(1, `the finding. ${ORDER}`, { commit: first })]; github.comments = [comment(2, `the comment. ${ORDER}`, { commit: first })];
       edits = { [NEW]: `newer${LF}`, "docs/a.md": `two${LF}` };
       say(await start(d, task, PR));
       const given = text(sent.get("feedback.txt")!);
@@ -519,7 +558,7 @@ describe("a whole second round", () => {
   test("the text of a later round says that the check before it ran on the pull request's last commit", async () => {
     edits = { [NEW]: `new${LF}` };
     await start(d, task, null); expect((await collect(d)).checkBefore).toBe("fail"); await published();
-    github.pull = pullAt(store.read().run!.commit);
+    github.pull = shown(store.read().run!.commit);
     // The first round made the check pass, so it passes at the start of the second. On the base it still fails.
     edits = { "docs/a.md": `two${LF}` }; checkBefore = 0;
     await start(d, task, PR); expect((await collect(d)).checkBefore).toBe("pass"); await published();
@@ -532,11 +571,11 @@ describe("a whole second round", () => {
     await start(d, task, null); await collect(d); await published();
     const { branch, commit: first } = store.read().run as { branch: string; commit: string };
     const before = store.read(); sent.clear();
-    github.pull = pullAt(first, { state: "closed" });
+    github.pull = shown(first, { state: "closed" });
     expect((await errorOf(start(d, task, PR))).code).toBe("unknown-pr");
     expect(store.read()).toEqual(before); expect(sent.size).toBe(0);
 
-    github.pull = pullAt(first); edits = { "docs/a.md": `two${LF}` };
+    github.pull = shown(first); edits = { "docs/a.md": `two${LF}` };
     await start(d, task, PR); await collect(d);
     tools.findPull = async () => null; git(far, "update-ref", "-d", `refs/heads/${branch}`);
     expect((await errorOf(publish(d, tools))).code).toBe("unknown-pr");

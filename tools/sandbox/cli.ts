@@ -71,7 +71,7 @@ export function openDeps(config: SandboxConfig, borrowed: Borrowed, store: Store
     config, borrowed, store, proxmox: openProxmox(config), remote: openRemote(config), repo: openRepo(stateDir, `https://github.com/${config.repo}.git`),
     // Never with a longer limit. A device that is off would then read as refused and not as blocked, see broker/probe.ts.
     homeProbe: () => tcpProbe(config.probe.host, config.probe.port),
-    feedback: (pr, head) => readFeedback(config.repo, pr, head, borrowed.botUserId, openGhRead(d)),
+    feedback: (at) => readFeedback(config.repo, at, borrowed.botUserId, openGhRead(d)),
     checkTexts: (texts, named) => checkTexts({ hooks: hooksOf(borrowed.toolClone), owner: borrowed.owner, termsFile: borrowed.termsFile, identityHome: homedir() }, texts, named),
     runDir: (run) => join(stateDir, "runs", run),
   };
@@ -113,10 +113,10 @@ function openGhRead(d: Deps): GhRead {
 async function pullStatus(d: Deps, pr: number): Promise<CoordinatorLine> {
   const pull = d.store.read().pulls[String(pr)];
   if (pull === undefined) throw new SandboxRefusal("unknown-pr");
-  const gh = openGhRead(d);
+  const gh = openGhRead(d), at = { pr, branch: pull.branch, head: pull.head };
   // Checks of a commit that the pull request no longer stands at would say nothing about it.
-  await requireSamePull(d.config.repo, pr, pull.head, gh);
-  const found = await checkResults(d.config.repo, pull.head, d.borrowed.requiredChecks, gh);
+  await requireSamePull(d.config.repo, at, gh);
+  const found = await checkResults(d.config.repo, at, d.borrowed.requiredChecks, gh);
   return { ...(await status(d)), pr, head: pull.head, ...found };
 }
 

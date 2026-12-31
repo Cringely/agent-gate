@@ -10,6 +10,7 @@ import type { Code } from "./codes";
 import { INSTALL_AND_PATCH_SECONDS, agentSeconds, type Borrowed, type SandboxConfig } from "./config";
 import { SandboxError, SandboxRefusal } from "./errors";
 import { checkCommit, hasHiddenCharacter, stripHidden } from "./gate/gate";
+import type { PullAt } from "./feedback";
 import { filesHash } from "./files";
 import { childEnv, containsTerm, holdsToken, loadTerms, searched } from "./guard";
 import { hasRepeatedKey, hasShape, type Test } from "./json";
@@ -24,7 +25,7 @@ import { parseJobStatus, verdict } from "./verdict";
 export interface Task { id: string; title: string; why: string; prompt: string; check: { command: string[]; files: string[] }; closes: number[] }
 export interface Export { gitDir: string; base: string; onto: string; tar: Uint8Array; files: string[] }
 export interface RepoSource { export(branch: string | null): Promise<Export> }   // null: the default branch
-export interface Deps { config: SandboxConfig; borrowed: Borrowed; store: Store; proxmox: Pick<Proxmox, "needUnlocked" | "rollback" | "start" | "stop">; remote: Remote; repo: RepoSource; homeProbe: () => Promise<ProbeWord>; feedback: (pr: number, head: string) => Promise<Uint8Array>; checkTexts: (texts: string[], named: string[]) => Promise<void>; runDir: (run: string) => string }
+export interface Deps { config: SandboxConfig; borrowed: Borrowed; store: Store; proxmox: Pick<Proxmox, "needUnlocked" | "rollback" | "start" | "stop">; remote: Remote; repo: RepoSource; homeProbe: () => Promise<ProbeWord>; feedback: (at: PullAt) => Promise<Uint8Array>; checkTexts: (texts: string[], named: string[]) => Promise<void>; runDir: (run: string) => string }
 
 const MAX_GATEWAY_AGE_DAYS = 35;
 const WORKER_START_LIMIT_MS = 180_000;
@@ -149,9 +150,10 @@ export function openRepo(stateDir: string, address: string): RepoSource {
       try {
         await git(["fetch", "-q", "--no-tags", "origin", ...names.map((name) => `+${name}:${local(name)}`)], FETCH_LIMIT_MS);
       } catch (error) {
-        // A fetch fails in the same way for a branch that was deleted and for a remote that does not answer. This ends
-        // with 2 only when the remote answered and has no such branch.
-        if (branch !== null && (await run(["ls-remote", "--exit-code", "origin", names[1]!], GIT_LIMIT_MS)).code === 2) throw new SandboxRefusal("head-mismatch");
+        // A fetch fails in the same way for a branch that was deleted and for a remote that does not answer. So
+        // the remote is asked. It also lists a longer name that ends the same way.
+        const end = branch === null ? null : await run(["ls-remote", "origin", names[1]!], GIT_LIMIT_MS);
+        if (end?.code === 0 && !new TextDecoder().decode(end.stdout).trim().split("\n").map((line) => line.split("\t")[1] ?? "").includes(names[1]!)) throw new SandboxRefusal("head-mismatch");
         throw error;
       }
       const [base, onto = base] = (await git(["rev-parse", ...names.map(local)])).toString().trim().split("\n") as [string, string?];
@@ -270,7 +272,7 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
   if (pull !== null && pull.task !== task.id) throw new SandboxRefusal("task-invalid");
   await refusePrivate(d, data.run, task);
   // First, because it refuses a pull request that is closed, and the branch of one is often gone.
-  const feedback = pull === null ? null : await d.feedback(pr!, pull.head);
+  const feedback = pull === null ? null : await d.feedback({ pr: pr!, branch: pull.branch, head: pull.head });
   const source = await d.repo.export(pull?.branch ?? null);
   if (pull !== null && source.onto !== pull.head) throw new SandboxRefusal("head-mismatch");   // somebody else pushed
   if (!task.check.files.every((f) => source.files.some((p) => (f.endsWith("/") ? p.startsWith(f) : p === f)))) throw new SandboxRefusal("task-invalid");
