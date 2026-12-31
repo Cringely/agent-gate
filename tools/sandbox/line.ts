@@ -27,7 +27,7 @@ export interface CoordinatorLine {
   others: number;        // all other checks, counted
 }
 
-const PATH_RE = /^[A-Za-z0-9._\/-]{1,120}$/;
+const PATH_RE = /^[A-Za-z0-9._\/-]{1,200}$/;   // as long as the gate takes one
 const known = (n: number | null) => (Number.isSafeInteger(n) && n! >= 0 ? n : null);
 const whole = (n: number) => known(n) ?? 0;
 
