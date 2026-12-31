@@ -414,7 +414,7 @@ describe("start", () => {
     await refuses(start(d, task, null), "lease-open");
   });
   // The store takes whole cents only, and a save that is refused here would count no failure.
-  test.each([[12_345.6, 1], [15_000, 2], [0.4, 0], [1e300, Number.MAX_SAFE_INTEGER]])("giving up over a lease that spent %d millionths of a dollar is saved as %d cents", async (spentMicroUsd, spentCents) => {
+  test.each([[12_345.6, 2], [15_000, 2], [0.4, 1], [0, 0], [1e300, Number.MAX_SAFE_INTEGER]])("giving up over a lease that spent %d millionths of a dollar is saved as %d cents", async (spentMicroUsd, spentCents) => {
     remote.startJob = async () => { remote.lease = { ...remote.lease, spentMicroUsd, succeeded: 1, refused: 2 }; throw new SandboxError("worker-down"); };
     await errorOf(start(d, task, null));
     expect(d.store.read()).toMatchObject({ failedInARow: 1, run: { state: "failed", lease: { succeeded: 1, refused: 2, spentCents } } });
@@ -618,9 +618,9 @@ describe("collect", () => {
   test("a good run is collected, its files are kept and the worker is reset", async () => {
     const line = await collect(d);
     expect(order).toEqual(["leaseStatus", "jobDone", "closeLease", "get status.json", "get patch.diff", "get report.txt", "get check.log", ...KEPT, "rollback"]);
-    expect(run()).toMatchObject({ state: "collected", code: "ok", checkBefore: "fail", resetOk: true, lease: { succeeded: 5, refused: 1, spentCents: 42 } });
+    expect(run()).toMatchObject({ state: "collected", code: "ok", checkBefore: "fail", resetOk: true, lease: { succeeded: 5, refused: 1, spentCents: 43 } });
     expect(d.store.read().failedInARow).toBe(0);
-    expect(line).toMatchObject({ run: run().id, state: "collected", code: "ok", lease: "closed", resetOk: true, checkBefore: "fail", succeeded: 5, refused: 1, spentCents: 42 });
+    expect(line).toMatchObject({ run: run().id, state: "collected", code: "ok", lease: "closed", resetOk: true, checkBefore: "fail", succeeded: 5, refused: 1, spentCents: 43 });
     for (const [name, content] of [["patch.diff", "a patch"], ["report.txt", "a report"], ["check.log", "a log"], ["status.json", JSON.stringify(JOB)]]) expect(readFileSync(inRunFolder(name!), "utf8")).toBe(content!);
   });
   test("a job that still runs refuses and changes nothing", async () => {
@@ -773,7 +773,7 @@ describe("collect", () => {
     await errorOf(collect(d));
     spy.mockRestore();
     expect(run().state).toBe("collecting"); expect(posts()).toEqual([]);
-    expect(await collect(d)).toMatchObject({ state: "collected", code: "ok", resetOk: true, checkBefore: "fail", succeeded: 5, refused: 1, spentCents: 42 });
+    expect(await collect(d)).toMatchObject({ state: "collected", code: "ok", resetOk: true, checkBefore: "fail", succeeded: 5, refused: 1, spentCents: 43 });
   });
   test("a reset and a stop that both fail leave the verdict as it was saved", async () => {
     d.proxmox = { ...d.proxmox, rollback: () => { throw new Error("no answer"); }, stop: () => { throw new Error("no answer"); } };
@@ -1046,6 +1046,11 @@ describe("status", () => {
     remote.broken.set("leaseStatus", new SandboxError("gateway-down"));
     expect(await status(d)).toMatchObject({ lease: "unreachable", succeeded: null, refused: null, spentCents: null });
     expect(d.store.read()).toEqual(before);
+  });
+  test.each([[0, 0], [1, 1], [4_000, 1], [10_000, 1], [10_001, 2]])("%d millionths of a dollar read as %d cents, so that a cost never reads lower than it was", async (spentMicroUsd, spentCents) => {
+    await start(d, task, null);
+    remote.lease = { ...remote.lease, spentMicroUsd };
+    expect((await status(d)).spentCents).toBe(spentCents); expect((await collect(d)).spentCents).toBe(spentCents);
   });
   test("a run that never had a lease spent nothing", async () => {
     remote.broken.set("waitForWorker", new SandboxError("worker-down"));

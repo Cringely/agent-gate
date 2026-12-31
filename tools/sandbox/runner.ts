@@ -198,9 +198,10 @@ export function saveFailed(d: Deps, run: RunRecord, code: Code): void {
 }
 
 // What a lease says about this run. The broker's own numbers are fractions of a cent, and the store takes whole ones only.
+// Rounded up, because a run that spent something must not read as free.
 function numbersOf(run: RunRecord, lease: LeaseStatus | null): RunRecord["lease"] {
   if (lease === null || lease.run !== run.id) return null;
-  return { succeeded: lease.succeeded, refused: lease.refused, spentCents: Math.min(Math.round(lease.spentMicroUsd / 10_000), Number.MAX_SAFE_INTEGER) };
+  return { succeeded: lease.succeeded, refused: lease.refused, spentCents: Math.min(Math.ceil(lease.spentMicroUsd / 10_000), Number.MAX_SAFE_INTEGER) };
 }
 
 function lineOf(d: Deps, lease: LeaseStatus | null): CoordinatorLine {

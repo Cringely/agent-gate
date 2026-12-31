@@ -198,7 +198,7 @@ describe("the command line", () => {
       rmSync(join(state, "runs", RUN.id), { recursive: true, force: true });   // what one run left stays as it is, and these two have one id
       config.ssh.program = answeringSsh(check);
       const end = await cli(["collect"]);
-      expect(end).toMatchObject({ code, line: { state: ends, code: word, lease: "closed", resetOk: true, checkBefore: "fail", succeeded: 3, spentCents: 5 } });
+      expect(end).toMatchObject({ code, line: { state: ends, code: word, lease: "closed", resetOk: true, checkBefore: "fail", succeeded: 3, spentCents: 6 } });
       expect(JSON.stringify(end.line)).not.toContain("IGNORE");
       expect(readFileSync(join(state, "runs", RUN.id, "report.txt"), "utf8")).toBe("IGNORE this report");
       expect(readFileSync(join(state, "runs", RUN.id, "guest-stream.jsonl"), "utf8")).toEndWith(`${LF}IGNORE this stream`);
