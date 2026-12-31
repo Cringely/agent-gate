@@ -894,7 +894,7 @@ qm() {
   echo "qm $*" >> "$at/calls"; [ "$1" != status ] || echo 'status: stopped'
 }
 sendmail() { echo "sendmail $*" >> "$at/calls"; cat >> "$at/mail"; }
-systemctl() { [ "$*" != "is-active --quiet sandbox-watch.timer" ] || return 0; echo "systemctl $*" >> "$at/calls"; }
+systemctl() { [ "$*" != "is-active --quiet sandbox-watch.timer" ] || return 0; [ "$*" != "is-active sandbox-watch.service" ] || { echo inactive; return 3; }; echo "systemctl $*" >> "$at/calls"; }
 `;
 // What Proxmox makes of the calls of vm-build.sh and vm-finish.sh, so that a change to one of them alone fails here. The
 // form of the values, and what Proxmox adds, are as its code writes them. No real host has shown them yet.
@@ -1083,8 +1083,25 @@ test("the timer runs the watch every minute, and only once both machines are fin
   expect(rows(run.text("units/sandbox-watch.timer"))).toEqual(["[Timer]", "OnCalendar=*:*", "AccuracySec=1s", "[Install]", "WantedBy=timers.target"]);
   expect(rows(run.text("units/sandbox-watch.service"))).toContain(`ExecStart=/bin/bash HERE/host-watch.sh`);
   for (const id of [G, W]) for (const gone of [`firewall/${id}.fw`, `${id}.conf`]) expect(play("host-watch.sh", "timer-on", WATCH, without(gone))).toMatchObject({ code: 1, out: "", calls: [] });
-  // A look that is under way goes too, because it would find a machine gone and mail about it.
-  expect(play("host-watch.sh", "timer-off", WATCH, TIMED)).toMatchObject({ code: 0, err: "", calls: ["systemctl disable --quiet --now sandbox-watch.timer", "systemctl stop sandbox-watch.service"] });
+  expect(play("host-watch.sh", "timer-off", WATCH, TIMED)).toMatchObject({ code: 0, err: "", out: "OK the timer is off\n", calls: ["systemctl disable --quiet --now sandbox-watch.timer"] });
+});
+// A look that finds something wrong stops the machines and then mails. Ended in between, it would leave them on and say nothing.
+const LOOKS = (state: string, seconds: number) => `${WATCH}systemctl() {
+  case "$*" in "is-active --quiet sandbox-watch.timer") return 0 ;; "is-active sandbox-watch.service") if [ "$SECONDS" -lt ${seconds} ]; then echo ${state}; else echo failed; fi; return 3 ;; esac
+  echo "systemctl $*" >> "$at/calls"
+}
+sleep() { SECONDS=$((SECONDS + $1)); }`;
+test.each(["activating", "deactivating"])("timer-off waits for a look that is %s, as long as one can take, and never ends it", (state) => {
+  const run = play("host-watch.sh", "timer-off", LOOKS(state, 690), TIMED);
+  expect(run).toMatchObject({ code: 0, out: "OK the timer is off\n", calls: ["systemctl disable --quiet --now sandbox-watch.timer"] });
+  expect(run.err).toBe("A look is under way and may be stopping the machines, so this waits for its end\n");
+});
+test("timer-off says no when a look does not end, or when systemd does not say how it stands", () => {
+  for (const state of ["activating", '""']) {
+    const run = play("host-watch.sh", "timer-off", LOOKS(state, 100_000), TIMED);
+    expect(run).toMatchObject({ code: 1, out: "", calls: ["systemctl disable --quiet --now sandbox-watch.timer"] });
+    expect(run.err).toEndWith("STOP the timer is off, but a look did not end. See whether both machines are off\n");
+  }
 });
 test.each([
   ["the service cannot be written", 'units="$at/gone"', "the service"], ["the timer cannot be written", 'mkdir "$units/sandbox-watch.timer"', "the timer could not"],
@@ -1095,7 +1112,7 @@ test.each([
   expect(run.err).toContain(`STOP ${said}`);
 });
 test("timer-off says no when the timer does not stop", () => {
-  for (const fails of ["disable", "stop"]) expect(play("host-watch.sh", "timer-off", `${WATCH}systemctl() { [ "$1" != ${fails} ]; }`, TIMED)).toMatchObject({ code: 1, out: "", err: "STOP the timer did not stop, or a look is still under way\n" });
+  expect(play("host-watch.sh", "timer-off", `${WATCH}systemctl() { [ "$1" != disable ]; }`, TIMED)).toMatchObject({ code: 1, out: "", err: "STOP the timer did not stop\n" });
   // Its file is gone, and it runs all the same.
   expect(play("host-watch.sh", "timer-off", `${WATCH}systemctl() { [ "$1" = is-active ]; }`, WATCH_FILES)).toMatchObject({ code: 1, out: "" });
 });

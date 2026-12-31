@@ -267,7 +267,7 @@ Before the first run, see once that the worker's probe notices a missing filter.
 
 The broker has to run for this, and it does not listen before `credential` is in place. It does not look at what the file holds, so a dummy will do and the real one can wait: use the command under "The gateway image" with `"dummy"` in place of `op read --no-newline <reference>`, and later the same command with the real one. Run the runner's `status` once too, because that writes `ssh_config`.
 
-1. With both machines finished, the gateway running and the timer on, run `qm start <number of the worker>` on the host and then `bash /root/sandbox/host-watch.sh timer-off`.
+1. With both machines finished, the gateway running and the timer on, run `qm start <number of the worker>` on the host and then `bash /root/sandbox/host-watch.sh timer-off`. It waits for a look that is under way, which can take some minutes.
 2. In `/etc/pve/firewall/<number of the worker>.fw` delete ` -sport 1024:65535`, and wait half a minute.
 3. On the workstation run these two. Both have to say `answered`:
 
