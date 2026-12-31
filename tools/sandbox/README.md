@@ -197,7 +197,7 @@ The git identity, the pinned clone, the term list, the diff limit, the required 
 
 ## SSH to the machines
 
-`remote.ts` starts the ssh program of the config with a config file of its own, `ssh_config` in `stateDir`, which it writes again before each command. It has not met a real machine.
+`remote.ts` starts the ssh program of the config with a config file of its own, `ssh_config` in `stateDir`. Before each command it writes the file again when it is missing or holds another text, and when that fails, the command ends with `internal`. It has not met a real machine.
 
 - The file in `knownHostsFile` has to list the two machines as `sandbox-gateway` and `sandbox-worker`, not by address. A machine with another key or none there is refused.
 - `ssh.worker` has to be the worker's address as the gateway's setup got it, because the gateway forwards to that one only.

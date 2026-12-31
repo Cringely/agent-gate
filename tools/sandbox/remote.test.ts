@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Lease } from "./broker/lease";
@@ -99,13 +99,29 @@ describe("the ssh config", () => {
     for (const seen of [gateway, worker]) expect(seen.filter((line) => line.startsWith("identityfile"))).toHaveLength(1);
     expect(gateway.some((line) => line.startsWith("proxycommand"))).toBe(false);
   });
-  test("it is written into the state folder before each command", async () => {
+  test("it is written into the state folder when it is not there before a command", async () => {
     const file = join(DIR, "ssh_config"), found: string[] = [];
     const { r, calls } = remote(() => { found.push(readFileSync(file, "utf8")); rmSync(file); return says(STATUS); });
     await r.leaseStatus(); await r.leaseStatus();
     expect(found).toEqual([sshConfigText(ssh, file), sshConfigText(ssh, file)]);
     expect(calls[0]!.cmd).toEqual([ssh.program, "-F", file, "sandbox-gateway", "status"]);
     expect(calls[0]!.options.cwd).toBe(DIR);
+  });
+  // The lease has to close also when the folder can only be read by then.
+  test("it is left alone when it holds the right text, and written anew when it does not", async () => {
+    const file = join(DIR, "ssh_config"), r = always(says(STATUS)), old = new Date("2026-01-01T00:00:00Z");
+    writeFileSync(file, sshConfigText(ssh, file)); utimesSync(file, old, old);
+    await r.leaseStatus(); expect(statSync(file).mtime).toEqual(old);
+    writeFileSync(file, sshConfigText({ ...ssh, gateway: "192.0.2.3" }, file));
+    await r.leaseStatus(); expect(readFileSync(file, "utf8")).toBe(sshConfigText(ssh, file));
+  });
+  test("one with another text that cannot be written is never used", async () => {
+    const file = join(DIR, "ssh_config"), { r, calls } = remote(() => says(STATUS));
+    rmSync(file, { force: true });
+    // root may write every plain file, but this one takes nothing from anybody.
+    if (process.platform === "win32") { writeFileSync(file, "old"); chmodSync(file, 0o444); } else symlinkSync("/proc/version", file);
+    try { await expectBroke(r.leaseStatus(), "internal"); } finally { if (process.platform === "win32") chmodSync(file, 0o644); rmSync(file); }
+    expect(calls).toEqual([]);
   });
   test("a state folder that cannot be written is no fault of the far side, and the wait ends at once", async () => {
     const r = openRemote({ ...config, paths: { ...config.paths, stateDir: join(DIR, "absent") } }, async () => { throw new Error("ssh was started"); });
