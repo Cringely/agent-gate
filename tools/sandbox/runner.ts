@@ -322,13 +322,13 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
     if (opened.state !== "open" || opened.run !== run.id) throw new SandboxError("gateway-down", "after the open the gateway names no open lease of this run");
     save(d, run = { ...run, leaseOpened: true });   // before the job, so that whoever gives the run up knows that there can be one
     await d.remote.startJob();
+    save(d, { ...run, state: "running" });   // in here, because a job that no store calls running can only be thrown away
   } catch (error) {
     // cli.ts writes down an error, and a refusal only here.
     if (error instanceof SandboxRefusal) log(d, run, `start stopped at ${step}: ${error.code}`);
     await giveUp(d, run, error);
     throw error;
   }
-  save(d, { ...run, state: "running" });
   return lineOf(d, opened);
 }
 

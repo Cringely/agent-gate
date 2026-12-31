@@ -404,6 +404,16 @@ describe("start", () => {
     expect(run()).toMatchObject({ state: "failed", code: "internal" });
   });
 
+  // The job is on by then, so without this it would work on with an open lease, and only abandon would be left.
+  test("a start that cannot save that the run is on gives it up", async () => {
+    const write = d.store.write.bind(d.store);
+    const spy = spyOn(d.store, "write").mockImplementation((data) => { if (data.run?.state === "running") throw new Error("the disk is full"); write(data); });
+    const error = await errorOf(start(d, task, null));
+    spy.mockRestore();
+    expect(error.message).toBe("the disk is full"); expect(order).toContain("startJob");
+    expect(remote.lease.state).toBe("closed"); expect(host.vmStatus).toBe("stopped"); expect(run()).toMatchObject({ state: "failed", code: "internal" });
+    expect(d.store.read().failedInARow).toBe(1); expect(order).toContain("get stream.jsonl");
+  });
   test("a process that dies after the first save leaves a run that only abandon ends", async () => {
     const write = d.store.write.bind(d.store);
     const spy = spyOn(d.store, "write").mockImplementation((data) => { write(data); if (data.run !== null) throw new Error("killed"); });
