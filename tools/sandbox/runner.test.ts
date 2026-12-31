@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { LeaseStatus, OpenArgs } from "./broker/lease";
 import { agentSeconds, type Borrowed, type SandboxConfig } from "./config";
+import { checkTexts } from "./checks";
 import example from "./config.example.json";
 import { SandboxError, SandboxRefusal } from "./errors";
 import { FakeProxmox } from "./fakes";
@@ -279,6 +280,21 @@ describe("start", () => {
     await start(d, task, null);
     expect(seen).toEqual([[task.title, task.why, task.prompt, task.check.command.join(" ")], [task.id, ...task.check.files]]);
   });
+  // With the real search, on copies of the operator's hooks and a made-up list.
+  test.each<[string, (name: string) => Partial<Task>]>([
+    ["title", (name) => ({ title: `docs: thank ${name}` })], ["reason", (name) => ({ why: `${name.replace(" ", LF)} asked for it.` })], ["prompt", (name) => ({ prompt: `Ask${LF}${name.replace(" ", LF)}.` })],
+    ["command", (name) => ({ check: { ...task.check, command: ["echo", ...name.split(" ")] } })], ["id", (name) => ({ id: name.toLowerCase().replace(" ", "-") })], ["check files", (name) => ({ check: { ...task.check, files: [...task.check.files, `docs/${name.replace(" ", "_")}.md`] } })],
+  ])("a listed name in the %s refuses before anything is fetched, and no output holds it", async (_field, change) => {
+    const home = folder(), NAME = "Zebulon Quince";
+    writeFileSync(join(home, ".claude-account-identity.json"), JSON.stringify({ names: [NAME], emails: ["zq@example.invalid"] }));
+    d.checkTexts = (texts, named) => checkTexts({ hooks: join(import.meta.dir, "fixtures", "hooks"), owner: { gitName: "Fixture Owner", gitEmail: "owner@example.invalid", ghUser: "fixture-owner" }, termsFile: TERMS, identityHome: home }, texts, named);
+    let isFetched = false;
+    d.repo = { export: async () => { isFetched = true; throw new Error("fetched"); } };
+    const error = await errorOf(start(d, { ...task, ...change(NAME) }, null));
+    expect(error).toBeInstanceOf(SandboxRefusal); expect(error.code).toBe("task-invalid"); expect(isFetched).toBe(false);
+    const logged = readFileSync(join(d.config.paths.stateDir, "runner.log"), "utf8");
+    expect(logged).toEndWith(`Z the task holds a listed name or email${LF}`); expect(`${logged}${error.stack}`).not.toMatch(/zebulon|quince/i);
+  }, 60_000);
   test.each([["identity", "task-invalid", "the task holds a listed name or email"], ["term", "task-invalid", "the task holds a listed term"], ["secret", "task-invalid", "the task holds a listed token"], ["canary-missed", "canary-missed", "the hooks could not search the task: canary-missed"], ["check-setup", "check-setup", "the hooks could not search the task: check-setup"]] as const)(
     "a search of the task that ends with %s refuses with %s before anything is fetched or saved", async (said, code, words) => {
       d.checkTexts = async () => { throw new SandboxRefusal(said); }; let isFetched = false;
@@ -430,8 +446,29 @@ describe("a later round", () => {
     expect(run()).toMatchObject({ state: "running", pr: 7, base, onto: head, branch });
     expect(run().id).not.toBe("0123456789ab");
     expect(order.slice(-5)).toEqual(["put base.tar", "put task.json", "put feedback.txt", "openLease", "startJob"]);
-    expect(seen).toEqual([[7, head]]);
+    expect(seen).toEqual([[{ pr: 7, branch, head }]]);
     expect(listTar(remote.sent.get("base.tar")!)).toEqual([".gitattributes", "docs/a.md", "docs/first round.md", "test/example.test.ts"]);
+    expect(new TextDecoder().decode(remote.sent.get("feedback.txt"))).toBe("feedback"); expect(readFileSync(inRunFolder("feedback.txt"), "utf8")).toBe("feedback");
+  });
+  test("the feedback is read before the worker is touched, and an error there is no failed run", async () => {
+    opened();
+    d.feedback = async () => { throw new SandboxError("internal", "the reviews could not be read whole"); };
+    expect((await errorOf(start(d, task, 7))).code).toBe("internal");
+    expect(posts()).toEqual([]); expect(d.store.read()).toMatchObject({ run: null, failedInARow: 0 });
+  });
+  test("a pull request that is closed refuses before the worker is touched, also when its branch is gone", async () => {
+    const { dir, branch } = opened();
+    git(dir, "branch", "-q", "-D", branch);
+    d.feedback = async () => { throw new SandboxRefusal("unknown-pr"); };
+    await refuses(start(d, task, 7), "unknown-pr");
+    expect(posts()).toEqual([]); expect(d.store.read()).toMatchObject({ run: null, failedInARow: 0 });
+  });
+  test("a branch that was deleted refuses before the worker is touched", async () => {
+    const { dir, branch } = opened();
+    await d.repo.export(branch);   // the clone still has its copy
+    git(dir, "branch", "-q", "-D", branch);
+    await refuses(start(d, task, 7), "head-mismatch");
+    expect(posts()).toEqual([]); expect(d.store.read()).toMatchObject({ run: null, failedInARow: 0 });
   });
   test("a branch that somebody else pushed to refuses", async () => {
     const { dir, branch } = opened();
@@ -506,8 +543,20 @@ describe("the repository a run starts from", () => {
     // Compared as true or false, because a failed toContain prints the whole environment.
     expect(env.includes("GIT_TERMINAL_PROMPT=0")).toBe(true); expect(env.includes(token)).toBe(false);
   });
-  test("a remote or a branch that is not there is an error", async () => {
-    for (const [address, branch] of [[join(ROOT, "absent"), null], [shared.dir, "sandbox/absent"]] as const) {
+  test("a branch that is not there refuses", () => refuses(openRepo(folder(), shared.dir).export("sandbox/absent"), "head-mismatch"));
+  test("a fetch of the default branch that fails here is an error and no missing branch, although the remote answers", async () => {
+    const at = folder(), refs = join(at, "repo.git", "refs", "remotes", "origin");
+    mkdirSync(refs, { recursive: true }); writeFileSync(join(refs, "HEAD.lock"), "");
+    const error = await errorOf(openRepo(at, shared.dir).export(null));
+    expect(error).toBeInstanceOf(SandboxError); expect(error.detail).toBe("git fetch: exit 1");
+  });
+  test("a branch that was deleted refuses although another one ends in its whole name", async () => {
+    const dir = folder(), branch = "sandbox/harness-123-0123456789ab";
+    git(dir, "init", "-q", "-b", "master"); commit(dir, { "docs/a.md": "one" }); git(dir, "update-ref", `refs/heads/x/refs/heads/${branch}`, "HEAD");
+    await refuses(openRepo(folder(), dir).export(branch), "head-mismatch");
+  });
+  test("a remote that is not there is an error, whatever the branch", async () => {
+    for (const [address, branch] of [[join(ROOT, "absent"), null], [join(ROOT, "absent"), "sandbox/absent"]] as const) {
       const error = await errorOf(openRepo(folder(), address).export(branch));
       expect(error).toBeInstanceOf(SandboxError); expect(error.code).toBe("internal"); expect(error.detail).toStartWith("git fetch");
     }
@@ -780,7 +829,7 @@ describe("a task file", () => {
     ...[["an email address", "someone@example.org"], ["an address in brackets", "<someone@example.org>"], ["an address without a dot", "root@example"], ["an address in quotes", '"some one"@example.org'],
       ["a wide sign in an address", `someone${String.fromCharCode(0xff20)}example.org`], ["a small sign in an address", `someone${String.fromCharCode(0xfe6b)}example.org`],
       ["an address in wide letters", "someone@example.org".replace(/./g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0))],
-      ["an address split by hidden characters", ["some", "one", "@", "example.org"].join(String.fromCharCode(0x200b))],
+      ["an address split by hidden characters", ["some", "one", "@", "example.org"].join(String.fromCharCode(0xfeff))],
     ].map(([what, text]): [string, (t: any) => void] => [`a title with ${what}`, (t) => { t.title = `docs: ask ${text} first`; }]),
     // What the publish tool refuses in a title and in a body.
     ["a title that is an attribution line", (t) => { t.title = "Co-authored-by: Someone"; }], ["a title that names its generator", (t) => { t.title = "Generated with a tool"; }],

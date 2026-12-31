@@ -13,7 +13,7 @@ export interface CoordinatorLine {
   code: Code;
   lease: LeaseView;
   resetOk: boolean | null;               // false: the worker was not put back after the run
-  checkBefore: "pass" | "fail" | null;   // the check on the untouched base commit
+  checkBefore: "pass" | "fail" | null;   // the check on the commit the run started from: the base, or in a later round the pull request's last commit
   succeeded: number;
   refused: number;
   spentCents: number;

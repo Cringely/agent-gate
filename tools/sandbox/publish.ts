@@ -38,12 +38,13 @@ const ABOUT_THE_CHANGE: readonly Code[] = ["secret", "identity", "term", "attrib
 const BEFORE = { fail: "failed", pass: "also passed", unknown: "was not measured" };
 
 // Written from the task and from numbers. Nothing the worker chose goes in, not even a file's name.
-export function buildBody(task: Task, gate: Extract<GateResult, { ok: true }>, checkBefore: "pass" | "fail" | null): string {
+// In a later round the worker starts from the pull request's last commit, so what the check said before says nothing about the base.
+export function buildBody(task: Task, gate: Extract<GateResult, { ok: true }>, checkBefore: "pass" | "fail" | null, isLaterRound = false): string {
   const added = gate.files.filter((file) => file.isNew).length;
   return [
     task.why, "",
     "**Changed**", `- ${gate.files.length - added} files changed, ${added} new`, "",
-    "**Tested**", `- \`${task.check.command.join(" ")}\` passed after the change, as the sandbox reports. Before the change it ${BEFORE[checkBefore ?? "unknown"]}. CI runs the suites again.`, "",
+    "**Tested**", `- \`${task.check.command.join(" ")}\` passed after the change, as the sandbox reports. ${isLaterRound ? "Before this round, on the pull request's last commit," : "Before the change"} it ${BEFORE[checkBefore ?? "unknown"]}. CI runs the suites again.`, "",
     "**Known gaps**", "- Written by an unattended agent. No person has read the change.", "",
     ...(task.closes.length === 0 ? [] : [...task.closes.map((issue) => `Closes #${issue}`), ""]),
     // The two forms that agent-harness-core's CONTRIBUTING.md allows here.
@@ -61,16 +62,33 @@ export async function publish(d: Deps, tools: PublishTools): Promise<Coordinator
   if (!(await tools.goesToGitHub())) throw new SandboxRefusal("check-setup");
   const tool = tools.toolState();
   if (tool.dirty || tool.revision !== (await tools.remoteHead(DEFAULT_BRANCH))) throw new SandboxRefusal("tool-stale");
-  const requireSameTool = () => {
-    let now: ReturnType<PublishTools["toolState"]> | null = null;
-    try { now = tools.toolState(); } catch {}
-    if (now === null || now.dirty || now.revision !== tool.revision) throw new SandboxRefusal("tool-moved");
+  const requireSameTool = (when: string) => {
+    let why: string | null = "unreadable";
+    try {
+      const now = tools.toolState();
+      why = now.dirty ? "not clean" : now.revision !== tool.revision ? "another commit" : null;
+    } catch {}
+    if (why === null) return;
+    // Fixed words only. The text of an error could hold a path.
+    log(d, run, `tool-moved ${when}: ${why}`);
+    throw new SandboxRefusal("tool-moved");
   };
 
   const task = startedTask(d, found!), bodyFile = join(d.runDir(found!.id), BODY_FILE);
   let run: RunRecord = found!;
   const { branch } = run;
+  // The run's pull request, on file as soon as it is seen. Once it is closed or merged it gets nothing more, and no new one
+  // is opened in its place.
+  const openPull = async () => {
+    const pull = await tools.findPull(branch);
+    if (run.pr !== null && pull?.number !== run.pr) throw new SandboxRefusal("unknown-pr");
+    if (run.pr === null && pull !== null) save(d, run = { ...run, pr: pull.number });
+    return pull;
+  };
   const at = await tools.remoteHead(branch);
+  // Somebody else's commit lies on top or in place of one that may have been pushed. Before anything on file changes, because the
+  // repeat after it is gone needs the commit that is there then.
+  if (run.commit !== null && at !== null && at !== run.commit && at !== run.onto) throw new SandboxRefusal("head-mismatch");
   // Until the commit is on GitHub nothing is public, so the hooks and the lists of today judge the change again.
   if (run.commit === null || at !== run.commit) run = await prepare(d, tools, run, task, bodyFile);
   const commit = run.commit!;
@@ -78,9 +96,11 @@ export async function publish(d: Deps, tools: PublishTools): Promise<Coordinator
   if (at !== commit) {
     // An earlier publish may have opened the pull request without hearing of it, and somebody may have closed it since. Asked only
     // here, because gh needs the token.
-    await tools.findPull(branch);
+    await openPull();
+    // Deleted, put back or moved on by somebody else. The push itself holds to the same, for a change after this look.
+    if (run.pr !== null && at !== run.onto) throw new SandboxRefusal("head-mismatch");
     // The checks can take minutes. The hooks that this push starts come from the clone and get the token with it.
-    requireSameTool();
+    requireSameTool("before the push");
     if (!(await tools.goesToGitHub())) throw new SandboxRefusal("check-setup");
     const token = tools.token();
     // The text of an error stays here, because it could hold what the call was given.
@@ -88,9 +108,9 @@ export async function publish(d: Deps, tools: PublishTools): Promise<Coordinator
     if ((await tools.remoteHead(branch)) !== commit) throw new SandboxRefusal("head-mismatch");
   }
 
-  const pull = await tools.findPull(branch);
+  const pull = await openPull();
   // The push can take minutes as well, and the publish tool comes from the clone and asks gh for a token.
-  requireSameTool();
+  requireSameTool("before the publish tool");
   const { code } = await tools.publishTool([
     "pr", ...(pull === null ? ["create"] : ["edit", "--pr", String(pull.number)]), "--repo", config.repo, "--base", DEFAULT_BRANCH,
     // The title in one word with its option, because the publish tool would take one that starts with a hyphen for another option.
@@ -100,10 +120,10 @@ export async function publish(d: Deps, tools: PublishTools): Promise<Coordinator
     log(d, run, `the publish tool ended with ${code === null ? "no exit code" : `exit ${code}`}`);
     throw new SandboxRefusal("publish-failed");
   }
-  const made = await tools.findPull(branch);
+  const made = await openPull();
   if (made === null) throw new SandboxRefusal("publish-failed");
   if (made.head !== commit) throw new SandboxRefusal("head-mismatch");
-  requireSameTool();
+  requireSameTool("at the end");
 
   const data = d.store.read();
   d.store.write({
@@ -130,7 +150,7 @@ async function prepare(d: Deps, tools: PublishTools, found: RunRecord, task: Tas
   run = { ...run, gate: { changed: old.length, added: gate.files.length - old.length, diffBytes: gate.diffBytes, paths: old } };
   save(d, run);
 
-  const body = buildBody(task, gate, run.checkBefore);
+  const body = buildBody(task, gate, run.checkBefore, run.onto !== run.base);
   let commit: string;
   try {
     ({ commit } = await tools.checks({

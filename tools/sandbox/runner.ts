@@ -10,6 +10,7 @@ import type { Code } from "./codes";
 import { INSTALL_AND_PATCH_SECONDS, agentSeconds, type Borrowed, type SandboxConfig } from "./config";
 import { SandboxError, SandboxRefusal } from "./errors";
 import { checkCommit, hasHiddenCharacter, stripHidden } from "./gate/gate";
+import type { PullAt } from "./feedback";
 import { filesHash } from "./files";
 import { childEnv, containsTerm, holdsToken, loadTerms, searched } from "./guard";
 import { hasRepeatedKey, hasShape, type Test } from "./json";
@@ -24,7 +25,7 @@ import { parseJobStatus, verdict } from "./verdict";
 export interface Task { id: string; title: string; why: string; prompt: string; check: { command: string[]; files: string[] }; closes: number[] }
 export interface Export { gitDir: string; base: string; onto: string; tar: Uint8Array; files: string[] }
 export interface RepoSource { export(branch: string | null): Promise<Export> }   // null: the default branch
-export interface Deps { config: SandboxConfig; borrowed: Borrowed; store: Store; proxmox: Pick<Proxmox, "needUnlocked" | "rollback" | "start" | "stop">; remote: Remote; repo: RepoSource; homeProbe: () => Promise<ProbeWord>; feedback: (pr: number, head: string) => Promise<Uint8Array>; checkTexts: (texts: string[], named: string[]) => Promise<void>; runDir: (run: string) => string }
+export interface Deps { config: SandboxConfig; borrowed: Borrowed; store: Store; proxmox: Pick<Proxmox, "needUnlocked" | "rollback" | "start" | "stop">; remote: Remote; repo: RepoSource; homeProbe: () => Promise<ProbeWord>; feedback: (at: PullAt) => Promise<Uint8Array>; checkTexts: (texts: string[], named: string[]) => Promise<void>; runDir: (run: string) => string }
 
 const MAX_GATEWAY_AGE_DAYS = 35;
 const WORKER_START_LIMIT_MS = 180_000;
@@ -128,10 +129,12 @@ export const ownSettings = (address: string): string[] =>
 // The target repository as a bare clone in the state folder. It is public, so git gets no credential helper and may not
 // prompt. Every step can be repeated, so a clone that was cut off is finished by the next export.
 export function openRepo(stateDir: string, address: string): RepoSource {
-  async function git(args: string[], timeoutMs = GIT_LIMIT_MS): Promise<Buffer> {
-    // Without a setting, archive follows the line ends of the system.
-    const end = await runBounded(["git", "--git-dir", join(stateDir, "repo.git"), ...ownSettings(address), "-c", "core.autocrlf=false", "-c", "core.eol=lf", ...args],
+  // Without a setting, archive follows the line ends of the system.
+  const run = (args: string[], timeoutMs: number) =>
+    runBounded(["git", "--git-dir", join(stateDir, "repo.git"), ...ownSettings(address), "-c", "core.autocrlf=false", "-c", "core.eol=lf", ...args],
       { cwd: stateDir, env: childEnv(process.env, OWN_GIT), timeoutMs, maxBytes: MAX_TAR_BYTES });
+  async function git(args: string[], timeoutMs = GIT_LIMIT_MS): Promise<Buffer> {
+    const end = await run(args, timeoutMs);
     if (end.code !== 0) throw new SandboxError("internal", `git ${args[0]}: ${end.failure ?? `exit ${end.code}`}`);
     return Buffer.from(end.stdout);
   }
@@ -144,7 +147,15 @@ export function openRepo(stateDir: string, address: string): RepoSource {
       // history. HEAD is the default branch, whatever its name.
       const names = ["HEAD", ...(branch === null ? [] : [`refs/heads/${branch}`])];
       const local = (name: string) => `refs/remotes/origin/${name.replace("refs/heads/", "")}`;
-      await git(["fetch", "-q", "--no-tags", "origin", ...names.map((name) => `+${name}:${local(name)}`)], FETCH_LIMIT_MS);
+      try {
+        await git(["fetch", "-q", "--no-tags", "origin", ...names.map((name) => `+${name}:${local(name)}`)], FETCH_LIMIT_MS);
+      } catch (error) {
+        // A fetch fails in the same way for a branch that was deleted and for a remote that does not answer. So
+        // the remote is asked. It also lists a longer name that ends the same way.
+        const end = branch === null ? null : await run(["ls-remote", "origin", names[1]!], GIT_LIMIT_MS);
+        if (end?.code === 0 && !new TextDecoder().decode(end.stdout).trim().split("\n").map((line) => line.split("\t")[1] ?? "").includes(names[1]!)) throw new SandboxRefusal("head-mismatch");
+        throw error;
+      }
       const [base, onto = base] = (await git(["rev-parse", ...names.map(local)])).toString().trim().split("\n") as [string, string?];
       // With -z a name comes as it is, and each one ends in a zero.
       const files = (await git(["ls-tree", "-r", "--name-only", "-z", onto])).toString().split(String.fromCharCode(0)).slice(0, -1);
@@ -260,6 +271,8 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
   // publish writes the pull request's text from the task, so another task may not take it over.
   if (pull !== null && pull.task !== task.id) throw new SandboxRefusal("task-invalid");
   await refusePrivate(d, data.run, task);
+  // First, because it refuses a pull request that is closed, and the branch of one is often gone.
+  const feedback = pull === null ? null : await d.feedback({ pr: pr!, branch: pull.branch, head: pull.head });
   const source = await d.repo.export(pull?.branch ?? null);
   if (pull !== null && source.onto !== pull.head) throw new SandboxRefusal("head-mismatch");   // somebody else pushed
   if (!task.check.files.every((f) => source.files.some((p) => (f.endsWith("/") ? p.startsWith(f) : p === f)))) throw new SandboxRefusal("task-invalid");
@@ -279,6 +292,7 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
   // Before the save, so that every run on file has its task.
   mkdirSync(d.runDir(run.id), { recursive: true });
   writeFileSync(join(d.runDir(run.id), "task.json"), JSON.stringify(task));
+  if (feedback !== null) writeFileSync(join(d.runDir(run.id), "feedback.txt"), feedback);
   save(d, run);   // before the first effect
   let opened: LeaseStatus, step = "the worker's reset";
   try {
@@ -300,7 +314,7 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
     step = "the handover";
     await d.remote.put("base.tar", source.tar);
     await d.remote.put("task.json", jobFile(d.config, task));
-    if (pr !== null) await d.remote.put("feedback.txt", await d.feedback(pr, source.onto));
+    if (feedback !== null) await d.remote.put("feedback.txt", feedback);
     opened = await d.remote.openLease({ run: run.id, minutes: limits.leaseMinutes, budgetUsd: limits.budgetUsd, maxInFlight: limits.maxInFlight, maxFailures: limits.maxFailures });
     if (opened.state !== "open" || opened.run !== run.id) throw new SandboxError("gateway-down", "after the open the gateway names no open lease of this run");
     await d.remote.startJob();
