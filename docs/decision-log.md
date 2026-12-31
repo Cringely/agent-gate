@@ -621,7 +621,10 @@ The design is `docs/superpowers/specs/2026-12-22-agent-sandbox-design.md` in age
 
 ## 2026-12-30: what keeps the owner of the sandbox's files (agent-harness-core #236)
 
-- Choice: a test fails for a path that lands in an owned one only when case is ignored, and for a path with a `~` before a digit. GitHub and the publish tool compare paths by case. A file `tools/Sandbox/errors.tsx` had no owner, lay beside `errors.ts` in a checkout on Windows and was loaded in its place, and the look at the checkout called it clean.
+- Choice: a test fails for a path that lands in an owned one only when case is ignored, and for a path outside the plain names that the patch gate takes, which are ASCII letters, digits, dots, hyphens and underscores. GitHub and the publish tool compare paths by case. A file `tools/Sandbox/errors.tsx` had no owner, lay beside `errors.ts` in a checkout on Windows and was loaded in its place, and the look at the checkout called it clean.
+- Rejected: a fold of every letter that some file system takes for another one, such as a long s for an s, because no list of them here would be whole. The paths of this repository are plain already.
+- Choice: the test also fails for a file that Bun reads for owned code and that has no owner, in any folder: `package.json`, `tsconfig.json`, `jsconfig.json`, `bunfig.toml`, an `.env` file and `node_modules`. `/jsconfig.json` gets a line of its own, because no test can guard it: with one in the root that sent every import to another file, `bun test` ended with exit code 0 and ran no test, on Windows and on Linux with Bun 1.3.14. One in `tools/` changed nothing there.
+- Rejected: lines for the same names in other folders, because CODEOWNERS would need wildcards, which the publish tool refuses.
 - Rejected: the same look each time the runner starts. The change that adds such a path fails the required check before a merge, and a checkout that is not at the head of the default branch refuses already.
 - Choice: CI names the two folders with tests. One test file elsewhere, which has no owner, could end a plain `bun test` with exit code 0 before the others ran, the test above among them.
 - Choice: a test holds every line of `.github/CODEOWNERS`, so a change of the owners is made in two places.

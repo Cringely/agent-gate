@@ -5,6 +5,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathProblem } from "./gate/gate";
 import { childEnv } from "./guard";
 
 const ROOT = join(import.meta.dir, "../..");
@@ -41,12 +42,13 @@ const entries = lines(".github/CODEOWNERS").filter((line) => !line.startsWith("#
 // Every line, so that none is lost, added or put behind another one without a change here.
 test("the code owner's paths are these", () => expect(entries).toEqual([
   "/.github/", "/.gitattributes", "/.gitleaks.toml", "/.gitleaksignore", "/test/", "/tools/sandbox/", "/CONTRIBUTING.md",
-  "/bunfig.toml", "/package.json", "/tsconfig.json", "/bun.lock", "/bun.lockb",
+  "/bunfig.toml", "/package.json", "/tsconfig.json", "/jsconfig.json", "/bun.lock", "/bun.lockb",
 ].map((path) => [path, "@Cringely"])));
 
-// So that a control cannot move to a place where the reviewer App's approval is enough. GitHub goes by the last line that fits.
+// GitHub goes by the last line that fits.
+const ownerOf = (path: string) => entries.findLast(([pattern]) => (pattern!.endsWith("/") ? `/${path}`.startsWith(pattern!) : `/${path}` === pattern))?.[1];
+// So that a control cannot move to a place where the reviewer App's approval is enough.
 test("every file in the register has a code owner", () => {
-  const ownerOf = (path: string) => entries.findLast(([pattern]) => (pattern!.endsWith("/") ? `/${path}`.startsWith(pattern!) : `/${path}` === pattern))?.[1];
   expect(ownerOf("elsewhere/gate.ts")).toBeUndefined();
   expect(rows.flatMap(({ cells }) => [...paths(cells[2]!), ...paths(cells[3]!)]).filter((path) => ownerOf(path) !== "@Cringely")).toEqual([]);
 });
@@ -59,13 +61,31 @@ const tracked = (): string[] => {
   return files;
 };
 // CODEOWNERS goes by case and Windows does not, so there a file in tools/Sandbox/ lands beside the owned ones, and Bun can load it in
-// place of one of them. Windows can also read a name such as SANDBO~1 as the short form of another one.
-const landsElsewhere = (path: string) => /~[0-9]/.test(path) || entries.some(([pattern]) => `/${path}/`.toLowerCase().startsWith(pattern!.toLowerCase()) && !`/${path}/`.startsWith(pattern!));
+// place of one of them. For the patch gate's set of plain names, lower case is all there is to compare. Outside of it a file system can
+// take one name for another in ways that nobody lists here: a long s for an s, or SANDBO~1 for the folder's long name.
+const landsElsewhere = (path: string) => pathProblem(path) === "path-unsafe" || entries.some(([pattern]) => `/${path}/`.toLowerCase().startsWith(pattern!.toLowerCase()) && !`/${path}/`.startsWith(pattern!));
 test.each<[string, boolean]>([
   ["tools/Sandbox/errors.tsx", true], ["TOOLS/sandbox/errors.tsx", true], ["Test/a.ts", true], [".GitHub/workflows/test.yml", true], ["Package.json", true], ["tools/SANDBO~1/errors.tsx", true], ["a/b~2.ts", true],
-  ["tools/sandbox/errors.ts", false], ["tools/sandbox/Errors.tsx", false], ["tools/other/errors.ts", false], ["docs/Test/a.md", false], ["package.json", false], ["a/b~.ts", false],
+  // The long s, the Kelvin sign and the zero-width joiner.
+  [`tools/${String.fromCodePoint(0x17f)}andbox/errors.tsx`, true], [`.gitlea${String.fromCodePoint(0x212a)}s.toml`, true], [`tools/sand${String.fromCodePoint(0x200d)}box/errors.tsx`, true],
+  ["tools/sandbox/errors.ts", false], ["tools/sandbox/Errors.tsx", false], ["tools/other/errors.ts", false], ["docs/Test/a.md", false], ["package.json", false], ["docs/a-plain_name.2.md", false],
 ])("on Windows %s lands in place of an owned path: %p", (path, lands) => expect(landsElsewhere(path)).toBe(lands));
 test("no file of this repository lands in place of an owned path", () => expect(tracked().filter(landsElsewhere)).toEqual([]));
+
+// Settings and modules that Bun looks for around the code it loads, so one of them can change what owned code does. In the root this test
+// is no help: a jsconfig.json there can send every import elsewhere and end the run with success before any test. So it has a line of its
+// own in CODEOWNERS, like the tsconfig.json.
+const LOADED = ["package.json", "tsconfig.json", "jsconfig.json", "bunfig.toml"];
+const isLoadedUnowned = (path: string) => {
+  const parts = path.toLowerCase().split("/"), name = parts.at(-1)!;
+  return ownerOf(path) !== "@Cringely" && (LOADED.includes(name) || name === ".env" || name.startsWith(".env.") || parts.includes("node_modules"));
+};
+test.each<[string, boolean]>([
+  ["tools/package.json", true], ["tools/tsconfig.json", true], ["tools/jsconfig.json", true], ["tools/bunfig.toml", true], ["docs/package.json", true], ["tools/Package.json", true],
+  [".env", true], [".env.local", true], ["tools/.env", true], ["tools/.env.test", true], ["node_modules/a/index.js", true], ["tools/node_modules/a/index.js", true], ["node_modules", true],
+  ["package.json", false], ["tsconfig.json", false], ["jsconfig.json", false], ["bunfig.toml", false], ["tools/sandbox/package.json", false], ["test/.env", false], ["docs/a-package.json", false], [".envrc", false], ["docs/node_modules.md", false],
+])("%s is read by Bun and has no owner: %p", (path, isLoaded) => expect(isLoadedUnowned(path)).toBe(isLoaded));
+test("no file that Bun reads for owned code is without an owner", () => expect(tracked().filter(isLoadedUnowned)).toEqual([]));
 
 // With a plain "bun test" one more test file anywhere, which nobody has to own, could end the whole run with success.
 test("CI runs the two owned folders of tests by name, and no test lies elsewhere", () => {
