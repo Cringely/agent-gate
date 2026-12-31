@@ -6,7 +6,7 @@ export const CODES = [
   "worker-locked", "reset-failed", "worker-down", "proxmox",
   // collect
   "no-run", "not-started", "still-running", "already-collected", "deadline", "budget", "failures",
-  "server-tool", "all-refused", "no-model-call", "no-tool-use", "job-unfinished", "stream-full", "empty-patch",
+  "server-tool", "lease-lost", "all-refused", "no-model-call", "no-tool-use", "job-unfinished", "stream-full", "empty-patch",
   "check-failed", "result-invalid", "result-size",
   // patch gate
   "patch-size", "patch-unreadable", "file-count", "diff-size", "mode", "binary", "path-unsafe",

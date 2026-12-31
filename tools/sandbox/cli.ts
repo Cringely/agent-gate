@@ -202,8 +202,9 @@ export function openPublishTools(config: SandboxConfig, borrowed: Borrowed, note
   };
 }
 
+// The store may hold a run that has spent something, so its numbers are not zero here.
 const NOTHING_KNOWN: CoordinatorLine = {
-  run: null, task: null, state: "none", code: "ok", lease: "unreachable", resetOk: null, checkBefore: null, succeeded: 0, refused: 0, spentCents: 0,
+  run: null, task: null, state: "none", code: "ok", lease: "unreachable", resetOk: null, checkBefore: null, succeeded: null, refused: null, spentCents: null,
   changed: 0, added: 0, diffBytes: 0, paths: [], pr: null, head: null, checks: [], others: 0,
 };
 

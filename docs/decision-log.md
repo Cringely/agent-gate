@@ -596,3 +596,11 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: asking agent-harness-core to give the folder an owner, because its own rules leave it open on purpose.
 - Cost: work on the pattern documents has to be done outside the sandbox.
 - Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-31: a run whose lease the broker no longer knows (agent-harness-core #236)
+
+- Choice: `collect` fails such a run with a code of its own, `lease-lost`, and the printed line has `null` for the calls and the cost. The broker keeps a lease in memory only, so a restart during a run loses both. Before, the line said `no-model-call` and zero cents, although up to the whole budget may have been spent.
+- Rejected: `gateway-down`, because that code asks for a repeat, and here a repeat finds nothing. `null` with the old code, because `no-model-call` says that nothing was called.
+- Rejected: reading the numbers back from the journal, because the runner's user on the gateway would then need a right to it.
+- Accepted: the change of such a run is thrown away, also when it is good.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.

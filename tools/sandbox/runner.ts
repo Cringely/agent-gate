@@ -206,7 +206,9 @@ function numbersOf(run: RunRecord, lease: LeaseStatus | null): RunRecord["lease"
 function lineOf(d: Deps, lease: LeaseStatus | null): CoordinatorLine {
   const { run } = d.store.read();
   const isOn = run !== null && ["starting", "running", "collecting"].includes(run.state);
-  const numbers = (isOn ? numbersOf(run, lease) : null) ?? run?.lease ?? { succeeded: 0, refused: 0, spentCents: 0 };
+  // Zeros only where no lease was opened. Otherwise the run may have spent anything up to its budget.
+  const unknown = run?.leaseOpened ? null : 0;
+  const numbers = (isOn ? numbersOf(run, lease) : null) ?? run?.lease ?? { succeeded: unknown, refused: unknown, spentCents: unknown };
   const gate = run?.gate ?? { changed: 0, added: 0, diffBytes: 0, paths: [] };
   return {
     run: run?.id ?? null, task: run?.task ?? null, state: run?.state ?? "none", code: run?.code ?? "ok", lease: lease?.state ?? "unreachable",
@@ -424,9 +426,8 @@ export async function collect(d: Deps): Promise<CoordinatorLine> {
   // An answer alone does not prove it. The numbers of an open lease are not final. The run stays "collecting", which can
   // be repeated.
   if (closed.state !== "closed") throw new SandboxError("gateway-down", "the lease stayed open after a close");
-  // Another run or none: the broker was restarted, and what it counts now is not this run's.
-  const lease = closed.run === run.id ? closed : { ...closed, succeeded: 0, refused: 0 };
-  const held: RunRecord = { ...run, state: "collecting", lease: numbersOf(run, closed) };
+  // The gateway may have started again since an earlier try of this command, which has put the numbers on file.
+  const held: RunRecord = { ...run, state: "collecting", lease: numbersOf(run, closed) ?? run.lease };
   save(d, held);
 
   // The patch is kept as it came. The rest is text for a person, so nothing in it may act on a terminal.
@@ -443,7 +444,8 @@ export async function collect(d: Deps): Promise<CoordinatorLine> {
 
   const job = statusFile === null ? null : parseJobStatus(statusFile);
   // A job that got as far as "done" left a patch, so a missing one was over the limit.
-  const found = verdict(lease, job, patch === null ? 1 : patch.length);
+  // Where the gateway names another run or none, the broker was started again, and why the lease ended is lost with the numbers.
+  const found = closed.run === run.id ? verdict(closed, job, patch === null ? 1 : patch.length) : "lease-lost";
   const code = patch === null && (found === "ok" || found === "check-failed") ? "result-size" : found;
   const judged: RunRecord = { ...held, checkBefore: job === null || job.checkBefore < 0 ? null : job.checkBefore === 0 ? "pass" : "fail", resetOk: false };
   // Saved before the reset, which wipes the results. A crash before this line leaves them on the worker for a repeat.

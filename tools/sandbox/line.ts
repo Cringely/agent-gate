@@ -14,9 +14,9 @@ export interface CoordinatorLine {
   lease: LeaseView;
   resetOk: boolean | null;               // false: the worker was not put back after the run
   checkBefore: "pass" | "fail" | null;   // the check on the commit the run started from: the base, or in a later round the pull request's last commit
-  succeeded: number;
-  refused: number;
-  spentCents: number;
+  succeeded: number | null;   // these three are null when nobody knows them
+  refused: number | null;
+  spentCents: number | null;
   changed: number;      // files that exist at base, the default branch commit
   added: number;        // every other file, counted and never named. One from an earlier round counts here too
   diffBytes: number;
@@ -28,7 +28,8 @@ export interface CoordinatorLine {
 }
 
 const PATH_RE = /^[A-Za-z0-9._\/-]{1,120}$/;
-const whole = (n: number) => (Number.isSafeInteger(n) && n >= 0 ? n : 0);
+const known = (n: number | null) => (Number.isSafeInteger(n) && n! >= 0 ? n : null);
+const whole = (n: number) => known(n) ?? 0;
 
 export function formatLine(l: CoordinatorLine, requiredChecks: readonly string[]): string {
   return JSON.stringify({
@@ -39,7 +40,7 @@ export function formatLine(l: CoordinatorLine, requiredChecks: readonly string[]
     lease: LEASE_VIEWS.includes(l.lease) ? l.lease : "unreachable",
     resetOk: typeof l.resetOk === "boolean" ? l.resetOk : null,
     checkBefore: l.checkBefore === "pass" || l.checkBefore === "fail" ? l.checkBefore : null,
-    succeeded: whole(l.succeeded), refused: whole(l.refused), spentCents: whole(l.spentCents),
+    succeeded: known(l.succeeded), refused: known(l.refused), spentCents: known(l.spentCents),
     changed: whole(l.changed), added: whole(l.added), diffBytes: whole(l.diffBytes),
     paths: l.paths.filter((p) => PATH_RE.test(p)).slice(0, 100),
     pr: l.pr !== null && Number.isSafeInteger(l.pr) ? l.pr : null,

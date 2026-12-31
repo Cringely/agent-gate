@@ -39,6 +39,8 @@ test("a path of 121 characters is dropped and one of 120 is kept", () => {
 test("a path with a second line is dropped", () => expect(JSON.parse(line({ paths: [`a${String.fromCharCode(10)}`] })).paths).toEqual([]));
 test("at most 100 paths come out", () => expect(JSON.parse(line({ paths: Array.from({ length: 101 }, (_, i) => `p${i}`) })).paths).toHaveLength(100));
 test("what is not known yet comes out as null", () => {
-  const none = { run: null, task: null, resetOk: null, checkBefore: null, pr: null, head: null };
+  const none = { run: null, task: null, resetOk: null, checkBefore: null, succeeded: null, refused: null, spentCents: null, pr: null, head: null };
   expect(JSON.parse(line(none))).toMatchObject(none);
 });
+test.each([-1, 0.5, NaN, SAY])("a number of the lease that is none, %p, reads as not known and never as zero", (value) =>
+  expect(JSON.parse(line({ succeeded: value, refused: value, spentCents: value }))).toMatchObject({ succeeded: null, refused: null, spentCents: null }));

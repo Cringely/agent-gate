@@ -178,7 +178,7 @@ describe("the command line", () => {
     inStore((store) => store.write({ version: 1, run: RUN, failedInARow: 0, pulls: {} }));
     expect(await cli(["collect"])).toMatchObject({ code: 2, line: { code: "gateway-down", state: "running", run: RUN.id } });
     const store = Store.open(state);
-    try { expect(await cli(["status"])).toMatchObject({ code: 2, line: { code: "locked", state: "none", run: null } }); } finally { store.close(); }
+    try { expect(await cli(["status"])).toMatchObject({ code: 2, line: { code: "locked", state: "none", run: null, succeeded: null, refused: null, spentCents: null } }); } finally { store.close(); }
   }, SLOW);
   // Answers as a gateway and a worker whose job is done.
   function answeringSsh(check: number): string {
