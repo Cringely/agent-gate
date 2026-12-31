@@ -7,8 +7,9 @@
 # Needs tools/sandbox as it is in the repository, with three more files beside this script:
 #   worker.env    GATEWAY_SBX_IP, BROKER_PORT, WORKER_IP, SBX_PREFIX (a length, such as 24) and HARNESS_SHA256 (of
 #                 harness.tar, taken where that file was made), one NAME=value a line.
-#   runner.pub    the runner's public SSH key
+#   runner.pub    the runner's public SSH key, without the comment behind it
 #   harness.tar   git archive of agent-harness-core's master
+# The build deletes the three at its end.
 set -euo pipefail
 umask 022
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -45,6 +46,8 @@ read_env() {
       *) form="$octet(\.$octet){3}" ;;
     esac
     [[ ${!name} =~ ^($form)$ ]] && { [ "$most" = 0 ] || [ "${!name}" -le "$most" ]; } || stop "$name in $file is not valid"
+    # The broker runs without a right to the lower ones.
+    [ "$name" != BROKER_PORT ] || [ "$BROKER_PORT" -ge 1024 ] || stop "$name in $file is under 1024, where the broker may not listen"
   done
 }
 
@@ -69,14 +72,16 @@ files_hash() {
 }
 
 # The comment behind a key may name a person or a machine, so it stays out of the image. A tab can stand before it.
-key_only() { tr '\t' ' ' < "$here/$1" | cut -d ' ' -f 1,2; }
+key_only() { tr '\t' ' ' < "$here/$1" | tr -d '\r' | cut -d ' ' -f 1,2; }
 
 # fingerprint <file>: of the line that key_only puts on the machine, so what is checked is what sshd will read.
 fingerprint() { key_only "$1" | ssh-keygen -l -f - | cut -d ' ' -f 2; }
 
-# grep counts a last line without a line end too. wc does not, and a second key could hide there.
+# grep counts a last line without a line end too. wc does not, and a second key could hide there. No comment even in this file,
+# because what was deleted can stay in free blocks of the disk, and whoever becomes root in a run can read them.
 need_one_key() {
   [ "$(grep -c '' "$here/$1")" = 1 ] && fingerprint "$1" > /dev/null || stop "$1 is not one public key"
+  [ "$(wc -w < "$here/$1")" -eq 2 ] || stop "$1 has more in it than the key, so take away what stands behind it"
 }
 
 # check_cpu <cpuinfo file>: the host must not pass on its virtualization support, and Bun needs AVX2.
@@ -233,7 +238,11 @@ set_network() {
   netplan generate
 }
 
+# What somebody put beside the two scripts. The machine keeps what it needs of it elsewhere.
+forget_inputs() { (cd "$here" && rm -f worker.env gateway.env admin.pub runner.pub harness.tar); }
+
 clean_up() {
+  forget_inputs
   dpkg -l > "$opt/packages.txt"
   touch /etc/cloud/cloud-init.disabled
   rm -rf /var/lib/cloud/instances /var/lib/cloud/instance /var/lib/apt/lists/* /root/.bash_history /home/*/.bash_history

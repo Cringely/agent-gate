@@ -74,6 +74,8 @@ test.each<[string, Record<string, string>]>([
   ["that is the gateway", { PROBE_HOST: VALUES.GATEWAY_HOME_IP! }], ["that is the worker while it is built", { PROBE_HOST: VALUES.BUILD_IP! }], ["that is the workstation", { PROBE_HOST: VALUES.WORKSTATION! }],
   ["in a network without room for one", { HOME_PREFIX: "31" }], ["in a network of a length that no network has", { HOME_PREFIX: "33" }],
 ])("render refuses a device to probe %s", (_what, change) => expect(() => renderAll({ ...VALUES, ...change })).toThrow(NOT_THERE));
+test.each([["192.0.2.1", "28"], ["192.0.2.10", "30"], ["192.0.3.1", "23"]])("render refuses a device to probe that lies in the sandbox network of %s/%s", (address, prefix) =>
+  expect(() => renderAll({ ...VALUES, GATEWAY_SBX_IP: address, SBX_PREFIX: prefix })).toThrow("PROBE_HOST lies in the sandbox network"));
 test("render takes the first and the last device of the network, and one in a wide network", () => {
   for (const change of [{ PROBE_HOST: "192.0.2.1" }, { PROBE_HOST: "192.0.2.254" }, { HOME_PREFIX: "28", PROBE_HOST: "192.0.2.14" }, { HOME_PREFIX: "16", PROBE_HOST: "192.0.200.0" }]) expect(() => renderAll({ ...VALUES, ...change })).not.toThrow();
 });
@@ -605,7 +607,7 @@ pve-firewall() { echo "pve-firewall $*, files: $(ls "$firewall" | grep -v cluste
 wget() { echo wget >> "$at/calls"; while [ "$1" != -O ]; do shift; done; printf '${IMAGE}' > "$2"; }
 socat() { echo "socat $*" >> "$at/calls"; cat "$at/serial"; }
 `;
-const VM_FILES = { ...HOST_RULE, ...BRIDGED_FILES, "user.cfg": "user:root@pam:1:0:::::\nacl:1:/:root@pam:Administrator:\n", "pins.env": PINS, "admin.pub": "ssh-ed25519 AAAA x\n", serial: `boot\n${KEYS}login:\n` };
+const VM_FILES = { ...HOST_RULE, ...BRIDGED_FILES, "user.cfg": "user:root@pam:1:0:::::\nacl:1:/:root@pam:Administrator:\n", "pins.env": PINS, "admin.pub": "ssh-ed25519 AAAA\n", serial: `boot\n${KEYS}login:\n` };
 const MACHINES = [["gateway", VALUES.GATEWAY_ID!], ["worker", VALUES.WORKER_ID!]] as const;
 const option = (call: string, name: string) => call.split(" ").at(call.split(" ").indexOf(`--${name}`) + 1);
 test.each(MACHINES)("the build of the %s filters the machine before it starts", (role, id) => {
@@ -644,6 +646,7 @@ test.each([
   ["somebody still has a right to the number", "", { "user.cfg": `acl:0:/vms/${VALUES.WORKER_ID}:x@pve:SandboxRunner:\n` }, VALUES],
   ["the list of rights cannot be read", 'rm "$users"', {}, VALUES],
   ["the administrator's key is missing", "", { "admin.pub": "" }, VALUES],
+  ["the administrator's key has a comment", "", { "admin.pub": "ssh-ed25519 AAAA me@example.invalid\n" }, VALUES],
   ["the worker's disk is over 60 GB", "", {}, { ...VALUES, WORKER_DISK_GB: "61" }],
   ...WRONG_RULE.map(([what, files]): [string, string, Record<string, string>, typeof VALUES] => [what, "", files, VALUES]),
 ])("no machine is made when %s", (_what, setup, files, values) => {

@@ -613,3 +613,10 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Rejected: asking for both signs, because a sandbox machine that lost one of them is what the watch is there for. Comparing the host's name, because a host with a new name would have no watch.
 - Accepted: somebody with root on the host who takes both signs away has a machine that the watch passes over. The mail still comes.
 - Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-31: what stays on a machine of its build (agent-harness-core #236)
+
+- Choice: the builds delete the files that were put beside their scripts, and refuse a key file with a comment. Every run starts from the same snapshot, so a name in it could be read in each of them and leave in a patch in a form that no search finds.
+- Why both: a deleted file can stay in free blocks of the disk, and root can read those.
+- Rejected: cutting the comment off without a word, as before, because the file itself still holds it.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.

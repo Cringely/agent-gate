@@ -30,6 +30,7 @@ OUT DROP -i net0 -dest ff00::/8
 OUT DROP -i net0 -dest 2000::/3
 OUT ACCEPT -i net0 -source @GATEWAY_HOME_IP@ -dest @RESOLVER@ -p udp -dport 53
 OUT ACCEPT -i net0 -source @GATEWAY_HOME_IP@ -dest @RESOLVER@ -p tcp -dport 53
+# The provider's inbound IPv4 ranges, read on 2026-12-31 on https://platform.claude.com/docs/en/api/ip-addresses
 OUT ACCEPT -i net0 -source @GATEWAY_HOME_IP@ -dest 160.79.104.0/23 -p tcp -dport 443
 OUT ACCEPT -i net0 -source @GATEWAY_HOME_IP@ -dest 153.61.224.0/22 -p tcp -dport 443
 IN ACCEPT -i net0 -source @WORKSTATION@ -p tcp -dport 22
