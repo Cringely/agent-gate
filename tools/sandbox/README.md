@@ -338,6 +338,8 @@ A subscription token was not tried.
 
 The names come from `capture/shape.json`. `broker/rules.test.ts` lists the few that no capture could show and that were only read in the provider's docs. For a new Claude Code release, run the captures again, merge the shapes and let that test say what is missing. Never add a tool that the provider runs.
 
+The prices in `rules.json` are in dollars for a million tokens. They were read on 2026-12-31 on the [provider's price page](https://platform.claude.com/docs/en/about-claude/pricing), and `cacheWrite` is the one for an hour. Haiku 5.5 has a lower price for prompts up to 100,000 tokens. The table holds only the higher one, so a short prompt counts five times what it costs, and a run on Haiku can end before its budget is really spent, never after. When a model or a price changes, read the page again and change the table, its test and this date together.
+
 Pictures and documents are not on the lists. No capture sent one, and a small file can cost many times what the broker expects from its size. So a task that makes the agent read a picture or a PDF ends in a refusal: the broker refuses the request that carries it, Claude Code stops there, and `collect` normally says `job-unfinished` with at least one in `refused`. Keep such files out of a task.
 
 The worker holds its dummy in `ANTHROPIC_AUTH_TOKEN` for both kinds of credential. With `CLAUDE_CODE_OAUTH_TOKEN` the client sends the OAuth beta itself, and the rules refuse that. In subscription mode the broker adds it. Only an API key has been tried against the real provider, so this may still change for a subscription.
