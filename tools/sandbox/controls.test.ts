@@ -74,18 +74,20 @@ test("no file of this repository lands in place of an owned path", () => expect(
 
 // Settings and modules that Bun looks for around the code it loads, so one of them can change what owned code does. In the root this test
 // is no help: a jsconfig.json there can send every import elsewhere and end the run with success before any test. So it has a line of its
-// own in CODEOWNERS, like the tsconfig.json.
-const LOADED = ["package.json", "tsconfig.json", "jsconfig.json", "bunfig.toml"];
-const isLoadedUnowned = (path: string) => {
+// own in CODEOWNERS, like the tsconfig.json. git reads the last one: of two .gitattributes the deeper one wins, so with one in tools/ a
+// new checkout has other text in the sandbox's files, such as Windows line ends in its scripts, and git status calls it clean.
+const SETTINGS = ["package.json", "tsconfig.json", "jsconfig.json", "bunfig.toml", ".gitattributes"];
+const changesOwned = (path: string) => {
   const parts = path.toLowerCase().split("/"), name = parts.at(-1)!;
-  return ownerOf(path) !== "@Cringely" && (LOADED.includes(name) || name === ".env" || name.startsWith(".env.") || parts.includes("node_modules"));
+  return ownerOf(path) !== "@Cringely" && (SETTINGS.includes(name) || name === ".env" || name.startsWith(".env.") || parts.includes("node_modules"));
 };
 test.each<[string, boolean]>([
   ["tools/package.json", true], ["tools/tsconfig.json", true], ["tools/jsconfig.json", true], ["tools/bunfig.toml", true], ["docs/package.json", true], ["tools/Package.json", true],
   [".env", true], [".env.local", true], ["tools/.env", true], ["tools/.env.test", true], ["node_modules/a/index.js", true], ["tools/node_modules/a/index.js", true], ["node_modules", true],
+  ["tools/.gitattributes", true], ["docs/.gitattributes", true], ["tools/.GitAttributes", true], [".gitattributes", false], ["tools/sandbox/host/.gitattributes", false], ["tools/a.gitattributes", false],
   ["package.json", false], ["tsconfig.json", false], ["jsconfig.json", false], ["bunfig.toml", false], ["tools/sandbox/package.json", false], ["test/.env", false], ["docs/a-package.json", false], [".envrc", false], ["docs/node_modules.md", false],
-])("%s is read by Bun and has no owner: %p", (path, isLoaded) => expect(isLoadedUnowned(path)).toBe(isLoaded));
-test("no file that Bun reads for owned code is without an owner", () => expect(tracked().filter(isLoadedUnowned)).toEqual([]));
+])("%s can change what owned files hold or do and has no owner: %p", (path, changes) => expect(changesOwned(path)).toBe(changes));
+test("no file that can change what owned files hold or do is without an owner", () => expect(tracked().filter(changesOwned)).toEqual([]));
 
 // With a plain "bun test" one more test file anywhere, which nobody has to own, could end the whole run with success.
 test("CI runs the two owned folders of tests by name, and no test lies elsewhere", () => {
