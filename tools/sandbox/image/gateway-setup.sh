@@ -9,8 +9,9 @@
 #
 # Needs tools/sandbox as it is in the repository, with three more files beside this script:
 #   gateway.env   the names in gateway_names below, one NAME=value a line. A prefix is a length, such as 24.
-#   admin.pub     the administrator's public SSH key
-#   runner.pub    the runner's public SSH key
+#   admin.pub     the administrator's public SSH key, without the comment behind it
+#   runner.pub    the runner's, in the same way
+# The build deletes the three at its end.
 set -euo pipefail
 umask 022
 . "$(dirname "${BASH_SOURCE[0]}")/worker-setup.sh"   # for its functions, and for $here
@@ -50,7 +51,8 @@ broker_config() {
 probe_config() { printf '{"host":"%s","port":%s}\n' "$PROBE_HOST" "$PROBE_PORT"; }
 
 # need_probe_in_home: the probe shows the firewall only when nothing else could stop the call. A router on the way could,
-# so the device has to stand in the home network. ../host/render.ts has the same check.
+# so the device has to stand in the home network. And in the sandbox network, the call would leave by the sandbox card, where
+# nobody answers. ../host/render.ts has the same checks.
 need_probe_in_home() {
   local size=$((1 << (32 - HOME_PREFIX))) probe home place
   probe=$(address_number "$PROBE_HOST") home=$(address_number "$GATEWAY_HOME_IP")
@@ -59,6 +61,8 @@ need_probe_in_home() {
     [ "$PROBE_HOST" = "$GATEWAY_HOME_IP" ] || [ "$PROBE_HOST" = "$WORKSTATION" ]; then
     stop "PROBE_HOST in gateway.env is not another device in the home network"
   fi
+  size=$((1 << (32 - SBX_PREFIX)))
+  [ $((probe / size)) != $(($(address_number "$GATEWAY_SBX_IP") / size)) ] || stop "PROBE_HOST in gateway.env lies in the sandbox network"
 }
 address_number() {
   local a b c d
@@ -97,14 +101,15 @@ check_broker() {
 }
 
 install_broker() {
-  local file dir hash
+  local file files dir hash
   hash=$(files_hash gateway)
   dir=$(mktemp -d -p /var/tmp)
   install_bun "$dir"
   install -d "$opt" "$etc"
-  for file in "$here"/../broker/*; do
-    case "$file" in *.test.ts) ;; *) install -m 644 "$file" "$opt/" ;; esac
-  done
+  # By the list and not by the folder, because the hash covers nothing else that lies there. Bun would load a server.tsx in place of
+  # server.ts.
+  mapfile -t files < <(tr -d '\r' < "$here/gateway.files" | grep '^broker/')
+  for file in "${files[@]}"; do install -m 644 "$here/../$file" "$opt/"; done
   install -m 644 "$here/../json.ts" "$opt/../json.ts"
   broker_config "$1" "$hash" > "$etc/config.json"
   probe_config > "$etc/probe.json"
