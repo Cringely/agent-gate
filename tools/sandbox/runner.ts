@@ -24,7 +24,7 @@ import { parseJobStatus, verdict } from "./verdict";
 export interface Task { id: string; title: string; why: string; prompt: string; check: { command: string[]; files: string[] }; closes: number[] }
 export interface Export { gitDir: string; base: string; onto: string; tar: Uint8Array; files: string[] }
 export interface RepoSource { export(branch: string | null): Promise<Export> }   // null: the default branch
-export interface Deps { config: SandboxConfig; borrowed: Borrowed; store: Store; proxmox: Pick<Proxmox, "needUnlocked" | "rollback" | "start" | "stop">; remote: Remote; repo: RepoSource; homeProbe: () => Promise<ProbeWord>; feedback: (pr: number, head: string) => Promise<Uint8Array>; runDir: (run: string) => string }
+export interface Deps { config: SandboxConfig; borrowed: Borrowed; store: Store; proxmox: Pick<Proxmox, "needUnlocked" | "rollback" | "start" | "stop">; remote: Remote; repo: RepoSource; homeProbe: () => Promise<ProbeWord>; feedback: (pr: number, head: string) => Promise<Uint8Array>; checkTexts: (texts: string[], named: string[]) => Promise<void>; runDir: (run: string) => string }
 
 const MAX_GATEWAY_AGE_DAYS = 35;
 const WORKER_START_LIMIT_MS = 180_000;
@@ -33,10 +33,25 @@ const MB = 1_048_576;
 // From agent-harness-core's tools/pr-review/premerge.ts at 69bccf89127916a7d2ab094b197104388307d6c0.
 // GitHub's closing keywords followed by an issue reference: #N, owner/repo#N, or an issues or pull
 // URL. Matched anywhere, as a substring, so prose like "this closed #120" counts.
+// Not in the source: any white space in between and the form GH-N, which tools/publish/scan.ts there reads as well.
 const CLOSING_KEYWORD_RE =
-  /(close[sd]?|fix(e[sd])?|resolve[sd]?)[ \t]*:?[ \t]*(?:(?:[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)?#|https?:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/(?:issues|pull)\/)[0-9]+/i;
+  /(close[sd]?|fix(e[sd])?|resolve[sd]?)\s*:?\s*(?:(?:[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)?#|gh-|https?:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/(?:issues|pull)\/)[0-9]+/i;
+// What else tools/publish/scan.ts refuses in a title or a body, whoever the operator is, at
+// bb50244ced89f4c20fc330210d4b18eb76c03171: a session link, an attribution line and text that was not whole. Half a
+// character turns into the replacement character when the body is written to its file.
+const NEVER_PUBLISHED = [
+  CLOSING_KEYWORD_RE, /claude\.ai\/code\/session_/i, /^[ \t>]*co-authored-by[ \t]*:/im, /^[ \t>]*claude-session[ \t]*:/im, /^[^\p{L}\p{N}\n]*generated with\b/imu, /[\uFFFD\p{Cs}]/u,
+];
+// The title is also the message of the pushed commit, so an email address in it would be public before the publish tool
+// looks. An @ with a character on both sides counts, also in root@example and checkout@v4, because a finer rule could miss an
+// address and a title is easy to reword.
+const NEVER_IN_A_TITLE = [...NEVER_PUBLISHED, /\S@\S/];
+// The most digits that tools/publish/cli.ts takes for an issue is ten.
+const MAX_ISSUE = 9_999_999_999;
 
 const text = (accepts: (value: string) => boolean = () => true): Test => (value) => typeof value === "string" && value.trim() !== "" && accepts(value);
+// A task that passed here and not in the publish tool would be refused only after the push. That tool reads both forms too.
+const isPublishable = (value: string, never = NEVER_PUBLISHED) => ![value, value.normalize("NFKC")].some((form) => never.some((refused) => refused.test(form)));
 const oneLine = (value: string) => !value.includes("\n") && !hasHiddenCharacter(value);
 const list = (test: Test, min: number): Test => (value) => Array.isArray(value) && value.length >= min && value.every(test);
 
@@ -65,12 +80,12 @@ function startsOnlyListed({ command: [program, ...words], files }: Task["check"]
 const CHECK = { command: list(text(oneLine), 1), files: list(text(oneLine), 1) } satisfies Record<keyof Task["check"], Test>;
 const TASK = {
   id: text((value) => /^[a-z0-9-]{1,40}$/.test(value)),
-  title: text((value) => value.length <= 72 && oneLine(value) && !CLOSING_KEYWORD_RE.test(value)),
-  // It goes into the pull request's body, where a keyword closes an issue that closes does not name.
-  why: text((value) => value.length <= 600 && !hasHiddenCharacter(value) && !CLOSING_KEYWORD_RE.test(value)),
+  title: text((value) => value.length <= 72 && oneLine(value) && isPublishable(value, NEVER_IN_A_TITLE)),
+  // This and the command go into the pull request's body.
+  why: text((value) => value.length <= 600 && !hasHiddenCharacter(value) && isPublishable(value)),
   prompt: text(),
-  check: (value) => hasShape(value, CHECK) && startsOnlyListed(value as unknown as Task["check"]),
-  closes: list((value) => Number.isSafeInteger(value) && (value as number) > 0, 0),
+  check: (value) => hasShape(value, CHECK) && startsOnlyListed(value as unknown as Task["check"]) && isPublishable((value.command as string[]).join(" ")),
+  closes: list((value) => Number.isSafeInteger(value) && (value as number) > 0 && (value as number) <= MAX_ISSUE, 0),
 } satisfies Record<keyof Task, Test>;
 
 export function parseTask(raw: string): Task {
@@ -100,13 +115,23 @@ export function startedTask(d: Pick<Deps, "runDir">, run: Pick<RunRecord, "id" |
 
 const FETCH_LIMIT_MS = 600_000, GIT_LIMIT_MS = 60_000, MAX_TAR_BYTES = 512 * MB;
 
+// The runner's git reads no settings of the user or the machine for the target repository. Among those can be another address for
+// GitHub, a login of somebody else, an unchecked certificate or a hook. The file of the clone in the state folder is still read,
+// and a proxy or a certificate of the network can stand there.
+export const OWN_GIT = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
+// What that file may not change for this address: no other login, the certificate is checked, and git does not follow GitHub from a
+// repository that was renamed or given away to another one. Of the settings for an address git takes the one with the longest
+// address that fits, so these name the whole one.
+export const ownSettings = (address: string): string[] =>
+  ["credential.helper=", ...["sslVerify=true", "extraHeader=", "followRedirects=false"].map((setting) => `http.${address}.${setting}`)].flatMap((setting) => ["-c", setting]);
+
 // The target repository as a bare clone in the state folder. It is public, so git gets no credential helper and may not
 // prompt. Every step can be repeated, so a clone that was cut off is finished by the next export.
 export function openRepo(stateDir: string, address: string): RepoSource {
   async function git(args: string[], timeoutMs = GIT_LIMIT_MS): Promise<Buffer> {
-    // The settings of the workstation's git may ask for CRLF, which archive follows.
-    const end = await runBounded(["git", "--git-dir", join(stateDir, "repo.git"), "-c", "credential.helper=", "-c", "core.autocrlf=false", "-c", "core.eol=lf", ...args],
-      { cwd: stateDir, env: childEnv(process.env, { GIT_TERMINAL_PROMPT: "0" }), timeoutMs, maxBytes: MAX_TAR_BYTES });
+    // Without a setting, archive follows the line ends of the system.
+    const end = await runBounded(["git", "--git-dir", join(stateDir, "repo.git"), ...ownSettings(address), "-c", "core.autocrlf=false", "-c", "core.eol=lf", ...args],
+      { cwd: stateDir, env: childEnv(process.env, OWN_GIT), timeoutMs, maxBytes: MAX_TAR_BYTES });
     if (end.code !== 0) throw new SandboxError("internal", `git ${args[0]}: ${end.failure ?? `exit ${end.code}`}`);
     return Buffer.from(end.stdout);
   }
@@ -151,10 +176,10 @@ async function tried<T>(d: Deps, run: RunRecord | null, what: string, step: () =
   }
 }
 
-function save(d: Deps, run: RunRecord): void {
+export function save(d: Deps, run: RunRecord): void {
   d.store.write({ ...d.store.read(), run });
 }
-function saveFailed(d: Deps, run: RunRecord, code: Code): void {
+export function saveFailed(d: Deps, run: RunRecord, code: Code): void {
   const data = d.store.read();
   d.store.write({ ...data, run: { ...run, state: "failed", code }, failedInARow: data.failedInARow + 1 });
 }
@@ -187,16 +212,25 @@ function newRun(task: Task, pr: number | null, pull: PullRecord | null, source: 
 }
 
 // The worker and the model provider get the task, and its title, reason and command become public later.
-function refusePrivate(d: Deps, before: RunRecord | null, { id, title, why, prompt, check }: Task): void {
+async function refusePrivate(d: Deps, before: RunRecord | null, { id, title, why, prompt, check }: Task): Promise<void> {
   const list = loadTerms(d.borrowed.termsFile);
   if (!list.ok) throw new SandboxRefusal("config-invalid");
   // A blank or hidden character in or around a term must not hide the bare words.
   const terms = list.terms.flatMap(searched);
   // The pull request shows the command as one text.
-  const texts = [id, title, why, prompt, check.command.join(" "), ...check.files].flatMap(searched);
-  if (!texts.some((text) => holdsToken(text) || terms.some((term) => containsTerm(text, term)))) return;
-  log(d, before, "the task holds a listed term or a token");
-  throw new SandboxRefusal("task-invalid");
+  const texts = [title, why, prompt, check.command.join(" ")], named = [id, ...check.files];
+  if ([...texts, ...named].flatMap(searched).some((text) => holdsToken(text) || terms.some((term) => containsTerm(text, term)))) {
+    log(d, before, "the task holds a listed term or a token");
+    throw new SandboxRefusal("task-invalid");
+  }
+  // Only the hooks read the operator's list of names, and they take some seconds.
+  try {
+    await d.checkTexts(texts, named);
+  } catch (error) {
+    const found = ({ identity: "name or email", term: "term", secret: "token" } as Partial<Record<Code, string>>)[codeOf(error)];
+    log(d, before, found === undefined ? `the hooks could not search the task: ${codeOf(error)}` : `the task holds a listed ${found}`);
+    throw found === undefined ? error : new SandboxRefusal("task-invalid");
+  }
 }
 
 // The device the gateway's probe calls. If it is silent from here too, "blocked" would prove nothing.
@@ -225,7 +259,7 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
   if (pull === undefined) throw new SandboxRefusal("unknown-pr");
   // publish writes the pull request's text from the task, so another task may not take it over.
   if (pull !== null && pull.task !== task.id) throw new SandboxRefusal("task-invalid");
-  refusePrivate(d, data.run, task);
+  await refusePrivate(d, data.run, task);
   const source = await d.repo.export(pull?.branch ?? null);
   if (pull !== null && source.onto !== pull.head) throw new SandboxRefusal("head-mismatch");   // somebody else pushed
   if (!task.check.files.every((f) => source.files.some((p) => (f.endsWith("/") ? p.startsWith(f) : p === f)))) throw new SandboxRefusal("task-invalid");
@@ -246,18 +280,24 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
   mkdirSync(d.runDir(run.id), { recursive: true });
   writeFileSync(join(d.runDir(run.id), "task.json"), JSON.stringify(task));
   save(d, run);   // before the first effect
-  let opened: LeaseStatus;
+  let opened: LeaseStatus, step = "the worker's reset";
   try {
     await d.proxmox.rollback();
     await d.proxmox.start();
     await d.remote.waitForWorker(WORKER_START_LIMIT_MS);
+    step = "the look at the worker's files";
     if ((await d.remote.workerFiles()) !== filesHash("worker")) {
       log(d, run, "the worker was built from other files than this checkout holds, so build it again");
       throw new SandboxRefusal("tool-stale");
     }
+    // Two firewalls stand behind the two probes, so the log says which one.
+    step = "the worker's probe";
     if ((await d.remote.probeWorker()) !== "blocked") throw new SandboxRefusal("probe-answered");
+    step = "the call of the home device";
     await needHomeDevice(d);   // once more, because the reset took minutes
+    step = "the gateway's probe";
     if ((await d.remote.probeGateway()) !== "blocked") throw new SandboxRefusal("probe-answered");
+    step = "the handover";
     await d.remote.put("base.tar", source.tar);
     await d.remote.put("task.json", jobFile(d.config, task));
     if (pr !== null) await d.remote.put("feedback.txt", await d.feedback(pr, source.onto));
@@ -265,6 +305,8 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
     if (opened.state !== "open" || opened.run !== run.id) throw new SandboxError("gateway-down", "after the open the gateway names no open lease of this run");
     await d.remote.startJob();
   } catch (error) {
+    // cli.ts writes down an error, and a refusal only here.
+    if (error instanceof SandboxRefusal) log(d, run, `start stopped at ${step}: ${error.code}`);
     await giveUp(d, run, error);
     throw error;
   }

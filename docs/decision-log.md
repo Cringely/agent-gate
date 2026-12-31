@@ -368,3 +368,102 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Why the key: without a maker, one that somebody set by hand with a lifetime looks the same. The host cannot tell, and the operator can.
 - Accepted: on the named card such an address passes, also one that is set later.
 - Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: what counts as a proof that a hook works (agent-harness-core #236)
+
+- Choice: a planted fault counts as caught only when the hook names the right kind of hit, not on exit code 1 alone.
+- Why: `pre-commit` also ends with 1 when its library is missing or it cannot read a file. Such a hook would look proved and has searched nothing.
+- Choice: the planted term is the first one that holds none of the listed names. `pre-commit` looks for names first, so a term with a name in it would never reach the search for terms.
+- Choice: `commit-msg` gets the title twice, the second time without leading `#` signs and spaces. The hook skips such lines, and a commit made with `git commit-tree` keeps them.
+- Choice: a hook that ends in an unknown way gives `check-setup`, which can be repeated. The one exception is `pre-commit` with exit code 1 and no known words, which gives `secret`.
+- Accepted: a change to the hooks' wording stops every publish until `checks.ts` follows.
+- Rejected: folders of links that leave `vale` out, because on Windows links need a right the runner may not have. A machine with `vale` beside git is refused instead.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: names in the body, and which term is planted (agent-harness-core #236)
+
+- Choice: the body of a pull request goes through `pre-push` as the message of a commit in the throwaway repository. The publish tool looks for names in it only after the push, when the branch is public already. The same search has just caught a planted name in the same place.
+- Rejected: reading the names and emails in `checks.ts` and searching the body there, because a second reader of the operator's list can drift from the hooks. The body in a file given to `pre-commit`, which would work as well but needs a second index for no gain.
+- Choice: the terms are planted one after the other until `pre-commit` refuses one as a term. This replaces the choice above of the first term without a listed name. The hook also looks for emails, the login name and the machine name first, and it keeps the blanks around a term, so a good list could end every run with `canary-missed`.
+- Rejected: a copy in `checks.ts` of everything the hook looks for before the terms, for the same reason as above.
+- Accepted: with hooks that no longer find terms, a long list takes one hook run for each term before the run is refused.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: the hooks get their own copy of the term list (agent-harness-core #236)
+
+- Choice: `runChecks` writes the terms without blanks around them and without hidden characters into `sandbox-terms.json` in the runner's clone, and the hooks read that file. They search letter by letter, so a term listed with a blank behind it let the bare word through in a file.
+- Rejected: a refusal of such a list, because a stray blank would then stop every publish. The copy in the temporary folder, because the push runs `pre-push` again after that folder is gone.
+- Accepted: a second copy of a private list lies in the state folder, outside every checkout like the first.
+- Choice: only a term that `pre-commit` refuses as a name is passed over for the next one. This narrows the entry above, where a term that got through was passed over as well, although that is the fault the planted term is there to show.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: what a repeated publish does again (agent-harness-core #236)
+
+- Choice: a `publish` that is repeated after the commit is on file goes on at the push. It uses the saved commit and the text in `body.md`, which is written only when the checks have passed it.
+- Rejected: running the checks each time and keeping the first commit. It would see a term added to the list since then, but it takes minutes on a large change and could refuse a change whose branch is public already.
+- Accepted: such a term is not looked for in a repeat. `abandon` and a new run do.
+- Choice: the pinned clone is looked at once more right before the token is read, not only at the end. The checks can take minutes, and the push then starts a hook from that clone which can read the token.
+- Choice: the default branch's head comes from the repository the run works on, because the pinned clone is a clone of the same one. A second question to the clone's own remote would add nothing.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: closing keywords are refused in the whole task (agent-harness-core #236)
+
+- Choice: a task refuses when its check command holds a closing keyword, and also for a keyword that a line break parts from its number and for the form `GH-12`. The command goes into the pull request's text, and the publish tool reads those forms too. It would refuse them after the push, when the branch is public.
+- Rejected: a search in `publish`, because the run would be paid for before anybody hears of the mistake. `publish` reads the kept task with the same rules anyway.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: what a task may not hold, and what a failed push says (agent-harness-core #236)
+
+- Choice: a task also refuses for an attribution line, a session link, a replacement character or half a character in its title, reason or command, and for an issue number of more than ten digits. The publish tool refuses each of them for good, and it runs only after the push.
+- Accepted: the rules are a copy of those in `tools/publish/scan.ts` and `tools/publish/cli.ts` there, and a new rule there has to be copied. What that tool reads from the machine, such as the email address of the claude CLI's account, is not looked for at the start. An address in the title is the exception, see the next entry.
+- Rejected: loading the rules from the pinned clone, because `start` would then run code of another repository only to read a task.
+- Choice: the title goes to the publish tool in one word with its option. Without that, a title that starts with a hyphen was refused after the push.
+- Rejected: refusing such a title, which would be one more rule for a title that is fine.
+- Choice: the pinned clone is looked at a third time, right before the publish tool starts. A push can take minutes, and that tool comes from the clone and asks gh for a token.
+- Choice: the log gets the exit code of a failed push or the kind of failure, and never what git printed, because that can hold the address, a name or the text that was refused. The part that starts git writes the line, because `push` answers only yes or no.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: no email address in a title (agent-harness-core #236)
+
+- Choice: a task refuses when its title holds an `@` with text directly before and after it, also in wide letters. The title is the message of the pushed commit, so an address in it was public before the publish tool refused it.
+- Accepted: `checkout@v4` refuses too. No commit title in agent-harness-core so far would have been refused by this.
+- Accepted: a listed name in a form that the hooks do not see, such as one with two blanks, is still found only after the push, and in a title it is public by then. Finding it earlier needs a second reader of the operator's list, which an entry above rejects.
+- Rejected: a pattern for addresses with a dot in the domain, which misses `root@example` and would have to tell a version from a domain. Comparing with the address of the claude CLI's account, because the runner would then read that account's file.
+- Rejected: the same rule for the reason and the command. That text goes out only through the publish tool, which refuses first.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-29: what else is looked for before the push (agent-harness-core #236)
+
+- Choice: `pre-push` also searches a plain copy of the title and the text, with single blanks, plain letters and no hidden characters. This closes what the entry above accepts, and it needs no second reader of the operator's list, because the hook does the search.
+- Choice: `publish` refuses with `check-setup` while a `.netrc` or `_netrc` lies in the home folder, or when git would send `origin` to another address than the target's. A test showed that git pushes with the login from such a file and never asks the runner's helper.
+- Accepted: a `.netrc` that names other hosts only refuses as well, because reading it right would take a parser of its own.
+- Choice: the same look also wants the clone's `pre-push` to be there and to be executable, and it is made again right before the token is read, because the checks can take minutes.
+- Choice: for the fetch of `start` and for the push, git reads no settings of the user or the machine. Among them could be another address, a login, a redirect, an unchecked certificate, a hook or an SSH command, and a list of all of those would never be whole. What is lost is a proxy and a certificate of the network, which go into the runner's own clone. The gate and the hooks already ran without those settings.
+- Choice: three settings and the empty helper stay on the command line against that clone's file. They name the target's whole address, because git takes the one with the longest address that fits.
+- Accepted: on Windows git then goes by the certificates of Windows, because the setting for its own file stands with the machine's.
+- Accepted: the look at the runner's own checkout and at the pinned clone still reads the user's settings, because one of those can be what lets git open a folder at all.
+- Choice: a repeat keeps the saved commit only when the branch stands at it. This replaces the choice above to go on at the push. The reason against new checks was a branch that is public already, and that does not hold before the push.
+- Choice: `publish` asks for the pull requests of the branch in every state. One that was closed after a cut-off publish was not seen, and a second one was opened.
+- Accepted: a repeat before the push takes the minutes of the checks once more.
+- Choice: the commit's time is in UTC, so that a public commit does not show the time zone of the operator's machine.
+- Rejected: a home folder of its own for the push, because `pre-push` finds the list of names in the real one.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2026-12-30: start looks for listed names as well (agent-harness-core #236)
+
+- Choice: `start` has the hooks search every text of the task for the operator's names and emails before the target repository is fetched, and refuses with `task-invalid`. This replaces what the entry on the term list rejected.
+- Why: a name was found only by the checks before the push. The run was paid for by then, and the worker and the model provider had read it. The reason against it was a second reader of the operator's list, and the hooks' own search needs none.
+- Accepted: a start takes some seconds longer, and it needs a pinned clone whose hooks work.
+- Accepted: the login name and the machine name refuse too, because the hooks look for them, so a prompt cannot hold them as plain words.
+- Rejected: a demand that the clone is current at a start, because `publish` asks for that and searches again.
+- Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-30: what ends a run at publish, and when gh is asked (agent-harness-core #236)
+
+- Choice: `patch-unreadable` leaves the run at `publishing`. The gate's process also gives it when it broke or ran out of time, and a good run was then lost for good.
+- Rejected: a code of its own for a broken gate, because the answer of the gate would need a second form for one case. A repeat costs a minute at most.
+- Accepted: a patch that git really cannot read stays at `publishing` until `abandon`.
+- Choice: `publish` asks gh for the pull request right before the push, also on the first try, and no longer before the gate and the checks. gh needs the token, and the change was not judged again by then. The question no longer depends on a commit on file either, which a crash during the checks takes away.
+- Accepted: a repeat hears only after the checks that somebody closed the pull request.
+- Choice: `start --pr` refuses with `usage` before anything is read as long as nothing reads the feedback of a pull request. It used to fail after the reset and count as a failed run.
+- Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.

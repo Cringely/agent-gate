@@ -1,0 +1,529 @@
+#!/bin/sh
+# Git pre-commit hook — refuses a commit carrying an identifying string
+# (see the "identity gate" block below) or a provider-shaped token or private
+# key (the "secret scan" block), then lints staged living-doc prose with Vale
+# before it reaches a commit.
+#
+# WHY A GIT HOOK, NOT ANOTHER CLAUDE CODE HOOK
+# lint-doc-prose.ts (PostToolUse, matcher Write|Edit) only sees direct tool
+# edits. The harness also encourages a multi-agent authoring pattern where
+# agents return OLD/NEW blocks to a scratchpad and an orchestrator applies
+# them with a script over Bash — that path never fires the Claude Code hook,
+# so a whole session's writes can reach a PR unlinted. Git already runs on
+# every commit regardless of how the file got edited (script-applied patch,
+# agent write, human hand-edit), and it costs nothing on the far more common
+# non-commit operations. A Bash-matcher Claude Code hook would instead have
+# to spawn a process on every Bash call, string-matching for `git commit` —
+# Bash is the hottest tool in a session, so that cost lands everywhere a git
+# hook doesn't.
+#
+# SCOPE
+# Only staged markdown (git diff --cached --diff-filter=ACM -- '*.md'), minus
+# internal agent traffic (is_internal_traffic below). No staged markdown is
+# the common case and must stay fast: exit 0 before touching Vale at all.
+#
+# Note the scope here is WIDER than lint-doc-prose.ts's. That hook runs an
+# allowlist (README.md or docs/) because it fires on every single Write; this
+# one runs on a commit, where a staged .md anywhere is usually something
+# somebody meant to publish. Keeping the exclusion — and only the exclusion —
+# in common is deliberate: an operator who exempts internal traffic gets the
+# same answer from both hooks, without this hook silently acquiring an
+# allowlist it never had.
+#
+# CONTENT LINTED IS THE STAGED BLOB, NOT THE WORKING TREE
+# A file staged and then further edited must lint as staged, not as it now
+# sits on disk. Each staged file's index blob is extracted via `git show
+# ":$f"` into a scratch tree before Vale ever sees it.
+#
+# CONFIG RESOLUTION
+# Mirrors lint-doc-prose.ts's project-then-global order (see that file's
+# resolveValeConfig, line 125): a repo-vendored kit at
+# .claude/tools/prose-lint/.vale.ini first, then the machine-global kit under
+# the user's home. No env-var override here — that candidate in
+# lint-doc-prose.ts exists for its own CI callers, not this hook.
+#
+# HOME ON GIT BASH / WINDOWS
+# Git Bash's $HOME is not the Windows user profile — it can point at a
+# Documents subfolder or wherever /etc/passwd or HOME was set to, while the
+# actual per-user kit lives under the real profile. $USERPROFILE (a Windows
+# env var Git Bash still exports, value like C:\Users\name) is the correct
+# per-user root there. Mixed-slash concatenation (C:\Users\name/.claude/...)
+# resolves fine under MSYS's `test -f`, so no separator conversion is needed
+# — just prefer $USERPROFILE over $HOME when it's set and non-empty.
+#
+# ADVISORY, NEVER A GATE
+# `vale` missing from PATH, or no config reachable, degrades to a silent
+# no-op — same fail-open posture as the rest of the harness. Findings print
+# to stderr so `git commit` output shows them, but the exit code never
+# reflects them (see the ponytail note above the final `exit 0`).
+#
+# THE IDENTITY GATE AND THE SECRET SCAN BELOW ARE NOT ADVISORY
+# Unlike the Vale pass in the rest of this file, the identity-string check
+# and the token-pattern secret scan (#232) below are real gates: each can and
+# does `exit 1`, and the secret scan also refuses when its grep cannot run.
+# See their own comment blocks for what each covers and why both live ahead
+# of Vale rather than after it. A clone can also chain one script of its own
+# after both, through git config harness.preCommitChain (#75), and that
+# script's refusal refuses the commit too.
+
+set -u
+
+hook_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+
+# `git log`/`git show`/`git diff` all honour refs/replace/* by default,
+# silently substituting a replacement object's content, identity and
+# message wherever the real one would read. pre-commit does not walk
+# history the way pre-push does, but every git invocation in this hook
+# still inherits this, and setting it costs nothing when unused. See
+# the pre-push hook, lines 68-79, for the reproduction this closes: a
+# replace ref that made all four push-stage channels read a clean
+# stand-in while the real object shipped to the remote.
+export GIT_NO_REPLACE_OBJECTS=1
+
+# --- identity gate: refuse before Vale ever runs ------------------------
+# security.md's mandate: the operator's legal name, personal email
+# addresses, the workstation username, and the machine hostname must never
+# reach a remote repository, and only a human may waive that. This is the
+# "cheap case" half of that gate (issue #64): the fix here is an edit or an
+# amend, not a rewrite of already-pushed history. core/claude/hooks/pre-push
+# is the authoritative whole-range sweep that catches what this stage
+# cannot — a commit made by another tool, a rebase reintroducing an old
+# author, or a --no-verify bypass.
+#
+# Three of the four channels are cheap enough to check here:
+#   content     — every staged file's blob, not only markdown (Vale's scope
+#                 below is narrower on purpose; this gate's is not).
+#   metadata    — the author and committer identity THIS commit would use,
+#                 read via `git var`, which resolves config plus any
+#                 GIT_AUTHOR_*/GIT_COMMITTER_* env override exactly the way
+#                 git itself will when it writes the commit object. This is
+#                 what would have caught 2026-09-05's incident before the
+#                 fact: thirty commits carried a real name in both fields
+#                 while a content-only scan of the same repository reported
+#                 clean.
+#   branch name — the ref this commit is about to land on.
+# The fourth channel, commit MESSAGE bodies, is not checked here: this hook
+# runs before the message is written (git prompts for it after pre-commit
+# passes, or takes it from -m), so pre-push's whole-range sweep is where
+# that channel lives.
+#
+# Loaded and run unconditionally, not only when something is staged: an
+# --allow-empty commit still writes an author/committer identity and lands
+# on a branch, and neither of those channels depends on staged content
+# existing at all.
+identity_lib="$hook_dir/identity-patterns.sh"
+if [ ! -f "$identity_lib" ]; then
+  echo "pre-commit: identity gate library missing at '$identity_lib'. Refusing rather than silently skipping a security gate." >&2
+  exit 1
+fi
+. "$identity_lib"
+
+# Three states, not two. 0 configured, 1 broken and must refuse, 2 not
+# configured. Only 1 blocks: a file that exists and cannot be read means
+# something was declared and this gate cannot see it. State 2 already printed
+# its own notice to stderr and the rest of this hook still runs, so a project
+# that installs the harness without an identity file gets prose linting rather
+# than a repository it cannot commit to.
+identity_load
+identity_state=$?
+[ "$identity_state" -eq 1 ] && exit 1
+if [ "$identity_state" -eq 0 ]; then
+  identity_control || exit 1
+fi
+
+# Personal-term channel (#147), opt-in per clone; see identity-patterns.sh.
+# Paths and blobs are collected during the identity loop below and scanned
+# once, after the branch-name check, in a single grep.
+personal_terms_load
+personal_terms_state=$?
+[ "$personal_terms_state" -eq 1 ] && exit 1
+personal_terms_paths=
+personal_terms_bodies=
+
+# Secret scan (#232) input, filled by the identity loop below from the blobs it
+# already reads, so the common path adds no `git show`. Set here, before the
+# loop: under `set -u` an --allow-empty commit never enters the loop and would
+# otherwise crash on an unset variable when the scan reads it.
+secret_nl='
+'
+secret_bodies=
+
+# `d` (lowercase) excludes only Deleted -- there is no content left to scan
+# for a deleted path. ACMR (uppercase, include-only) used to be here and
+# silently dropped typechanges (symlink <-> regular file, T status): the
+# file just disappeared from this list and was never checked at either
+# stage. Content is read directly below via `git show ":$f"` rather than
+# any `git diff` call, so nothing here depends on how git would render a
+# diff for the path.
+identity_staged=$(git -c core.quotePath=false diff --cached --name-only --diff-filter=d)
+if [ -n "$identity_staged" ]; then
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    # git quotes a name carrying a double quote, a backslash, a tab or another
+    # control character even under core.quotePath=false, so $f holds a C-style
+    # literal that `git show` cannot read. Skipping it would let its blob past
+    # every content channel below unscanned. Only a quoted name begins with a
+    # double quote here (a name holding one is itself quoted), so refuse.
+    case "$f" in
+      '"'*)
+        echo "pre-commit: refused. A staged path needs quoting (double quote, backslash, tab or control character), so its content cannot be scanned. Rename it, then re-stage." >&2
+        exit 1
+        ;;
+    esac
+    [ "$personal_terms_state" -eq 0 ] && personal_terms_paths="${personal_terms_paths}${f}${personal_terms_nl}"
+    # Path channel first, and its own refusal never echoes $f -- if the path
+    # itself is the identifying string, printing it back would be the leak
+    # this gate exists to prevent.
+    if identity_match "$f"; then
+      echo "pre-commit: refused. A staged file's path carries an identifying string. The matched value is deliberately not printed." >&2
+      echo "  security.md: identifying information must never reach a remote repository," >&2
+      echo "  and only a human can waive that. Fix it at the source, then re-stage." >&2
+      exit 1
+    fi
+    # Content channel: `git show ":$f"` reads the blob straight from the
+    # index, the same way the pre-push hook reads
+    # it via `git cat-file` -- never through a `git diff`/`git log -p` call,
+    # which inherits every diff-shaping knob measured against this gate: a
+    # leading NUL byte git's own binary heuristic reacts to, a `-diff`
+    # gitattributes entry (tracked, untracked, or via the `binary` macro),
+    # core.bigFileThreshold shrunk on the command line or via
+    # GIT_CONFIG_PARAMETERS, and (now moot, since diff-filter no longer
+    # excludes it either) a typechange. A prior revision of this loop asked
+    # `git diff --cached --numstat -- "$f"` per file to decide "binary,
+    # skip" before ever reading content, which carried all of the above plus
+    # its own defect: "$f" there is a pathspec, and git globs pathspecs, so
+    # a bracket in one staged filename could make the numstat check answer
+    # for a DIFFERENT staged file. Reading every staged blob unconditionally
+    # removes the pathspec argument entirely along with the skip it gated.
+    #
+    # ":0:$f", stage 0 spelled out: a bare ":$f" reads a name like "2:x" as
+    # index stage 2 of path "x" and fails. A read that fails is refused, since
+    # skipping it would pass the blob unscanned through this channel, the
+    # personal-term channel and the secret scan alike. The one exception is a
+    # gitlink, whose commit is not in this repository, so `git show` fails on
+    # it legitimately and there is no blob to scan. The ls-files check runs
+    # only on that failure path, never on a readable blob.
+    if ! identity_body=$(git show ":0:$f" 2>/dev/null); then
+      case "$(git ls-files --stage -- ":(literal)$f")" in
+        "160000 "*) continue ;;
+      esac
+      echo "pre-commit: refused. A staged blob could not be read, so its content cannot be scanned." >&2
+      exit 1
+    fi
+    [ -n "$identity_body" ] || continue
+    secret_bodies="${secret_bodies}${identity_body}${secret_nl}"
+    [ "$personal_terms_state" -eq 0 ] && personal_terms_bodies="${personal_terms_bodies}${identity_body}${personal_terms_nl}"
+    if identity_match "$identity_body"; then
+      identity_line=$(printf '%s\n' "$identity_body" | grep -noiE "$IDENTITY_PATTERN" | head -n1 | cut -d: -f1)
+      echo "pre-commit: refused. '$f' line $identity_line carries an identifying string." >&2
+      echo "  security.md: identifying information must never reach a remote repository," >&2
+      echo "  and only a human can waive that. The matched value is deliberately not" >&2
+      echo "  printed. Fix it at the source, then re-stage." >&2
+      exit 1
+    fi
+  done <<EOF
+$identity_staged
+EOF
+fi
+
+identity_author=$(git var GIT_AUTHOR_IDENT 2>/dev/null) || identity_author=
+if [ -n "$identity_author" ] && identity_match "$identity_author"; then
+  echo "pre-commit: refused. The author identity this commit would use (git var GIT_AUTHOR_IDENT) carries an identifying string." >&2
+  exit 1
+fi
+identity_committer=$(git var GIT_COMMITTER_IDENT 2>/dev/null) || identity_committer=
+if [ -n "$identity_committer" ] && identity_match "$identity_committer"; then
+  echo "pre-commit: refused. The committer identity this commit would use (git var GIT_COMMITTER_IDENT) carries an identifying string." >&2
+  exit 1
+fi
+
+identity_branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null) || identity_branch=
+if [ -n "$identity_branch" ] && identity_match "$identity_branch"; then
+  echo "pre-commit: refused. The current branch name carries an identifying string." >&2
+  exit 1
+fi
+
+# Personal-term channel (#147): one grep over the branch name, every staged
+# path and every staged blob together. Only on a hit does it look again to
+# say where; that second look ends in a refusal whatever it finds, so a scan
+# failing there cannot read as clean. A file is named only after the path
+# check, since a path can be what carries the term.
+if [ "$personal_terms_state" -eq 0 ]; then
+  personal_term_match "${identity_branch}${personal_terms_nl}${personal_terms_paths}${personal_terms_bodies}"
+  personal_terms_rc=$?
+  [ "$personal_terms_rc" -gt 1 ] && personal_term_scan_failed pre-commit "$personal_terms_rc"
+  if [ "$personal_terms_rc" -eq 0 ]; then
+    personal_term_match "$identity_branch" &&
+      personal_term_refuse pre-commit "The current branch name"
+    personal_term_match "$personal_terms_paths" &&
+      personal_term_refuse pre-commit "A staged file's path"
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      personal_terms_body=$(git show ":0:$f" 2>/dev/null) || continue
+      personal_term_match "$personal_terms_body" &&
+        personal_term_refuse pre-commit "'$f'"
+    done <<EOF
+$identity_staged
+EOF
+    personal_term_refuse pre-commit "Staged content"
+  fi
+fi
+
+# --- secret scan: provider-shaped tokens and private keys (#232) ---------
+# A staged blob carrying a provider-shaped token or a private key cannot
+# become a commit, and a scanner that cannot run refuses rather than passes.
+# GitHub push protection catches provider tokens at push on repositories that
+# have it. This stage refuses before the secret enters local history, and it
+# covers installed projects that have no push protection at all.
+#
+# Scope is every staged blob the identity loop read, whole, never the added
+# lines from a `git diff`: diff-shaping config (a `-diff` attribute,
+# core.bigFileThreshold) hides content from a diff, the bypass class the
+# identity gate's content channel already closed.
+#
+# One grep for the whole commit (#113 counts this hook's spawns). A canary
+# rides in the same input, so a grep that cannot match anything, or cannot
+# run, refuses instead of reading as clean. A separate canary grep was
+# rejected as a second spawn on every commit.
+#
+# The arms are ERE, ASCII only, run under LC_ALL=C. Only the private-key
+# header arm is anchored: a header at end of line, or a header followed by a
+# literal backslash-n and a key body (the one-line JSON form). A header quoted
+# inside prose or a test string carries neither, so it passes. The optional CR
+# before that `$` is for Linux. MSYS grep strips CR before matching, so on
+# Windows it is redundant.
+#
+# One allowlisted literal: AWS's documented example access key, which the
+# installer tests and two plan docs quote. Any other allowlist entry needs the
+# operator's sign-off. The canary and that literal are assembled from split
+# parts so this file never carries either whole.
+secret_cr=$(printf '\r')
+# Exactly 36 characters after the underscore, the arm's fixed width, so the
+# grep -o hit equals the canary whole.
+secret_canary="ghp""_harnessSecretScanCanary0000000000000"
+secret_allowed="AKIA""IOSFODNN7EXAMPLE"
+secret_pattern='gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,}|(AKIA|ASIA)[0-9A-Z]{16}'
+secret_pattern="${secret_pattern}"'|xox[baprs]-[A-Za-z0-9-]{10,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}'
+secret_pattern="${secret_pattern}"'|AIza[0-9A-Za-z_-]{35}|(sk|rk)_live_[0-9A-Za-z]{24,}|npm_[A-Za-z0-9]{36}|ops_eyJ[A-Za-z0-9+/=_-]{20,}'
+secret_pattern="${secret_pattern}|-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY( BLOCK)?-----[${secret_cr}]?\$"
+secret_pattern="${secret_pattern}"'|-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY( BLOCK)?-----\\n[A-Za-z0-9+/=]{20,}'
+
+# Reads grep -o hits on stdin. Returns 0 when any hit is neither the canary
+# nor the allowlisted literal.
+secret_unallowed_hit() {
+  while IFS= read -r secret_hit; do
+    [ -n "$secret_hit" ] || continue
+    case "$secret_hit" in
+      "$secret_canary"|"$secret_allowed") ;;
+      *) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# Never prints the matched value, only where it is.
+secret_refuse() {
+  echo "pre-commit: refused. $1 carries a provider-shaped token or a private key." >&2
+  echo "  The matched value is deliberately not printed. Remove it from the staged" >&2
+  echo "  content (and rotate it if it was ever real), then re-stage." >&2
+  exit 1
+}
+
+secret_hits=$(printf '%s\n' "${secret_canary}${secret_nl}${secret_bodies}" | LC_ALL=C grep -o -E "$secret_pattern")
+secret_rc=$?
+if [ "$secret_rc" -gt 1 ]; then
+  echo "pre-commit: refused. The secret scan could not run (grep exit $secret_rc). A scan that cannot run does not vouch for this commit." >&2
+  exit 1
+fi
+if [ "$secret_rc" -eq 1 ]; then
+  echo "pre-commit: refused. The secret scan did not find its own canary, so the scanner is broken and cannot vouch for this commit." >&2
+  exit 1
+fi
+if printf '%s\n' "$secret_hits" | secret_unallowed_hit; then
+  # Look again, per file, only to say where. This ends in a refusal whatever
+  # it finds, so a second look that fails cannot read as clean.
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    secret_body=$(git show ":0:$f" 2>/dev/null) || continue
+    secret_file_hits=$(printf '%s\n' "$secret_body" | LC_ALL=C grep -o -E "$secret_pattern") || continue
+    printf '%s\n' "$secret_file_hits" | secret_unallowed_hit && secret_refuse "'$f'"
+  done <<EOF
+$identity_staged
+EOF
+  secret_refuse "Staged content"
+fi
+
+# --- per-clone chained check (#75) ----------------------------------------
+# Opt-in per clone, through the local git config harness.preCommitChain, the
+# same opt-in shape as harness.personalTermsFile. Its value is the file name of
+# a POSIX sh script in this hook's own directory, and the script runs with `sh`
+# after every gate above has passed. A non-zero exit refuses the commit. A clone
+# adds a check of its own this way without editing its installed copy of this
+# file.
+#
+# THE SCRIPT COMES FROM THE HOOK DIRECTORY, NEVER THE WORK TREE
+# A path into the work tree would run whatever the checked-out branch carries,
+# in the committer's shell, on every commit. The hook directory is the
+# installed copy git runs this file from, so a script there carries the same
+# trust as this hook. Where a project commits .claude/hooks/, a branch that
+# edits the script changes what runs. Where it is gitignored installer output,
+# a checkout, switch, merge or pull still replaces a file there when the
+# incoming tree tracks it, and re-running the installer restores it. A slash
+# or a backslash in the value is a path, not a file name, and refuses, so the
+# value cannot name a file in the work tree.
+#
+# A chain point, not an edit to a project's installed copy of this file. An
+# edited installed hook reads as project-modified drift in the installer's
+# audit. Pinning it as an accepted overlay instead would freeze every gate
+# above at the pinned version, because the installer stops updating a file
+# once it is pinned.
+#
+# --local only. A global value would opt in every repository on the machine.
+#
+# Every configured failure refuses: a key set but empty, a value that is a
+# path, a script missing from the hook directory, and a config read that
+# fails. A clone that opted into a gate never commits with that gate off.
+chain_name=$(git config --local --get harness.preCommitChain 2>/dev/null)
+chain_rc=$?
+case $chain_rc in
+  0)
+    if [ -z "$chain_name" ]; then
+      echo "pre-commit: refused. git config harness.preCommitChain is set but empty. Point it at a script, or unset it to opt this clone out." >&2
+      exit 1
+    fi
+    case "$chain_name" in
+      */* | *\\*)
+        echo "pre-commit: refused. git config harness.preCommitChain is '$chain_name', a path. It must be the file name of a script in the hook directory, not a path into a checkout." >&2
+        exit 1
+        ;;
+    esac
+    if [ ! -f "$hook_dir/$chain_name" ]; then
+      echo "pre-commit: refused. git config harness.preCommitChain names '$chain_name', which is not in the hook directory. Install it there, or unset the key to opt this clone out." >&2
+      exit 1
+    fi
+    sh "$hook_dir/$chain_name" || exit 1
+    ;;
+  1) ;;
+  *)
+    echo "pre-commit: refused. Could not read git config harness.preCommitChain (git config exited $chain_rc)." >&2
+    exit 1
+    ;;
+esac
+
+# core.quotePath=false: its default (true) makes git emit non-ASCII paths as
+# a quoted C-style literal ("file_\303\251.md"), which `mkdir -p`/`git show`
+# would then treat as that literal string instead of the real path — quiet
+# failure, not an error. Overriding it here is local to this invocation.
+staged_md=$(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACM -- '*.md')
+[ -n "$staged_md" ] || exit 0
+
+vale_bin=$(command -v vale) || exit 0
+
+project_config="$hook_dir/../tools/prose-lint/.vale.ini"
+home_dir=${USERPROFILE:-$HOME}
+global_config="$home_dir/.claude/tools/prose-lint/.vale.ini"
+
+if [ -f "$project_config" ]; then
+  config="$project_config"
+elif [ -f "$global_config" ]; then
+  config="$global_config"
+else
+  echo "pre-commit: no Vale config found (checked $project_config and $global_config) — skipping prose lint" >&2
+  exit 0
+fi
+
+scratch_dir=$(mktemp -d) || exit 0
+trap 'rm -rf "$scratch_dir"' EXIT
+
+# Internal agent traffic: memory notes, handoffs, scratch, the
+# subagent-driven-development workspace, council transcripts and the project's
+# own .claude/ tree. Written in the compressed register the reader-facing prose
+# rules flag wholesale, so linting it is noise.
+#
+# .superpowers/ is normally gitignored, so this hook may never see it — the arm
+# is here because the three prose-lint mechanisms carry ONE exemption set by
+# contract (writing-style.md row 5 names all three), and a segment present in
+# two of them is the drift that contract exists to stop. The dot is
+# load-bearing either way: a dotless `superpowers/` would also exclude a
+# repository's committed docs/superpowers/{plans,specs}/, which are
+# deliverables.
+#
+# Keyed on the REPO-RELATIVE path git handed us, which is the only path
+# available here. The blob under test lives at "$scratch_dir/$f" (an absolute
+# machine path under a mktemp root), so an absolute-prefix exclusion — e.g.
+# somebody's AppData scratchpad — could never match; the repo-relative tail is
+# the whole of what a project can key on.
+#
+# Two arms per name because a POSIX `case` glob is anchored at both ends:
+# ".claude/*" catches it at the repo root and "*/.claude/*" catches it nested.
+# `*` does cross "/", so the nested arm needs no depth enumeration.
+is_internal_traffic() {
+  case "$1" in
+    .claude/*|memory/*|handoffs/*|scratchpad/*|.scratch/*|.superpowers/*|council-transcripts/*) return 0 ;;
+    */.claude/*|*/memory/*|*/handoffs/*|*/scratchpad/*|*/.scratch/*|*/.superpowers/*|*/council-transcripts/*) return 0 ;;
+  esac
+  return 1
+}
+
+# Here-doc, not a pipe into `while` — a pipe puts the loop in a subshell in
+# some /bin/sh implementations, which would silently drop any state the loop
+# tries to keep.
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  # Before the blob extraction, not just before vale: an excluded path costs
+  # nothing but the glob match.
+  if is_internal_traffic "$f"; then
+    continue
+  fi
+  staged_file="$scratch_dir/$f"
+  mkdir -p "$(dirname -- "$staged_file")"
+  git show ":$f" >"$staged_file" 2>/dev/null || continue
+  # Vale (a native binary) renders the scratch path in whatever style the
+  # platform gives it — backslashes on Windows even though we built the path
+  # with forward slashes — so rewriting it back to "$f" reliably isn't
+  # portable. A header line naming the real staged path is simpler and
+  # always correct; the temp path underneath it is a Vale-internal detail.
+  findings=$("$vale_bin" --config "$config" --output=line "$staged_file" 2>/dev/null)
+  [ -n "$findings" ] || continue
+
+  # Strip the scratch path off every finding BEFORE the identity check below.
+  # Vale reports the absolute path of the file it linted, which here is the
+  # blob copy under mktemp -- and on Windows that resolves to something like
+  # C:\Users\<name>\AppData\Local\Temp\tmp.XXXX\<path>. The username is in
+  # that prefix, so identity_match fired on every finding regardless of
+  # content and this whole lint pass went silent on the author's machine the
+  # day it was written. Measured: five matches across two findings, none of
+  # them from the prose being linted.
+  #
+  # The prefix is an artifact of how this hook works, not something the
+  # commit contains, so removing it is not weakening the check that follows.
+  # Matched on the mktemp directory's leaf name rather than on $scratch_dir
+  # itself, because the two spellings differ: the shell holds a POSIX path
+  # (/tmp/tmp.XXXX) while Vale prints the Windows one for the same directory.
+  # The leaf is common to both.
+  findings=$(printf '%s\n' "$findings" | sed "s|^.*${scratch_dir##*/}[\\\\/]||")
+
+  echo "== $f ==" >&2
+  # Vale prints the matched excerpt around each finding, which can itself
+  # carry an identifying string if the content channel above somehow missed
+  # it -- the identity gate above deliberately never prints a matched value,
+  # and an advisory lint pass three code blocks later should not undo that.
+  # Measured: with the content channel bypassed, this echo put a fragment of
+  # the identity string on the commit console. identity_match/IDENTITY_PATTERN
+  # are already loaded (the identity gate above ran first), so this is the
+  # same check, not a new one.
+  if identity_match "$findings"; then
+    echo "(Vale findings withheld: they carry an identifying string. The matched value is deliberately not printed.)" >&2
+    continue
+  fi
+  echo "$findings" >&2
+done <<EOF
+$staged_md
+EOF
+
+# ponytail: unconditional exit 0 — advisory only. The false-positive rate
+# measured against a real document (84 of 137 findings) is too high to gate
+# commits on today. Upgrade path, if that ever changes: a --strict opt-in
+# (flag or env var) that captures Vale's exit status per file and propagates
+# a non-zero exit instead of this line.
+exit 0

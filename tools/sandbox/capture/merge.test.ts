@@ -3,8 +3,8 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { checkOutsideCheckout, containsTerm } from "../guard";
 import { shapeOf } from "./server";
-import { checkOutsideCheckout, containsTerm } from "./terms";
 
 const root = mkdtempSync(join(tmpdir(), "capture-merge-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -49,17 +49,24 @@ test.each<[string, object]>([
   ["a header name", { ...PLAIN, headers: ["x-moonflower-id"] }],
   ["a model id", { ...PLAIN, models: ["claude-MoonFlower-1"] }],
   ["a beta value", { ...PLAIN, betas: ["moonflower-2025-01-01"] }],
+  ["a model id, with two blanks in the term", { ...PLAIN, models: ["quagmire  example"] }],
   ["a type string", { ...PLAIN, blocks: { moonflower_block: ["type"] } }],
   ["a name inside a block", { ...PLAIN, blocks: { text: ["moonflower"] } }],
 ])("a listed term in %s is refused", (_, planted) => {
   refused(merge(LIST, file(JSON.stringify(PLAIN)), file(JSON.stringify(planted))), "hold a listed term");
 });
 
+test("a term that is listed in wide letters or with two blanks is found in plain form", () => {
+  const wide = String.fromCodePoint(...[..."moonflower"].map((letter) => letter.charCodeAt(0) + 0xfee0));
+  for (const [term, model] of [[wide, "claude-moonflower-1"], ["quagmire  example", "quagmire example"]])
+    refused(merge(file(JSON.stringify({ terms: [term] })), file(JSON.stringify({ ...PLAIN, models: [model] }))), "hold a listed term");
+});
+
 // merge.ts refuses such a string before it asks the matcher, so the matcher is asked here.
 test("the matcher finds a term that is split by a character it strips", () =>
   expect(containsTerm(`moon${String.fromCodePoint(0x200b)}flower`, TERM)).toBe(true));
 
-// Neither spelling is found by the matcher.
+// The matcher alone finds neither spelling. merge.ts would find both, but it refuses them before it looks for terms.
 const SPLIT = `moon${String.fromCodePoint(0xad)}flower`, FULLWIDTH = `${String.fromCodePoint(0xff4d)}oonflower`;
 test.each<[string, object]>([
   ["a soft hyphen in a header name", { ...PLAIN, headers: [SPLIT] }],

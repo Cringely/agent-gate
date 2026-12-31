@@ -1,6 +1,6 @@
 # Sandbox
 
-For running an unattended agent in a virtual machine that holds no credential and reaches only a model broker. **It is not usable yet.** The runner can start a run and collect its result, but nothing publishes one yet, and no machine has been built on a host.
+For running an unattended agent in a virtual machine that holds no credential and reaches only a model broker. **It is not usable yet.** The runner can start a run, collect its result and publish it, but it has only met local stand-ins, and no machine has been built on a host.
 
 What is here now:
 
@@ -12,10 +12,12 @@ What is here now:
 - `image/gateway-setup.sh` builds the gateway. See "The gateway image".
 - `host/` prepares the Proxmox host's network and machines and watches them. See "The host scripts".
 - `cli.ts` and `runner.ts` are the runner's commands. See "Run a task".
-- `guard.ts`, `proc.ts` and `config.ts` hold what the runner checks first. See "The runner's config".
-- `states.ts`, `store.ts`, `verdict.ts` and `line.ts` hold what the runner decides, remembers and prints. See "The runner's store".
+- `config.ts` reads the runner's config. See "The runner's config". `guard.ts` and `proc.ts` hold what it checks first and how it starts another program, and their first lines say more.
+- `store.ts` holds what the runner remembers. See "The runner's store". `states.ts` says which command may run when, `verdict.ts` judges a run, and `line.ts` prints the one line. Their first lines say more.
 - `proxmox.ts` rolls the worker's machine back, starts it and stops it. See "The Proxmox client".
 - `remote.ts` sends the gateway and the worker their commands over SSH. See "SSH to the machines".
+- `checks.ts` runs the git hooks and a few checks of its own on a change before it is pushed. See "Checks before the push".
+- `publish.ts` turns a collected run into a pull request. See "Publish".
 - `files.ts` tells whether a machine was built from the files that this checkout holds. See "Rebuild after a change".
 - `codes.ts`, `errors.ts` and `json.ts` are shared by the later parts.
 - `fakes.ts` holds local stand-ins for outside services, for tests.
@@ -65,15 +67,14 @@ bun --cwd <empty folder> <checkout>/tools/sandbox/cli.ts <command> --config <abs
 
 | Command | What it does |
 |---|---|
-| `start --task <id>` | Resets the worker and gives it the task in `<stateDir>/tasks/<id>.json`. `--pr <n>` starts a later round on a pull request that the runner opened |
+| `start --task <id>` | Resets the worker and gives it the task in `<stateDir>/tasks/<id>.json`. `--pr <n>` is for a later round on a pull request that the runner opened. It refuses with `usage` today, because nothing reads the feedback of a pull request yet |
 | `collect` | Takes the result of a finished job, judges it and resets the worker. While the lease is open it refuses with `still-running` until then. It does the same when the budget or the deadline ended the lease and cut nothing off, because the patch and the final check need no lease. That lasts for at most `checkSeconds` and 20 minutes from the first `collect` that saw this. After any other end of the lease it collects an unfinished job as failed |
 | `status` | Says how the run stands |
+| `publish` | Checks the change of a collected run, pushes it and opens or edits its pull request. See "Publish" |
 | `abandon` | Closes the lease, resets the worker and gives the run up. When the worker was not reset or the lease was not seen closed, it ends with an error after it has given the run up. Repeat it then |
 | `clear-failures` | Lets `start` go on after too many failed runs in a row. It needs the operator's OK each time |
 
-`publish` does not exist yet and refuses.
-
-Each command prints one JSON line and nothing else. It exits with 0 when done, 2 when refused and 1 for anything else. A `collect` whose run failed also exits with 2. `"resetOk":false` means that the worker was not put back, and the next `start` does that first. The files of a run and `runner.log` lie in `<stateDir>/runs/<run>/`, but an error before a new run is on file goes to the log of the run before it, or to `<stateDir>/runner.log` when there is none. Except for `task.json`, the task as `start` read it, and `budget-end-seen.txt`, a time that `collect` writes, they hold what the agent wrote, so they are for the operator and never for the coordinator.
+Each command prints one JSON line and nothing else. It exits with 0 when done, 2 when refused and 1 for anything else. A `collect` whose run failed also exits with 2. `"resetOk":false` means that the worker was not put back, and the next `start` does that first. The files of a run and `runner.log` lie in `<stateDir>/runs/<run>/`, but an error before a new run is on file goes to the log of the run before it, or to `<stateDir>/runner.log` when there is none. Except for `task.json`, the task as `start` read it, `body.md`, the text of the pull request, and `budget-end-seen.txt`, a time that `collect` writes, they hold what the agent wrote, so they are for the operator and never for the coordinator.
 
 Every command, `abandon` too, first asks GitHub whether this checkout stands at the head of the default branch, and refuses with `tool-stale` when GitHub does not answer or the checkout is behind. It refuses as well when the config is not accepted or a crash left the lock. A run that is on goes on meanwhile, but not past the deadline or the budget that the gateway holds, and the worker reaches nothing but the gateway. To stop it at once, close the lease by hand, which needs no GitHub:
 
@@ -83,7 +84,12 @@ Every command, `abandon` too, first asks GitHub whether this checkout stands at 
 
 The model is out of the worker's reach from then on. The machine still runs and the run stays on file, so repeat `abandon` once the cause is gone.
 
-A task file holds `id`, `title`, `why`, `prompt`, `check` with `command` and `files`, and `closes`, a list of issue numbers. All of it may become public. A listed term or a token in any text field, `prompt` included, refuses with `task-invalid`, and `runner.log` says so without the word. A token is told by its form, and names and email addresses are not looked for. `check-setup` means that the commit holds something the patch gate stops at whatever the patch is, such as a link or a settings key that is not on its list. `runner.log` names the kind, and no worker was started. The fix belongs in the target repository or in `gate/refused.json`, see "Patch gate".
+A task file holds `id`, `title`, `why`, `prompt`, `check` with `command` and `files`, and `closes`, a list of issue numbers. All of it may become public. A closing keyword with an issue such as `fixes #12`, an attribution line, a link to a Claude Code session or a replacement character refuses in the title, the reason and the command, and so does an issue number of more than ten digits. An email address in the title refuses as well, because the title becomes the message of the pushed commit. Any `@` with text directly before and after it counts as one, also in wide letters, so write `checkout v4` and not `checkout@v4`. The answer is `task-invalid` and does not say which. A listed term or a token in any text field, `prompt` included, refuses with `task-invalid`, and `runner.log` says so without the word. A token is told by its form. A listed name or email does the same, in the forms that "Checks before the push" names, and so do the login name and the machine name. The hooks of the pinned clone search for them, which takes some seconds, and `start` refuses with `canary-missed` or `check-setup` when they do not work.
+
+`check-setup` at a start has one of two causes, and `runner.log` tells them apart. No worker was started for either:
+
+- "the hooks could not search the task": something that the search needs is missing or does not work, such as the operator's identity file, git, the shell or a hook of the pinned clone. See "Checks before the push".
+- "the patch gate would stop at the commit itself": the commit holds something that the gate stops at whatever the patch is, such as a link or a settings key that is not on its list. The line names the kind. The fix belongs in the target repository or in `gate/refused.json`, see "Patch gate".
 
 List the check file and every helper it imports in `files`, without `./`. An entry that ends in `/` stands for a whole folder. The words of `command` may start only what is listed, because the worker can write any other file, and one more test file in the same run can end it with success. Anything else refuses with `task-invalid`. These forms are taken:
 
@@ -114,7 +120,7 @@ The git identity, the pinned clone, the term list, the diff limit, the required 
 
 `proxmox.ts` talks to the Proxmox API with the token that `host/api-token.sh` makes, and needs no right beyond it. It has only met the stand-in in `fakes.ts`.
 
-- `worker-locked` means that something on the host holds the machine. A rollback that failed leaves such a lock, and every later start then refuses before it puts a run on file. The token cannot clear it. Look at the task on the host first, then run `qm unlock <number>` there.
+- `worker-locked` means that something on the host holds the machine. A rollback that failed part way can leave such a lock, and every later start then refuses before it puts a run on file. The token cannot clear it. Look at the task on the host first, then run `qm unlock <number>` there.
 - `caFile` holds the authority behind the host's certificate. The address in `url` has to be one that the certificate names.
 
 ## SSH to the machines
@@ -124,6 +130,37 @@ The git identity, the pinned clone, the term list, the diff limit, the required 
 - The file in `knownHostsFile` has to list the two machines as `sandbox-gateway` and `sandbox-worker`, not by address. A machine with another key or none there is refused.
 - `ssh.worker` has to be the worker's address as the gateway's setup got it, because the gateway forwards to that one only.
 - `gateway-down` and `worker-down` say which machine gave no usable answer, and the log gets no word of what it said. To see more, run `<ssh program> -F <stateDir>/ssh_config sandbox-gateway status` by hand. The answer holds the address of the home device, so it is for the operator only. The way to the worker leads through the gateway, so with the gateway down the worker is down too.
+
+## Checks before the push
+
+`checks.ts` makes the commit from the gate's tree and holds it against the `pre-commit`, `commit-msg` and `pre-push` hooks of the operator's clone of agent-harness-core. `publish` calls it, and it has run only on made-up repositories.
+
+- Each run first plants a token, a name, an email, a term and a session line in a throwaway repository, the name and the email once for `pre-commit` and once for `pre-push`. A hook that lets one through gives `canary-missed`, and so does one that refuses for another reason.
+- The operator's identity file has to list at least one name and one email, and the term list at least one term that holds no listed name or email and neither the login name nor the machine name. A term that `pre-commit` refuses as a name is passed over, and the next one is planted. When the first other term gets through, or there is none, nothing is published.
+- The hooks read a copy of the term list, `sandbox-terms.json` in the runner's clone, which each run writes again. In it the terms have no blanks around them and no hidden characters, because the hooks would look for those too and miss the bare word. A term with two blanks between its words is there with one as well. The copy is as private as the list.
+- `vale` may not lie in the same folder as git or the shell, because `pre-commit` would then start it on the worker's text. That gives `check-setup`.
+- A listed name or email in the title, the body or a changed file gives `identity`, also with two blanks, a no-break space or a line break in it or in wide letters, and in the branch and a path also with hyphens or dots for the blanks. The whole file is read, so an old line of it can stop the change too. The login name and the machine name are searched for in the same way. `pre-push` reads all of it as the message of a commit in the throwaway repository, where the same search was proved. The publish tool looks for names as well, but only after the push.
+- `fixtures/hooks/` holds copies of the hooks for the tests. When a hook's wording changes, the words in `checks.ts` that tell the refusals apart have to follow, or every run ends with `canary-missed`.
+
+## Publish
+
+`publish` works on a collected run. It has only met stand-ins for gh, the publish tool and GitHub.
+
+It runs the patch gate and the checks, pushes the commit to the run's own branch and calls the publish tool of the pinned clone with `pr create` or `pr edit`. The title, the text and the closing lines come from the task that `start` kept, together with counts of files. The title is also the message of the pushed commit, so it is public as soon as the push is done. The agent's report goes nowhere.
+
+- The pinned clone has to be clean and at the head of `master` in agent-harness-core, or `publish` refuses with `tool-stale` and changes nothing. After each merge there, move the clone first.
+- `publishHome` has to be the folder that the publish tool itself uses, with its `work` folder in it. gh has to be on `PATH` and hold a token of the account in `ghUser`. The token is read only after the gate and the checks have passed the change, for the questions to gh and for the push.
+- For the fetch of `start` and the push, git reads no settings of the user or the machine, so no helper, no other address and no switched-off certificate check from there counts. What is lost with them is a proxy and a certificate of the network. Put those into the runner's own clone, which the first `start` makes, for example with `git --git-dir <stateDir>/repo.git config http.proxy <address>`. On Windows git then goes by the certificates of Windows and no longer by the file that came with it. No redirect is followed, and the certificate is always checked.
+- `publish` refuses with `check-setup` while the push would not go as it should: a `.netrc` or `_netrc` in the home folder would log it in as another account, the settings of that clone send `origin` to another address than the target's on github.com, or the pinned clone's `pre-push` is missing or may not be executed. It looks before anything starts and again right before the token is read, and `runner.log` says which it was.
+- A change that the gate refuses, or the checks refuse for what is in it, ends the run as failed. After any other refusal the run stays at `publishing`. Repeat `publish` once the cause is gone.
+- `patch-unreadable` leaves the run at `publishing` too, because the gate also gives it when it broke or ran out of time. Repeat `publish` once. When the answer is the same, git cannot read the patch.
+- Give a run up with `abandon`. It leaves a branch that was pushed, and its pull request, on GitHub, so close and delete them by hand.
+- A repeat goes on after the push when the branch stands at the commit on file. Until then nothing is public, so it runs the gate and the checks again, with the hooks and the lists as they are then.
+- `unknown-pr` means that the branch had a pull request and that it was closed, merged or turned to another base. `publish` opens no other one. Give the run up with `abandon`.
+- `push-failed` does not say why, and `runner.log` gets only git's exit code, or `timeout`, `output` or `spawn` when git was cut off or never started. Someone else's commit on the branch and a refusal by `pre-push` both end with 1. A login that was refused ends with 128, and so does a connection that failed.
+- `publish-failed` with exit code 1 means that something did not answer as expected: git asking GitHub for a branch, gh asking for pull requests, or gh giving a token. That can be before the push or after it, and `runner.log` says which. Repeat `publish`.
+- `publish-failed` with exit code 2 comes after the push, when the publish tool ended with an error, whose exit code is in `runner.log`, or when no pull request is there after it. It comes every time when only the publish tool finds what the text holds: the email address of the claude CLI's account, or a kind of text that a newer version of that tool refuses. The branch and the title are public by then. The text is not, because only the publish tool sends it. `start` looks for the listed addresses only, so keep any other out of a task. The way out is `abandon` and a new run.
+- `tool-moved` or `head-mismatch` can come after the pull request was opened. Look at it before the repeat.
 
 ## The host scripts
 
@@ -253,7 +290,7 @@ The worker holds its dummy in `ANTHROPIC_AUTH_TOKEN` for both kinds of credentia
 
 ## Patch gate
 
-`gate/gate.ts` applies a worker's patch to a temporary index on a bare clone and judges the resulting tree. No returned file is written to disk as a file, though the clone does keep the new objects. `gate/cli.ts` runs it in a process of its own, which inherits no token and has 60 seconds to answer. `start` asks it about the commit of a run, see "Run a task". Nothing gives it a patch yet. `gate/refused.json` lists the names and trees the sandbox may never change.
+`gate/gate.ts` applies a worker's patch to a temporary index on a bare clone and judges the resulting tree. No returned file is written to disk as a file, though the clone does keep the new objects. `gate/cli.ts` runs it in a process of its own, which inherits no token and has 60 seconds to answer. `start` asks it about the commit of a run, see "Run a task". `publish` gives it the patch, and no real patch has met it yet. `gate/refused.json` lists the names and trees the sandbox may never change.
 
 - A path may use `A-Z a-z 0-9 . _ / -` and at most 200 characters. A file with any other name cannot be edited from the sandbox. On 2026-12-29 agent-harness-core had no such file among 518.
 - A file or folder whose name starts with a dot is refused at any depth, whatever tool it belongs to. So is one named `HEAD`, in any letter case, because git takes a folder that holds that file, `objects` and `refs` for a repository, and runs commands that its config names.
@@ -275,4 +312,4 @@ The worker holds its dummy in `ANTHROPIC_AUTH_TOKEN` for both kinds of credentia
 - For a new version of Bun, run `bun tools/sandbox/gate/resolver-probe.ts` with it on Linux and on Windows. It repeats the runs behind the rules for `node_modules` and for files that load in place of others, and prints every case that gets past the gate. It does not repeat the runs for snapshots, `preload` and the settings keys.
 - The snapshot file of a check file may not be added, changed or deleted either. `bun test` reads what `a.test.ts` expects from `__snapshots__/a.test.ts.snap` beside it. A snapshot file that an earlier round added has to be listed by its own name, like the test itself.
 - The process of its own keeps tokens out of what the gate inherits, and nothing more. It runs as the operator, like its caller. If a crafted patch got git to run code, nothing would stop that code from reading the caller's environment or memory, or what is stored on the machine, such as a login file by its full path. Today only this makes it less likely: a patch over the caller's size limit or with a binary section never reaches git, the git settings of the user and the machine are off, and git starts no other program to show a diff. git is the version that the operator's machine has. Nothing here checks it, so keep it up to date. An account or a machine of its own for the gate would close this, and neither is built.
-- The gate answers `patch-unreadable` for a patch git cannot read or that does not fit the commit. When the gate stops, breaks or runs out of time, there is no answer, and `runGateChild` in `gate/cli.ts` gives its caller `patch-unreadable` in that place.
+- The gate answers `patch-unreadable` for a patch git cannot read or that does not fit the commit. When the gate stops, breaks or runs out of time, there is no answer, and `runGateChild` in `gate/cli.ts` gives its caller `patch-unreadable` in that place. So `publish` does not end the run for it.

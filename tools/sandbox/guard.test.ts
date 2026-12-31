@@ -218,7 +218,7 @@ describe("requireCurrentCheckout", () => {
     git(clone, "clone", "-q", upstream, ".");
     writeFileSync(script, `exec git upload-pack '${upstream.replaceAll("\\", "/")}'\n`);
     git(clone, "config", "core.sshCommand", `sh '${script.replaceAll("\\", "/")}'`);
-    git(clone, "config", "ssh.variant", "simple");
+    git(clone, "config", "ssh.variant", "simple"); git(clone, "config", "http.proxy", "http://127.0.0.1:1");
     git(clone, "remote", "set-url", "origin", origin);
     return { upstream, clone };
   }

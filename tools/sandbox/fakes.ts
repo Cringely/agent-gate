@@ -111,7 +111,7 @@ export class FakeProxmox extends Fake {
   }
 }
 
-// A certificate for 127.0.0.1 that signs itself. Built by hand, because neither Bun nor Windows brings a tool for it.
+// A certificate for 127.0.0.1 and github.com that signs itself. Built by hand, because neither Bun nor Windows brings a tool for it.
 export function selfSigned(): { cert: string; key: string } {
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const der = (tag: number, ...parts: Uint8Array[]) => {
@@ -121,7 +121,7 @@ export function selfSigned(): { cert: string; key: string } {
   const oid = (hex: string) => der(6, Buffer.from(hex, "hex"));
   const algorithm = der(0x30, oid("2a8648ce3d040302"));                                                  // ecdsa-with-SHA256
   const name = der(0x30, der(0x31, der(0x30, oid("550403"), der(12, Buffer.from(crypto.randomUUID())))));  // commonName
-  const address = der(0x30, oid("551d11"), der(4, der(0x30, der(0x87, Buffer.from([127, 0, 0, 1])))));     // subjectAltName
+  const address = der(0x30, oid("551d11"), der(4, der(0x30, der(0x82, Buffer.from("github.com")), der(0x87, Buffer.from([127, 0, 0, 1])))));     // subjectAltName
   const body = der(0x30, der(0xa0, der(2, Buffer.from([2]))), der(2, Buffer.from([1])), algorithm, name,
     der(0x30, der(23, Buffer.from("200101000000Z")), der(23, Buffer.from("491231235959Z"))), name,
     publicKey.export({ type: "spki", format: "der" }), der(0xa3, der(0x30, address)));
@@ -129,6 +129,12 @@ export function selfSigned(): { cert: string; key: string } {
   const lines = ["-----BEGIN CERTIFICATE-----", cert.toString("base64"), "-----END CERTIFICATE-----", ""];
   return { cert: lines.join(String.fromCharCode(10)), key: privateKey.export({ type: "pkcs8", format: "pem" }) as string };
 }
+
+// Settings for a test's clone, so that git reaches no real host when a refusal is missing: no SSH, and a proxy on a port that nobody
+// listens on. A test that has a server of its own names another proxy after this.
+// They stand in the clone's own file, because the code under test gives its children a fixed list of variables, and a
+// GIT_SSH_COMMAND of the test would not be among them.
+export const CLOSED_GIT = [["core.sshCommand", "echo 'a test may not reach a real host' >&2; false"], ["ssh.variant", "simple"], ["http.proxy", "http://127.0.0.1:1"]] as const;
 
 // Puts a fake behind a certificate, until stop() or while work runs.
 export function tlsFront(fake: Fake, tls: { cert: string; key: string }): { url: string; stop: () => Promise<void> } {

@@ -1,26 +1,31 @@
 // The runner's command line:
-//   bun --cwd <empty folder> <absolute path>/tools/sandbox/cli.ts <start --task <id> [--pr <n>] | collect | status | abandon | clear-failures> --config <absolute path>
+//   bun --cwd <empty folder> <absolute path>/tools/sandbox/cli.ts <start --task <id> [--pr <n>] | collect | status | publish | abandon | clear-failures> --config <absolute path>
 // It prints one JSON line (line.ts) and nothing else. Exit codes: 0 done, 2 refused, which includes a collected run that
 // failed, 1 anything else. The detail of an error goes to runner.log in the run's folder.
-import { readFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { tcpProbe } from "./broker/probe";
+import { checkTexts, runChecks } from "./checks";
 import { loadConfig, readBorrowed, type Borrowed, type SandboxConfig } from "./config";
 import { SandboxError, SandboxRefusal } from "./errors";
-import { childEnv, cwdHasAutoloadFile, requireCurrentCheckout, requireQuietFetch } from "./guard";
+import { runGateChild } from "./gate/cli";
+import { childEnv, cwdHasAutoloadFile, requireCurrentCheckout, requireQuietFetch, toolState } from "./guard";
+import { hasShape, isWhole, parseStrict } from "./json";
 import { formatLine, type CoordinatorLine } from "./line";
 import { runBounded } from "./proc";
 import { Proxmox } from "./proxmox";
+import { DEFAULT_BRANCH, hooksOf, publish, type PublishTools } from "./publish";
 import { openRemote } from "./remote";
-import { abandon, clearFailures, codeOf, collect, log, openRepo, readTask, start, status, type Deps } from "./runner";
+import { OWN_GIT, abandon, clearFailures, codeOf, collect, log, openRepo, ownSettings, readTask, start, status, type Deps } from "./runner";
 import { Store } from "./store";
 
 const TOOL_REPO = "Cringely/agent-gate";
 // Long enough for a key command that has to ask a password manager over the network.
 const SECRET_LIMIT_MS = 60_000, MAX_SECRET_BYTES = 4096;
 
-const PLAIN = { collect, status, abandon, "clear-failures": clearFailures };
+const PLAIN = { collect, status, abandon, "clear-failures": clearFailures, publish: (d: Deps) => publish(d, openPublishTools(d.config, d.borrowed, (what) => log(d, d.store.read().run, what))) };
 export type Command = { config: string } & ({ name: "start"; task: string; pr: number | null } | { name: keyof typeof PLAIN });
 
 export function parseCommand(args: string[]): Command {
@@ -62,9 +67,105 @@ export function openDeps(config: SandboxConfig, borrowed: Borrowed, store: Store
     config, borrowed, store, proxmox: openProxmox(config), remote: openRemote(config), repo: openRepo(stateDir, `https://github.com/${config.repo}.git`),
     // Never with a longer limit. A device that is off would then read as refused and not as blocked, see broker/probe.ts.
     homeProbe: () => tcpProbe(config.probe.host, config.probe.port),
-    // No pull request is on file before publish exists, so start refuses a later round before it gets here.
+    // main refuses --pr as long as this stands here.
     feedback: async () => { throw new SandboxError("internal", "nothing reads the feedback of a pull request yet"); },
+    checkTexts: (texts, named) => checkTexts({ hooks: hooksOf(borrowed.toolClone), owner: borrowed.owner, termsFile: borrowed.termsFile, identityHome: homedir() }, texts, named),
     runDir: (run) => join(stateDir, "runs", run),
+  };
+}
+
+const GIT_LIMIT_MS = 60_000, GH_LIMIT_MS = 60_000, PUBLISH_LIMIT_MS = 600_000, MAX_ANSWER_BYTES = 1_048_576;
+// pre-push reads the whole change again, and checks.ts gives it ten minutes for that.
+const PUSH_LIMIT_MS = 900_000;
+
+// The programs behind publish. The address of the repository is in the clone as its remote "origin". The token is in no
+// argument, because other processes can read those. It goes to git and gh as a variable of that one child.
+// note gets a line for the run's log.
+export function openPublishTools({ repo, paths: { stateDir, publishHome } }: SandboxConfig, { owner, toolClone }: Borrowed, note: (what: string) => void): PublishTools {
+  const run = (cmd: string[], timeoutMs: number, extra: Record<string, string> = {}, cwd = stateDir) =>
+    runBounded(cmd, { cwd, env: childEnv(process.env, extra), timeoutMs, maxBytes: MAX_ANSWER_BYTES });
+  const address = `https://github.com/${repo}.git`;
+  const git = (args: string[], timeoutMs = GIT_LIMIT_MS, extra: Record<string, string> = {}) =>
+    run(["git", "--git-dir", join(stateDir, "repo.git"), ...ownSettings(address), ...args], timeoutMs, { ...OWN_GIT, ...extra });
+  const failed = (what: string, end: { code: number | null; failure?: string | null }) => new SandboxError("publish-failed", `${what}: ${end.failure ?? `exit ${end.code}`}`);
+  // Of the named account, never of the one that is active in gh.
+  const token = (): string => {
+    let end;
+    try {
+      end = Bun.spawnSync(["gh", "auth", "token", "-u", owner.ghUser], { cwd: stateDir, env: childEnv(process.env), stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: GH_LIMIT_MS });
+    } catch {
+      throw new SandboxError("publish-failed", "gh cannot be started");
+    }
+    const value = end.stdout.toString().trim();
+    if (end.exitCode !== 0 || !/^[!-~]+$/.test(value)) throw failed("gh gave no token", { code: end.exitCode });
+    return value;
+  };
+  return {
+    gate: runGateChild, checks: runChecks, token,
+    toolState: () => toolState(toolClone, childEnv(process.env)),
+    async goesToGitHub() {
+      // git's curl takes a login from here before it asks the helper, so the push would come from another account.
+      if ([homedir(), process.env.HOME ?? ""].some((home) => home !== "" && [".netrc", "_netrc"].some((name) => existsSync(join(home, name))))) {
+        note("a .netrc or _netrc in the home folder would log the push in");
+        return false;
+      }
+      // As the clone's own file makes them. A push can have addresses of its own, and more than one.
+      for (const push of [[], ["--push"]]) {
+        const end = await git(["remote", "get-url", ...push, "--all", "origin"]);
+        if (end.code === 0 && new TextDecoder().decode(end.stdout) === `${address}\n`) continue;
+        note(end.code === 0 ? "the clone's settings send origin to another address" : "git does not say where origin leads");
+        return false;
+      }
+      // git leaves out a hook that is not there, and on Linux one that may not be executed, and pushes all the same.
+      try { accessSync(join(hooksOf(toolClone), "pre-push"), process.platform === "win32" ? constants.F_OK : constants.X_OK); } catch {
+        note("git would push without the clone's pre-push");
+        return false;
+      }
+      return true;
+    },
+    async remoteHead(branch) {
+      const end = await git(["ls-remote", "origin", `refs/heads/${branch}`]);
+      if (end.code !== 0) throw failed("git ls-remote", end);
+      // Git also lists a longer name that ends the same way.
+      const [id, name] = new TextDecoder().decode(end.stdout).split("\n").map((line) => line.split("\t")).find(([, name]) => name === `refs/heads/${branch}`) ?? [];
+      return name === undefined ? null : id!;
+    },
+    async push(commit, branch, isNew, token) {
+      // Shell code, so both values come in as variables and nothing is pasted into it.
+      const helper = '!f() { echo "username=$SANDBOX_GIT_USER"; echo "password=$SANDBOX_GIT_TOKEN"; }; f', ref = `refs/heads/${branch}`;
+      const end = await git([
+        "-c", `credential.https://github.com.helper=${helper}`, "-c", `core.hooksPath=${hooksOf(toolClone)}`,
+        // The first push of a run may only make the branch. A later one may only add to it.
+        "push", "-q", "--no-follow-tags", ...(isNew ? [`--force-with-lease=${ref}:`] : []),
+        // By name, not by address. pre-push leaves out what the refs under refs/remotes/<name>/ hold, and with an address
+        // it would read the whole history again.
+        "origin", `${commit}:${ref}`,
+      ], PUSH_LIMIT_MS, { SANDBOX_GIT_USER: owner.ghUser, SANDBOX_GIT_TOKEN: token, USERNAME: process.env.USERNAME ?? "", COMPUTERNAME: process.env.COMPUTERNAME ?? "", LC_ALL: "C.UTF-8" });   // for the hook, as in checks.ts
+      // Only that much. What git and the hook print can hold the address, a name or the text that was refused.
+      if (end.code !== 0) note(`the push ended with ${end.failure ?? `exit ${end.code}`}`);
+      return end.code === 0;
+    },
+    async findPull(branch) {
+      // The head is asked for with its owner, so a branch of the same name in a fork is not found.
+      const end = await run(["gh", "api", "--method", "GET", `repos/${repo}/pulls`, "-f", `head=${repo.split("/")[0]}:${branch}`, "-f", "state=all", "--jq", ".[] | {number, state, base: .base.ref, head: .head.sha} | @json"],
+        GH_LIMIT_MS, { GH_TOKEN: token(), GH_PROMPT_DISABLED: "1" });
+      if (end.code !== 0) throw failed("gh api pulls", end);
+      const text = new TextDecoder().decode(end.stdout).trim();
+      if (text === "") return null;
+      let pull: unknown = null;
+      // Two pull requests are two documents, which do not parse as one.
+      try { pull = parseStrict(new TextEncoder().encode(text)); } catch {}
+      const isText = (value: unknown) => typeof value === "string";
+      if (!hasShape(pull, { number: (value) => isWhole(value) && value !== 0, state: isText, base: isText, head: (value) => typeof value === "string" && /^[0-9a-f]{40}$/.test(value) }))
+        throw new SandboxError("publish-failed", "gh api pulls: not the answer expected");
+      const { number, state, base, head } = pull as { number: number; state: string; base: string; head: string };
+      // The branch's name holds the run's id, so this is the run's own. Closed, merged or turned to another branch, it gets nothing more.
+      if (state !== "open" || base !== DEFAULT_BRANCH) throw new SandboxRefusal("unknown-pr");
+      return { number, head };
+    },
+    // It asks gh for a token itself. The folder is the only one it agrees to run in.
+    publishTool: (args) => run([process.execPath, "--cwd", join(publishHome, "work"), join(toolClone, "tools", "publish", "cli.ts"), ...args], PUBLISH_LIMIT_MS, {}, join(publishHome, "work"))
+      .then(({ code, stdout }) => ({ code, stdout: new TextDecoder().decode(stdout) })),
   };
 }
 
@@ -79,6 +180,8 @@ async function main(args: string[]): Promise<{ line: string; exit: 0 | 1 | 2 }> 
     if (cwdHasAutoloadFile(process.cwd())) throw new SandboxRefusal("cwd");
     requireQuietFetch();
     const command = parseCommand(args);
+    // Nothing reads the feedback of a pull request yet, and a run without it would be paid for in vain.
+    if (command.name === "start" && command.pr !== null) throw new SandboxRefusal("usage");
     requireCurrentCheckout(join(import.meta.dir, "..", ".."), TOOL_REPO, childEnv(process.env));
     const config = loadConfig(command.config), borrowed = readBorrowed(config);
     d = openDeps(config, borrowed, Store.open(config.paths.stateDir));

@@ -129,8 +129,8 @@ export function brokerFetch(o: BrokerOptions): (req: Request, server?: Timeouts)
     const checked = checkRequest({ method: req.method, path: url.pathname, query: url.search, headers: req.headers, body }, o.rules);
     if (!checked.ok) { o.lease.refused(); return deny(o.rules.refusalStatus, checked.code, body.length); }
     const price = o.rules.models[checked.model]!;
-    // Three bytes a token is low for text, so this errs high. It would not for a picture or a document, where a small
-    // file can cost many times its size, so rules.json lists neither.
+    // Three bytes a token is meant to err high for text, but nobody has confirmed that it does. For a picture or a
+    // document it would not, because a small file can cost many times its size, so rules.json lists neither.
     const worst = checked.kind === "count" ? 0 : Math.ceil((body.length / 3) * price.cacheWrite + checked.maxTokens * price.output);
     const ticket = o.lease.admit(checked.kind, worst);
     if (ticket === "busy") return deny(429, "busy", body.length);

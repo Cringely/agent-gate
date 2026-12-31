@@ -4,9 +4,9 @@
 // be printable ASCII and is held against the operator's term list. Whatever goes wrong, stdout stays empty and no
 // message quotes the list, a path or a shape.
 import { readFileSync } from "node:fs";
+import { containsTerm, loadTerms, searched } from "../guard";
 import { isRecord } from "../json";
 import type { Shape } from "./server";
-import { containsTerm, loadTerms } from "./terms";
 
 type Names = string[] | Record<string, string[]>;
 
@@ -60,9 +60,11 @@ if (!loaded.ok) fail(loaded.reason);
 const shapes = paths.map((path, i) => shapeAt(path, i + 1));
 const merged = (Object.keys(FIELDS) as (keyof Shape)[]).map((field): [string, Names] => [field, mergeField(shapes.map((shape) => shape[field]))]);
 const strings = merged.flatMap(([field, value]) => [field, ...stringsIn(value)]);
-// The matcher misses a term in fullwidth letters or split by a hidden character that it does not strip.
+// No name that the client sends needs anything else. searched() below reads wide letters and hidden characters, but not a letter
+// of another alphabet that looks the same.
 const odd = strings.filter((text) => !/^[ -~]*$/.test(text));
 if (odd.length > 0) fail(`${odd.length} string(s) of the merged shape are not printable ASCII`);
-const hits = strings.filter((text) => loaded.terms.some((term) => containsTerm(text, term)));
+const terms = loaded.terms.flatMap(searched);
+const hits = strings.filter((text) => searched(text).some((form) => terms.some((term) => containsTerm(form, term))));
 if (hits.length > 0) fail(`${hits.length} string(s) of the merged shape hold a listed term`);
 process.stdout.write(`${JSON.stringify(Object.fromEntries(merged), null, 2)}\n`);
