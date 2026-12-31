@@ -3,6 +3,8 @@
 // 69bccf89127916a7d2ab094b197104388307d6c0, with bytes in place of text and limits per call.
 import { childEnv } from "./guard";
 
+const KILL_LIMIT_MS = 5000;
+
 export interface ProcEnd { code: number | null; stdout: Uint8Array; stderr: Uint8Array; failure: "timeout" | "output" | "spawn" | null }
 const failed = (failure: ProcEnd["failure"]): ProcEnd => ({ code: null, stdout: new Uint8Array(), stderr: new Uint8Array(), failure });
 
@@ -36,7 +38,10 @@ export async function runBounded(
     killProcessTree(child.pid);
     // Should taskkill be missing, at least the child itself ends here.
     child.kill("SIGKILL");
-    await child.exited;
+    // It can take a while to go, or for good when the system does not let go of it, and the caller holds a lock.
+    clearTimeout(timer);
+    await Promise.race([child.exited, new Promise((resolve) => { timer = setTimeout(resolve, KILL_LIMIT_MS); })]);
+    child.unref();
     // A survivor may still hold the output open, and a pending read would keep this process from ending.
     for (const reader of readers) reader.cancel().catch(() => {});
     return failed(end);
@@ -62,7 +67,7 @@ async function readUpTo(reader: ReadableStreamDefaultReader<Uint8Array>, maxByte
 function descendantsOf(pid: number): number[] {
   const children = new Map<number, number[]>();
   try {
-    const listed = Bun.spawnSync(["ps", "-A", "-o", "pid=,ppid="], { env: childEnv(process.env), stdout: "pipe", stderr: "ignore" });
+    const listed = Bun.spawnSync(["ps", "-A", "-o", "pid=,ppid="], { env: childEnv(process.env), stdout: "pipe", stderr: "ignore", timeout: KILL_LIMIT_MS });
     for (const line of listed.stdout.toString().split("\n")) {
       const [child, parent] = line.trim().split(/\s+/).map(Number);
       if (child && parent) children.set(parent, [...(children.get(parent) ?? []), child]);
@@ -88,7 +93,7 @@ function descendantsOf(pid: number): number[] {
 function killProcessTree(pid: number): void {
   if (process.platform === "win32") {
     try {
-      Bun.spawnSync(["taskkill", "/PID", String(pid), "/T", "/F"], { env: childEnv(process.env), stdout: "ignore", stderr: "ignore" });
+      Bun.spawnSync(["taskkill", "/PID", String(pid), "/T", "/F"], { env: childEnv(process.env), stdout: "ignore", stderr: "ignore", timeout: KILL_LIMIT_MS });
     } catch {
       // taskkill missing or unreachable. Nothing more to try.
     }

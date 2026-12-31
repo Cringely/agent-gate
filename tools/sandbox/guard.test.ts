@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -214,6 +214,14 @@ describe("toolState", () => {
     const noted: string[] = [];
     expect(() => toolState(folder("none"), env, (what) => noted.push(what))).toThrow("tool-stale");
     expect(noted).toEqual(["the look at a checkout: git rev-parse ended with exit 128"]);
+  });
+  // One that hangs would hold every command for good, and in start and publish the store's lock with it.
+  test("every git it starts has a time limit", () => {
+    const dir = repository(), spy = spyOn(Bun, "spawnSync");
+    toolState(dir, env);
+    const limits = (spy.mock.calls as unknown as [string[], { timeout?: number }][]).map(([, options]) => options.timeout);
+    spy.mockRestore();
+    expect(limits).toEqual([60_000, 60_000, 60_000, 60_000]);
   });
   test("a repository with longer commit names throws", () => {
     const dir = folder("sha256"), noted: string[] = [];
