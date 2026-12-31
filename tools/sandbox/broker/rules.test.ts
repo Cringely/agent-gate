@@ -214,3 +214,10 @@ test("no provider-run tool, address, stored file or Fable model is on the lists"
   expect(RULES.bodyFields).not.toContain("mcp_servers");
   expect(Object.keys(RULES.models).filter((id) => id.includes("fable"))).toEqual([]);
 });
+// In dollars for a million tokens. A price that is too low lets a run pass its budget, and no other test would notice.
+test("the prices are those that were read on the provider's page on 2026-12-31", () =>
+  expect(RULES.models).toEqual({
+    "claude-opus-5-6": { input: 4, cacheWrite: 8, cacheRead: 0.2, output: 20 },
+    "claude-sonnet-5-6": { input: 2, cacheWrite: 4, cacheRead: 0.1, output: 10 },
+    "claude-haiku-5-5": { input: 0.5, cacheWrite: 1, cacheRead: 0.05, output: 2.5 },   // the row for prompts over 100,000 tokens
+  }));

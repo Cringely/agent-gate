@@ -272,8 +272,9 @@ export function toolState(root: string, parentEnv: Record<string, string>, note:
     return ended || found;
   };
   // Not in the source: a replace object would let the files of another commit read as this one, as in gate/gate.ts.
-  const env = { ...parentEnv, GIT_NO_REPLACE_OBJECTS: "1" };
-  const rev = Bun.spawnSync(["git", "-C", root, "rev-parse", "HEAD"], { env, stdout: "pipe", stderr: "pipe" });
+  // One that is cut off has no exit code, which is a failed look like any other.
+  const options = { env: { ...parentEnv, GIT_NO_REPLACE_OBJECTS: "1" }, stdout: "pipe", stderr: "pipe", timeout: GIT_LIMIT_MS } as const;
+  const rev = Bun.spawnSync(["git", "-C", root, "rev-parse", "HEAD"], options);
   const revision = rev.stdout.toString().trim();
   if (fails("rev-parse", rev, !SHA_RE.test(revision))) throw new SandboxRefusal("tool-stale");
 
@@ -283,14 +284,14 @@ export function toolState(root: string, parentEnv: Record<string, string>, note:
   // submodule.*.ignore setting that would otherwise hide a real change from this check (A8.5).
   const status = Bun.spawnSync(
     ["git", "-C", root, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"],
-    { env, stdout: "pipe", stderr: "pipe" },
+    options,
   );
   const statusDirty = fails("status", status, status.stdout.toString().trim() !== "");
 
   // status --porcelain says nothing about a tracked file the index itself marks assume-unchanged or
   // skip-worktree: git treats those as unchanged by definition, so a real edit underneath one is
   // invisible to the check above (A8.5).
-  const lsFiles = Bun.spawnSync(["git", "-C", root, "ls-files", "-v"], { env, stdout: "pipe", stderr: "pipe" });
+  const lsFiles = Bun.spawnSync(["git", "-C", root, "ls-files", "-v"], options);
   const hiddenIndexBits = fails("ls-files -v", lsFiles, lsFiles.stdout.toString().split(/\r?\n/).some((line) => HIDDEN_INDEX_TAG_RE.test(line)));
 
   // status also leaves out a file ignored by a rule that no commit holds: .git/info/exclude, the user's
@@ -298,20 +299,20 @@ export function toolState(root: string, parentEnv: Record<string, string>, note:
   // in place of frames.ts, so such a file can be code this process runs. This listing obeys the root
   // .gitignore alone, whose own edits the two checks above report.
   const exclude = existsSync(join(root, ".gitignore")) ? ["--exclude-from=.gitignore"] : [];
-  const others = Bun.spawnSync(["git", "-C", root, "ls-files", "--others", ...exclude], { env, stdout: "pipe", stderr: "pipe" });
+  const others = Bun.spawnSync(["git", "-C", root, "ls-files", "--others", ...exclude], options);
   const locallyIgnored = fails("ls-files --others", others, others.stdout.toString().trim() !== "");
 
   return { revision, dirty: statusDirty || hiddenIndexBits || locallyIgnored };
 }
 
-const REMOTE_LIMIT_MS = 60_000;
+const GIT_LIMIT_MS = 60_000;
 
 // The commit of a clean checkout of repo that stands at the head of its default branch, or a refusal. The remote is
 // asked each time, because the checkout's own copy of the head is as old as its last fetch. It is public, so git gets
 // no credential helper and may not prompt.
 export function requireCurrentCheckout(root: string, repo: string, env: Record<string, string>): string {
   const git = (...args: string[]) =>
-    Bun.spawnSync(["git", "-c", "credential.helper=", "-C", root, ...args], { env: { ...env, GIT_TERMINAL_PROMPT: "0" }, stdout: "pipe", stderr: "pipe", timeout: REMOTE_LIMIT_MS });
+    Bun.spawnSync(["git", "-c", "credential.helper=", "-C", root, ...args], { env: { ...env, GIT_TERMINAL_PROMPT: "0" }, stdout: "pipe", stderr: "pipe", timeout: GIT_LIMIT_MS });
   const { revision, dirty } = toolState(root, env);
   const origin = git("remote", "get-url", "origin");
   if (dirty || origin.exitCode !== 0 || !remoteMatches(origin.stdout.toString(), repo)) throw new SandboxRefusal("tool-stale");

@@ -1,6 +1,6 @@
 // Talks to the gateway and the worker through the ssh program, in fixed words only. What comes back is untrusted: it is
 // compared with the few answers that make sense, and no text of it goes into an error.
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LeaseStatus, OpenArgs } from "./broker/lease";
 import { LINE_CODES, REQUEST_ID, type LeaseLine, type RequestLine, type RunLines } from "./broker/log";
@@ -105,8 +105,12 @@ export function openRemote(c: SandboxConfig, run: typeof runBounded = runBounded
   const file = join(c.paths.stateDir, "ssh_config");
 
   async function call(host: string, words: string, { stdin, timeoutMs = SMALL_LIMIT_MS, maxBytes = SMALL_ANSWER_BYTES }: { stdin?: Uint8Array; timeoutMs?: number; maxBytes?: number } = {}): Promise<ProcEnd> {
-    try {
-      writeFileSync(file, sshConfigText(c.ssh, file));
+    const text = sshConfigText(c.ssh, file);
+    let found: string | null = null;
+    try { found = readFileSync(file, "utf8"); } catch {}
+    // Only when it differs, so that a lease can still be closed when the folder can only be read by then.
+    if (found !== text) try {
+      writeFileSync(file, text);
     } catch (error) {
       throw new SandboxError("internal", `the ssh config cannot be written: ${(error as { code?: unknown }).code}`);
     }

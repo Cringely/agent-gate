@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -235,6 +235,14 @@ test("the look at a commit alone says what the gate would say, and leaves nothin
   expect(look(commit(base, [{ path: "docs/A.md", content: "x\n" }]))).toThrow("two names in the commit differ only in letter case");
   expect(look(base, ["test/missing.test.ts"])).toThrow("a check file is not in the commit");
   expect(readdirSync(tmpdir()).filter((name) => name.startsWith("sandbox-gate-") && !before.includes(name))).toEqual([]);
+});
+// start looks in its own process, where nothing else would end a git that hangs.
+test("every git of the look at a commit has a time limit", () => {
+  const spy = spyOn(Bun, "spawnSync");
+  checkCommit({ gitDir, onto: base, checkFiles: ["test/check.test.ts"] });
+  const limits = (spy.mock.calls as unknown as [string[], { timeout?: number }][]).map(([, options]) => options.timeout);
+  spy.mockRestore();
+  expect(limits.length).toBeGreaterThan(0); expect(limits.every((limit) => limit === 60_000)).toBe(true);
 });
 test("a .gitattributes with settings that only keep line ends stops nothing", () => {
   expect(gateOnto(commit(base, [{ path: ".gitattributes", content: "# export-ignore\r\n\r\n*.sh text eol=lf\r\n  docs/** text=auto\teol=lf\n*.x\n" }]))).toBe("ok");

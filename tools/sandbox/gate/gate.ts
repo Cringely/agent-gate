@@ -134,12 +134,14 @@ function checkSettings(given: string[], read: (path: string) => string): void {
 const loose = new TextDecoder();
 const list = (bytes: Uint8Array) => loose.decode(bytes).split("\0").filter((s) => s !== "");
 
+// For start, which looks at a commit in its own process. A patch is judged in a child that has a limit of its own.
+const GIT_LIMIT_MS = 60_000;
 // git on a bare clone, in a new empty folder that the caller deletes.
 function openGit(gitDir: string) {
   const dir = mkdtempSync(join(tmpdir(), "sandbox-gate-"));
   const env = { PATH: process.env.PATH ?? "", SYSTEMROOT: process.env.SYSTEMROOT ?? "", GIT_INDEX_FILE: join(dir, "index"), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_NO_REPLACE_OBJECTS: "1", LC_ALL: "C" };
   // Windows sets core.ignorecase in a new clone, which could fold the very names caseClash() looks for.
-  const spawn = (args: string[], stdin?: Uint8Array) => Bun.spawnSync(["git", "--git-dir", gitDir, "-c", "core.ignorecase=false", ...args], { cwd: dir, env, stdin: stdin ?? "ignore" });
+  const spawn = (args: string[], stdin?: Uint8Array) => Bun.spawnSync(["git", "--git-dir", gitDir, "-c", "core.ignorecase=false", ...args], { cwd: dir, env, stdin: stdin ?? "ignore", timeout: GIT_LIMIT_MS });
   const git = (args: string[]): Uint8Array => {
     const p = spawn(args);
     if (p.exitCode !== 0) throw new Error(`git ${args[0]} exited ${p.exitCode}`);

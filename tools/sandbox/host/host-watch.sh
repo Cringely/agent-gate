@@ -4,7 +4,7 @@
 # host-watch.sh hook <number> <phase>   what start-check.sh runs when Proxmox starts or stops one of the two machines, and
 #                               vm-finish.sh with "finish" as the phase, which Proxmox never says
 # host-watch.sh timer-on        makes and starts the timer, once both machines are finished
-# host-watch.sh timer-off       stops it. Do that before a machine is built again
+# host-watch.sh timer-off       stops it and waits for a look that is under way. Do that before a machine is built again
 #
 # When something that keeps the sandbox closed is missing, both machines are switched off and root gets a mail. Root
 # also gets one when the disk pool is over 80 percent. POOL_LIMIT=0 host-watch.sh forces that mail, to try it out.
@@ -303,11 +303,21 @@ END
   echo "OK the timer runs"
 }
 
-# The look that is under way ends too. Otherwise it could find a machine gone and mail about it. Without the timer's file no
-# timer was ever made, as after a first build that failed.
+# A look that is under way may be stopping the machines, so it is never ended here. The commands of a look have limits that add
+# up to 634 seconds, and systemd ends one after 600 and gives it 90 more to go. Without the timer's file no timer was ever
+# made, as after a first build that failed.
 timer_off() {
+  local end=$((SECONDS + 700)) said=""
   if [ ! -e "$units/sandbox-watch.timer" ] && ! watch_runs; then echo "OK there is no timer"; return; fi
-  systemctl disable --quiet --now sandbox-watch.timer && systemctl stop sandbox-watch.service || stop "the timer did not stop, or a look is still under way"
+  systemctl disable --quiet --now sandbox-watch.timer || stop "the timer did not stop"
+  # One that found something wrong ends as "failed". Any other word, or none, does not show an end.
+  while :; do
+    case "$(timeout 20 systemctl is-active sandbox-watch.service 2> /dev/null)" in inactive | failed) break ;; esac
+    [ "$SECONDS" -lt "$end" ] || stop "the timer is off, but a look did not end. See whether both machines are off"
+    [ -n "$said" ] || echo "A look is under way and may be stopping the machines, so this waits for its end" >&2
+    said=1
+    sleep 5
+  done
   echo "OK the timer is off"
 }
 

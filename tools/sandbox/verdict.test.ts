@@ -17,9 +17,11 @@ test.each([
   ["cut off by the budget", lease({ reason: "budget", cutOff: true }), job(), 10, "budget"],
   ["cut off by repeated failures", lease({ reason: "failures", cutOff: true }), job(), 10, "failures"],
   ["repeated failures with nothing running at the close", lease({ reason: "failures" }), job(), 10, "failures"],
+  // Only the worker says that it is done, and the broker saw it at work.
+  ["the lease was closed while a model request was running, though the worker says that it is done", lease({ cutOff: true }), job(), 10, "job-unfinished"],
   ["done long before the deadline passed", lease({ reason: "deadline" }), job(), 10, "ok"],
   ["a provider tool ran", lease({ reason: "server-tool" }), job(), 10, "server-tool"],
-  ["the broker restarted", lease({ reason: "never-opened", succeeded: 0, run: null }), job({ agentExit: 1 }), 10, "no-model-call"],
+  ["no model call was made", lease({ succeeded: 0 }), job({ agentExit: 1 }), 10, "no-model-call"],
   ["every model call was refused", lease({ succeeded: 0, refused: 3 }), job({ agentExit: 1 }), 10, "all-refused"],
   ["every tool call was refused", lease(), job({ toolCalls: 4, toolDenied: 4 }), 10, "all-refused"],
   ["no tool was used", lease(), job({ toolCalls: 0 }), 10, "no-tool-use"],
