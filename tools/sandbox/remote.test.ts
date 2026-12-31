@@ -108,10 +108,13 @@ describe("the ssh config", () => {
     expect(calls[0]!.options.cwd).toBe(DIR);
   });
   // The lease has to close also when the folder can only be read by then.
-  test("it is left alone when it holds the right text, and written anew when it does not", async () => {
+  test("it is left alone when it holds the right text", async () => {
     const file = join(DIR, "ssh_config"), r = always(says(STATUS)), old = new Date("2026-01-01T00:00:00Z");
     writeFileSync(file, sshConfigText(ssh, file)); utimesSync(file, old, old);
     await r.leaseStatus(); expect(statSync(file).mtime).toEqual(old);
+  });
+  test("it is written anew when it holds another text", async () => {
+    const file = join(DIR, "ssh_config"), r = always(says(STATUS));
     writeFileSync(file, sshConfigText({ ...ssh, gateway: "192.0.2.3" }, file));
     await r.leaseStatus(); expect(readFileSync(file, "utf8")).toBe(sshConfigText(ssh, file));
   });
