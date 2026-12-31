@@ -78,7 +78,8 @@ main() {
   this_host
   [ "$disk" -le 60 ] || stop "WORKER_DISK_GB is over 60"
   [ -s "$here/admin.pub" ] || stop "admin.pub is missing"
-  if systemctl is-active --quiet sandbox-watch.timer; then stop "the watch would switch this machine off. Run host-watch.sh timer-off first"; fi
+  # A look of the watch reads as "activating" from its start to its end.
+  if systemctl is-active --quiet sandbox-watch.timer || [ "$(systemctl is-active sandbox-watch.service)" = activating ]; then stop "the watch would switch this machine off. Run host-watch.sh timer-off first"; fi
   if systemctl is-active --quiet sandbox-net-undo.timer; then stop "the undo of net-up.sh is still armed and would take the host's own rule away"; fi
   table_loaded || stop "the host's own rule is not loaded, or is not the one of this folder. Run net-down.sh and then net-up.sh"
   quiet pvesh get /cluster/nextid --vmid "$id" || stop "a machine with this number is there already"

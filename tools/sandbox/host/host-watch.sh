@@ -183,12 +183,23 @@ pool_has_room() {
     awk -v limit="$POOL_LIMIT" 'NF == 2 { good = $1 + 0 <= limit + 0 && $2 + 0 <= limit + 0 } END { exit !good }'
 }
 
+# is_other <number>: a machine that the sandbox did not make, such as a guest whose number stands in host.env by mistake. Only when
+# its settings were read and show neither a name of vm-build.sh nor the start check. One that cannot be read counts as ours.
+is_other() {
+  local id=$1 got
+  got=$(timeout 20 qm config "$id" --current 1 2> /dev/null) && [ -n "$got" ] || return 1
+  case $'\n'$got$'\n' in *$'\n'"name: sandbox-gateway"$'\n'* | *$'\n'"name: sandbox-worker"$'\n'* | *"$hook"*) return 1 ;; esac
+}
+
 # Past a lock too, such as the one a rollback or a backup holds. A stop that fails counts, because a machine that is just
 # starting holds back the stop and still reads as stopped. Without a limit of its own, Proxmox waits a minute before it
-# kills a machine that does not end.
+# kills a machine that does not end. What it leaves alone is named in "others".
 switch_off() {
-  local id off=0
+  local id role=gateway off=0
+  others=""
   for id in "$GATEWAY_ID" "$WORKER_ID"; do
+    [ "$id" = "$GATEWAY_ID" ] || role=worker
+    if is_other "$id"; then others+=" The machine with the number of the $role is not the sandbox's, so it was left as it is. Look at the number in host.env."; continue; fi
     timeout 60 qm stop "$id" --skiplock 1 --timeout 20 > /dev/null 2>&1 || off=1
     [ "$(timeout 20 qm status "$id" 2> /dev/null)" = "status: stopped" ] || off=1
   done
@@ -198,11 +209,11 @@ switch_off() {
 # The same text goes out once an hour at most, because the watch looks every minute.
 mail_root() {
   if [ -n "$(find "$mailed.$1" -mmin -60 2> /dev/null)" ] && [ "$(cat "$mailed.$1")" = "$2" ]; then return; fi
-  printf 'Subject: sandbox: %s\n\n%s\n' "$1" "$2" | sendmail -i root && printf '%s\n' "$2" > "$mailed.$1"
+  printf 'Subject: sandbox: %s\n\n%s\n' "$1" "$2" | timeout 20 sendmail -i root && printf '%s\n' "$2" > "$mailed.$1"
 }
 
 look() {
-  local missing="" bad=0 apart
+  local missing="" bad=0 apart others said="Its two machines were stopped, and both are off now."
   table_loaded || missing+=" The host's own rule is not loaded, or is not the one of this folder."
   firewall_runs || missing+=" The firewall is off or warns."
   filter_applies || missing+=" The firewall runs, but its rules do not all reach the machines."
@@ -215,8 +226,10 @@ look() {
   has_start_check || missing+=" The file that checks each start is gone or was changed."
   if [ -n "$missing" ]; then
     bad=1
-    if switch_off; then missing="The sandbox was not closed off. Its two machines were stopped, and both are off now.$missing"
-    else missing="The sandbox is not closed off, and at least one of its machines is NOT off. Stop it by hand.$missing"; fi
+    if switch_off; then
+      [ -z "$others" ] || said="What there is of its machines was stopped and is off now."
+      missing="The sandbox was not closed off. $said$others$missing"
+    else missing="The sandbox is not closed off, and at least one of its machines is NOT off. Stop it by hand.$others$missing"; fi
     echo "STOP $missing"
     mail_root "not closed off" "$missing"
   else rm -f "$mailed.not closed off"; fi
@@ -290,6 +303,14 @@ END
   echo "OK the timer runs"
 }
 
+# The look that is under way ends too. Otherwise it could find a machine gone and mail about it. Without the timer's file no
+# timer was ever made, as after a first build that failed.
+timer_off() {
+  if [ ! -e "$units/sandbox-watch.timer" ] && ! watch_runs; then echo "OK there is no timer"; return; fi
+  systemctl disable --quiet --now sandbox-watch.timer && systemctl stop sandbox-watch.service || stop "the timer did not stop, or a look is still under way"
+  echo "OK the timer is off"
+}
+
 main() {
   if [ "${1:-}" = hook ] && [ $# = 3 ]; then at_start "$2" "$3"; return; fi
   case "$*" in
@@ -301,7 +322,7 @@ main() {
   case "$1" in
     start-gateway) start_gateway ;;
     timer-on) timer_on ;;
-    timer-off) systemctl disable --quiet --now sandbox-watch.timer && echo "OK the timer is off" || stop "the timer did not stop" ;;
+    timer-off) timer_off ;;
   esac
 }
 

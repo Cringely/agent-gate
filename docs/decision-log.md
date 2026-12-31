@@ -606,3 +606,10 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Why `curl`: Bun 1.3.14 takes another source port than the one it is given and does not say so.
 - Not seen: any of this on a real Proxmox host. The README has a step for it before the first run.
 - Drafted by: worker agent. Decided by: coordinator for what the probe has to show, worker agent for the source port, as a reversible default the operator may overturn.
+
+## 2026-12-31: whose machine the watch may stop (agent-harness-core #236)
+
+- Choice: the watch leaves a machine alone when its settings were read and show neither a name that `vm-build.sh` gives nor the start check. It says so each time, because the number in `host.env` is wrong then. One of the two signs is enough to be stopped, and so are settings that cannot be read.
+- Rejected: asking for both signs, because a sandbox machine that lost one of them is what the watch is there for. Comparing the host's name, because a host with a new name would have no watch.
+- Accepted: somebody with root on the host who takes both signs away has a machine that the watch passes over. The mail still comes.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
