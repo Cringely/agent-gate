@@ -29,14 +29,16 @@ function valueOf(values: Record<string, string>, name: string): string {
 
 // The gateway's probe shows its own firewall only when nothing else could stop the call. A router on the way could, so the
 // device has to stand in the home network, and it may be none of the machines that the firewall files name.
-// ../image/gateway-setup.sh has the same check, without BUILD_IP, which gateway.env does not hold.
+// In the sandbox network, the call would leave by the gateway's sandbox card, where nobody answers.
+// ../image/gateway-setup.sh has the same checks, without BUILD_IP, which gateway.env does not hold.
 function needProbeInHome(values: Record<string, string>): void {
   const [probe, gateway, build, workstation] = ["PROBE_HOST", "GATEWAY_HOME_IP", "BUILD_IP", "WORKSTATION"].map((name) => valueOf(values, name)) as [string, string, string, string];
   const number = (address: string) => address.split(".").reduce((sum, part) => sum * 256 + Number(part), 0);
   // The first address of a network is its own, and the last one is everybody's.
   const size = 2 ** (32 - Number(valueOf(values, "HOME_PREFIX"))), place = number(probe) % size;
-  if (Math.floor(number(probe) / size) === Math.floor(number(gateway) / size) && place !== 0 && place !== size - 1 && ![gateway, build, workstation].includes(probe)) return;
-  throw new Error("PROBE_HOST is not another device in the home network");
+  const isIn = (address: string, length: number) => Math.floor(number(probe) / length) === Math.floor(number(address) / length);
+  if (!isIn(gateway, size) || place === 0 || place === size - 1 || [gateway, build, workstation].includes(probe)) throw new Error("PROBE_HOST is not another device in the home network");
+  if (isIn(valueOf(values, "GATEWAY_SBX_IP"), 2 ** (32 - Number(valueOf(values, "SBX_PREFIX"))))) throw new Error("PROBE_HOST lies in the sandbox network");
 }
 
 export function readValues(text: string): Record<string, string> {

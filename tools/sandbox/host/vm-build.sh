@@ -4,7 +4,7 @@
 # gateway-setup.sh or worker-setup.sh in it, and vm-finish.sh here.
 #
 # Needs the whole folder that render.ts wrote, with one more file in it:
-#   admin.pub   the administrator's public SSH key
+#   admin.pub   the administrator's public SSH key, without the comment behind it
 # The text of the first boot goes to gateway.console or worker.console. It has the machine's SSH host keys.
 set -euo pipefail
 umask 077
@@ -78,7 +78,10 @@ main() {
   this_host
   [ "$disk" -le 60 ] || stop "WORKER_DISK_GB is over 60"
   [ -s "$here/admin.pub" ] || stop "admin.pub is missing"
-  if systemctl is-active --quiet sandbox-watch.timer; then stop "the watch would switch this machine off. Run host-watch.sh timer-off first"; fi
+  # It lands on the machine's disk, and the comment can name a person or a machine. image/worker-setup.sh says more.
+  [ "$(wc -w < "$here/admin.pub")" -eq 2 ] || stop "admin.pub has to hold one key and nothing behind it"
+  # A look of the watch reads as "activating" from its start to its end.
+  if systemctl is-active --quiet sandbox-watch.timer || [ "$(systemctl is-active sandbox-watch.service)" = activating ]; then stop "the watch would switch this machine off. Run host-watch.sh timer-off first"; fi
   if systemctl is-active --quiet sandbox-net-undo.timer; then stop "the undo of net-up.sh is still armed and would take the host's own rule away"; fi
   table_loaded || stop "the host's own rule is not loaded, or is not the one of this folder. Run net-down.sh and then net-up.sh"
   quiet pvesh get /cluster/nextid --vmid "$id" || stop "a machine with this number is there already"
