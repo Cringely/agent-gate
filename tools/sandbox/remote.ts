@@ -23,6 +23,7 @@ export interface Remote {
   runLog(): Promise<RunLines>;   // the broker's lines about the run of its last lease, whichever that was
   probeGateway(): Promise<ProbeWord>;
   probeWorker(): Promise<ProbeWord>;
+  probeBroker(): Promise<ProbeWord>;   // from the worker
   workerFiles(): Promise<string>;   // one hash over the files on image/worker.files, as the machine was built
   waitForWorker(timeoutMs: number): Promise<void>;   // after a reset, so a worker with a finished job is an error
   put(name: "base.tar" | "task.json" | "feedback.txt", bytes: Uint8Array): Promise<void>;
@@ -126,7 +127,7 @@ export function openRemote(c: SandboxConfig, run: typeof runBounded = runBounded
     throw broke(GATEWAY, word, end);
   }
 
-  async function askWorker<T extends string>(word: "probe" | "done", allowed: readonly T[], timeoutMs?: number): Promise<T> {
+  async function askWorker<T extends string>(word: "probe" | "probe broker" | "done", allowed: readonly T[], timeoutMs?: number): Promise<T> {
     const end = await call(WORKER, `${SBX} ${word}`, { timeoutMs });
     const answer = end.code === 0 ? allowed.find((one) => Buffer.from(`${one}\n`).equals(end.stdout)) : undefined;
     if (answer === undefined) throw broke(WORKER, word, end);
@@ -148,6 +149,7 @@ export function openRemote(c: SandboxConfig, run: typeof runBounded = runBounded
     },
     probeGateway: async () => ((await askGateway("probe", { probe: oneOf(...PROBE_WORDS) })) as { probe: ProbeWord }).probe,
     probeWorker: () => askWorker("probe", PROBE_WORDS),
+    probeBroker: () => askWorker("probe broker", PROBE_WORDS),
     async workerFiles() {
       const end = await call(WORKER, `${SBX} files`), text = new TextDecoder().decode(end.stdout);
       if (end.code !== 0 || !/^[0-9a-f]{64}\n$/.test(text)) throw broke(WORKER, "files", end);

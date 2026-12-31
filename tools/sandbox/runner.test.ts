@@ -61,7 +61,7 @@ class FakeRemote implements Remote {
   probe = { ...config.probe };
   filesOf = { gateway: filesHash("gateway"), worker: filesHash("worker") };
   done = true;
-  probes: Record<"gateway" | "worker", "answered" | "refused" | "blocked"> = { gateway: "blocked", worker: "blocked" };
+  probes: Record<"gateway" | "worker" | "broker", "answered" | "refused" | "blocked"> = { gateway: "blocked", worker: "blocked", broker: "answered" };
   files: Partial<Record<WorkerFile, Uint8Array>> = { "status.json": bytes(JSON.stringify(JOB)), "patch.diff": bytes("a patch"), "report.txt": bytes("a report"), "check.log": bytes("a log"), "stream.jsonl": bytes("a stream"), "agent.err": bytes("a warning") };
   lines: Partial<RunLines> = {};
   readonly broken = new Map<string, Error>();
@@ -84,6 +84,7 @@ class FakeRemote implements Remote {
   });
   probeGateway = () => this.#call("probeGateway", () => this.probes.gateway);
   probeWorker = () => this.#call("probeWorker", () => this.probes.worker);
+  probeBroker = () => this.#call("probeBroker", () => this.probes.broker);
   waitForWorker = () => this.#call("waitForWorker", () => {});
   put = (name: string, content: Uint8Array) => this.#call(`put ${name}`, () => { this.sent.set(name, content); });
   startJob = () => this.#call("startJob", () => {});
@@ -124,7 +125,7 @@ const posts = () => order.filter((name) => ["rollback", "start", "stop"].include
 
 // Fetched before a reset, for whoever looks into the run later.
 const KEPT = ["runLog", "get stream.jsonl", "get agent.err"];
-const RESET = ["rollback", "start", "waitForWorker", "workerFiles", "probeWorker", "homeProbe", "probeGateway"];
+const RESET = ["rollback", "start", "waitForWorker", "workerFiles", "probeBroker", "probeWorker", "probeBroker", "homeProbe", "probeGateway"];
 
 describe("start", () => {
   test("a whole start calls everything in order and leaves a run that is on", async () => {
@@ -331,6 +332,26 @@ describe("start", () => {
     expect(host.vmStatus).toBe("stopped");
     expect(run()).toMatchObject({ state: "failed", code: "probe-answered" });
     expect(readFileSync(inRunFolder("runner.log"), "utf8")).toEndWith(`Z start stopped at the ${which}'s probe: probe-answered${LF}`);
+  });
+  // Its silence would otherwise count for the worker's firewall, although it called an address where nobody is.
+  test.each(["blocked", "refused"] as const)("a call of the broker that says %s stops the start before the worker's probe, and the log says where to look", async (word) => {
+    remote.probes.broker = word;
+    await refuses(start(d, task, null), "probe-target");
+    for (const name of ["probeWorker", "put base.tar", "openLease"]) expect(order).not.toContain(name);
+    expect(host.vmStatus).toBe("stopped"); expect(run()).toMatchObject({ state: "failed", code: "probe-target" });
+    const said = readFileSync(inRunFolder("runner.log"), "utf8");
+    expect(said).toContain("BROKER_PORT in host.env, gateway.env and worker.env"); expect(said).toEndWith(`Z start stopped at the worker's call of the broker: probe-target${LF}`);
+  });
+  // Without a listener the worker's probe is silent too, so its silence counts only when the broker is there before and after it.
+  test.each(["blocked", "refused"] as const)("a broker that answers before the worker's probe and says %s after it stops the start before the lease", async (word) => {
+    const { probeWorker } = remote;
+    remote.probeWorker = async () => { const said = await probeWorker(); remote.probes.broker = word; return said; };
+    await refuses(start(d, task, null), "probe-target");
+    expect(order.filter((name) => /^probe/.test(name))).toEqual(["probeBroker", "probeWorker", "probeBroker"]);
+    for (const name of ["put base.tar", "openLease"]) expect(order).not.toContain(name);
+    expect(host.vmStatus).toBe("stopped"); expect(run()).toMatchObject({ state: "failed", code: "probe-target" });
+    const said = readFileSync(inRunFolder("runner.log"), "utf8");
+    expect(said).toContain("look whether it keeps running"); expect(said).not.toContain("BROKER_PORT"); expect(said).toEndWith(`Z start stopped at the worker's second call of the broker: probe-target${LF}`);
   });
   test("a worker that somebody locks after the first look is named in the log with its step", async () => {
     d.proxmox = { needUnlocked: async () => {}, rollback: async () => { throw new SandboxRefusal("worker-locked"); }, start: async () => {}, stop: async () => {} };

@@ -478,7 +478,7 @@ describe("a whole second round", () => {
     const remote: Remote = {
       leaseStatus: async () => ({ ...lease, gatewayAgeDays: 1, kind: "api-key", files: filesHash("gateway"), probe: config.probe }),
       openLease: async ({ run }) => (lease = { ...lease, state: "open", reason: null, run, succeeded: 3 }), closeLease: async () => (lease = { ...lease, state: "closed", reason: "runner" }),
-      runLog: async () => ({ run: lease.run, left: 0, lines: [] }), probeGateway: async () => "blocked", probeWorker: async () => "blocked", workerFiles: async () => filesHash("worker"), waitForWorker: async () => {}, jobDone: async () => true,
+      runLog: async () => ({ run: lease.run, left: 0, lines: [] }), probeGateway: async () => "blocked", probeWorker: async () => "blocked", probeBroker: async () => "answered", workerFiles: async () => filesHash("worker"), waitForWorker: async () => {}, jobDone: async () => true,
       put: async (name, bytes) => void sent.set(name, bytes), get: async (name) => results[name] ?? null,
       // As image/sbx does it: the files of the tar are the base, and the patch is what the agent changed on them.
       startJob: async () => {

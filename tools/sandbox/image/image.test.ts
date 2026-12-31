@@ -170,6 +170,7 @@ test.each([
   ["an address that cannot be", NET.replace("192.0.2.2", "192.0.2.256"), "WORKER_IP in worker.env is not valid"],
   ["a hash that is cut short", NET.replace(HARNESS, HARNESS.slice(1)), "HARNESS_SHA256 in worker.env is not valid"],
   ["no hash for harness.tar", NET.replace(/HARNESS_SHA256=.*\n/, ""), "HARNESS_SHA256 in worker.env is not valid"],
+  ["a port that the broker may not listen on", NET.replace("8080", "1023"), "BROKER_PORT in worker.env is under 1024, where the broker may not listen"],
   ["a port that cannot be", NET.replace("8080", "65536"), "BROKER_PORT in worker.env is not valid"],
 ])("the build refuses worker.env with %s", (_what, env, said) => {
   expect(bash(copy(undefined, { "worker.env": env }), "api-key")).toEqual({ code: 1, out: "", err: `STOP ${said}\n` });
@@ -192,6 +193,10 @@ function mainAs(uid: number, key: string, harness = "x") {
 test("the build goes on as root with one public key", () => expect(mainAs(0, KEY)).toBe("STOP at the processor\n"));
 test("the build refuses another harness.tar than the one worker.env names", () => expect(mainAs(0, KEY, "y")).toBe("STOP harness.tar is not the file that worker.env names\n"));
 test("the build refuses to run without root", () => expect(mainAs(1000, KEY)).toBe("STOP this needs root\n"));
+const MORE = "has more in it than the key. Take that away on the workstation, destroy this machine and build it anew, because the text can stay on its disk";
+test.each([[" me@example.invalid"], ["\tme"], [" me@example.invalid\r"]])("the build refuses a runner.pub with the comment %j, which can name a person or a machine", (comment) => {
+  expect(mainAs(0, `${key(0)}${comment}\n`)).toBe(`STOP runner.pub ${MORE}\n`);
+});
 test.each([["two keys", KEY + KEY], ["two keys and no last line end", KEY + KEY.trimEnd()], ["something else", "no key\n"]])("the build refuses a runner.pub with %s", (_what, key) => {
   expect(mainAs(0, key)).toEndWith("STOP runner.pub is not one public key\n");
 });
@@ -208,6 +213,15 @@ test("the worker's build takes every step, with the pinned git, and locks SSH be
   expect(run.out.split("\n").map((l) => l.trim())).toEqual([`install_packages git=${git} jq curl unzip ca-certificates gnupg libicu74`, "install_tools", "add_users", "install_job", "write_settings", "install_payload",
     "lock_ssh /etc/ssh/sshd_config.d/00-sandbox.conf /root/.ssh /run/sshd", "set_network 1", "clean_up", "OK the worker is built and shuts down now", "shutdown -h now", ""]);
 });
+// The files that somebody put beside the script. The snapshot would hold them for every run.
+test("the clean-up takes away what was put beside the script, and nothing of the repository", () => {
+  const inputs = ["worker.env", "gateway.env", "admin.pub", "runner.pub", "harness.tar"], script = copy(undefined, Object.fromEntries(inputs.map((name) => [name, "x"])));
+  const ours = readdirSync(import.meta.dir).sort(), left = () => readdirSync(join(script, "..")).sort();
+  expect(left()).toEqual([...ours, ...inputs].sort());
+  expect(bash("-c", `. '${script}'; forget_inputs`)).toEqual({ code: 0, out: "", err: "" }); expect(left()).toEqual(ours);
+  // Stand-ins for all that touches the machine itself.
+  expect(bash("-c", `. '${script}'; opt='${script}.gone'; mkdir "$opt"; ${steps("touch", "rm", "journalctl", "find", "forget_inputs")}; dpkg() { :; }; clean_up`).out).toContain("forget_inputs");
+});
 test("packages come only from lists with a good signature, and what is not needed goes", () => {
   const install = (update: string, installed: string) => call(`apt-get() { echo "apt-get $*"; [ "$1" != update ] || ${update}; }; dpkg-query() { printf '${installed}'; }; install_packages one two`);
   const taken = ["apt-get update -q -o APT::Update::Error-Mode=any", "apt-get install -y -q --no-install-recommends one two"];
@@ -218,12 +232,37 @@ test("packages come only from lists with a good signature, and what is not neede
 test("the job's files are put in place, and a probe that does not work stops the build", () => {
   const dir = mkdtempSync(join(tmpdir(), "job-")).replaceAll("\\", "/");
   folders.push(dir);
-  const job = (setup = "") => call(`opt='${dir}/sandbox' GATEWAY_SBX_IP=192.0.2.1; ${setup} install_job; echo done`);
+  const job = (setup = "") => call(`opt='${dir}/sandbox' GATEWAY_SBX_IP=192.0.2.1 BROKER_PORT=8080; ${setup} install_job; echo done`);
   expect(job()).toEqual({ code: 0, out: "done\n", err: "" });
   expect(readdirSync(`${dir}/sandbox`).sort()).toEqual(["claude.args", "files.sha256", "preamble.txt", "probe.target", "probe.ts", "sbx"]);
-  expect(readFileSync(`${dir}/sandbox/probe.target`, "utf8")).toBe("192.0.2.1 22\n");
+  expect(readFileSync(`${dir}/sandbox/probe.target`, "utf8")).toBe("192.0.2.1 8080\n");
   expect(readFileSync(`${dir}/sandbox/files.sha256`, "utf8")).toBe(`${filesHash("worker")}\n`);
   expect(job("bun() { echo answered; };")).toEqual({ code: 1, out: "", err: "STOP probe.ts does not work\n" });
+});
+
+// sbx with the machine's own folders moved, and a stand-in for bun or curl.
+function askSbx(words: string, setup: string) {
+  const dir = mkdtempSync(join(tmpdir(), "sbx-")).replaceAll("\\", "/");
+  folders.push(dir);
+  writeFileSync(join(dir, "probe.target"), "127.0.0.1 1\n"); writeFileSync(join(dir, "sbx"), read("sbx").replaceAll("/opt/sandbox/", `${dir}/`).replace("exec /usr/local/bin/bun", "bun"));
+  return bash("-c", `${setup}; set -- ${words}; . '${dir}/sbx'`);
+}
+test("a probe calls the broker from a source port that the worker's firewall file does not let out", () => {
+  const { out } = askSbx("probe", `curl() { echo "$*" >&2; printf '0.000000'; return 28; }`), { err } = askSbx("probe", `curl() { echo "$*" >&2; return 28; }`);
+  expect(out).toBe("blocked\n"); expect(err).toContain("--local-port 1023 http://127.0.0.1:1/");
+  const [, from] = readFileSync(join(sandbox, "host/worker.fw.tmpl"), "utf8").match(/^OUT ACCEPT .* -sport ([0-9]+):65535$/m)!;
+  expect(Number(from)).toBeGreaterThan(1023);
+  expect(askSbx("probe broker", `bun() { echo "$*"; }`).out).toEndWith("/probe.ts 127.0.0.1 1\n");
+  expect(askSbx("probe other", "true")).toEqual({ code: 2, out: "", err: "unknown\n" });
+});
+// curl's exit code alone does not say it: 28 stands also for a connection that was made and then gave no answer in time.
+test.each([
+  ["no connection before the limit", "0.000000", 28, "blocked"], ["a connection that is refused", "0.000000", 7, "refused"], ["an answer", "0.000412", 0, "answered"],
+  ["a connection without an answer", "0.000412", 28, "answered"], ["a connection that is cut", "0.000412", 56, "answered"],
+  ["a source port that is taken", "0.000000", 45, null], ["no curl", "", 127, null], ["a curl that says nothing", "", 0, null],
+])("a probe with %s", (_what, connected, exit, word) => {
+  const run = askSbx("probe", `curl() { printf '${connected}'; return ${exit}; }`);
+  if (word === null) { expect(run.code).not.toBe(0); expect(run.out).toBe(""); } else expect(run).toEqual({ code: 0, out: `${word}\n`, err: "" });
 });
 
 // The functions of worker-setup.sh, called the way the script calls them. CI has jq. Git Bash does not.
@@ -342,7 +381,7 @@ test("no address, key or credential is written in these files", () => {
 // The gateway. Its build ran as a whole in a virtual machine only. These are the parts that can run anywhere.
 const GATE = "GATEWAY_HOME_IP=192.0.2.10\nHOME_PREFIX=24\nROUTER=192.0.2.9\nRESOLVER=192.0.2.3\nWORKSTATION=192.0.2.20\n"
   + "GATEWAY_SBX_IP=198.51.100.1\nSBX_PREFIX=28\nWORKER_IP=198.51.100.2\nBROKER_PORT=8787\nPROBE_HOST=192.0.2.9\nPROBE_PORT=443\n";
-const ADMIN = `${key(1)} someone@example.invalid\n`, RUNNER = `${key(2)} someone@example.invalid\n`;
+const ADMIN = `${key(1)}\n`, RUNNER = `${key(2)}\n`;
 const gateway = (inputs: Record<string, string>, change?: (pins: string) => string) => copy(change, inputs, "gateway-setup.sh");
 const buildGateway = (env: string) => bash(gateway({ "gateway.env": env }), "api-key");
 // A function of gateway-setup.sh, called with the values of a good gateway.env.
@@ -363,6 +402,10 @@ test.each([
   ["a pattern where the workstation's address belongs", GATE.replace("192.0.2.20", "192.0.2.*"), "WORKSTATION in gateway.env is not valid"],
   ["two workstations", GATE.replace("192.0.2.20", "192.0.2.20 root@192.0.2.21"), "WORKSTATION in gateway.env is not valid"],
   ["a home prefix over 32", GATE.replace("HOME_PREFIX=24", "HOME_PREFIX=33"), "HOME_PREFIX in gateway.env is not valid"],
+  ["a port that the broker may not listen on", GATE.replace("8787", "443"), "BROKER_PORT in gateway.env is under 1024, where the broker may not listen"],
+  // The gateway would call it through its sandbox card, and nobody there answers.
+  ...([["28", "192.0.2.1"], ["30", "192.0.2.8"]] as const).map(([prefix, address]): [string, string, string] =>
+    [`a probe host inside the sandbox network ${address}/${prefix}`, GATE.replace("GATEWAY_SBX_IP=198.51.100.1\nSBX_PREFIX=28", `GATEWAY_SBX_IP=${address}\nSBX_PREFIX=${prefix}`), "PROBE_HOST in gateway.env lies in the sandbox network"]),
   ["port 0", GATE.replace("8787", "0"), "BROKER_PORT in gateway.env is not valid"],
   ["a probe host that would end the JSON string", GATE.replace("PROBE_HOST=192.0.2.9", "PROBE_HOST=x\",\"port\":1"), "PROBE_HOST in gateway.env is not valid"],
   ...["router.example", "localhost", "0.0.0.0", "127.0.0.1", "224.0.0.1", "255.255.255.255", "192.0.2", "192.0.2.256", "192.0.2.09", "2001:db8::9"].map((host): [string, string, string] =>
@@ -403,9 +446,8 @@ test("the gateway's build takes every step, and the build's own root key goes on
 // To ssh-keygen all these forms are the same key, and so are the two RSA names below. The one with the carriage return only shows on Linux,
 // because Git's tools on Windows drop it.
 test.each([
-  ["another comment", `${key(1)} another comment\n`],
-  ["no comment and a Windows line end", `${key(1)}\r\n`],
-  ["a tab before the comment", `${key(1)}\tanother comment\n`],
+  ["a Windows line end", `${key(1)}\r\n`],
+  ["a tab in it", `${key(1).replace(" ", "\t")}\n`],
 ])("the runner may not hold the admin key with %s", (_what, runner) => {
   expect(gatewayAs(0, ADMIN, runner)).toBe("STOP admin.pub and runner.pub hold the same key\n");
 });
@@ -422,11 +464,14 @@ test.each([
 ])("the gateway build refuses a bad %s", (name, admin, runner) => {
   expect(gatewayAs(0, admin, runner)).toEndWith(`STOP ${name} is not one public key\n`);
 });
+test.each([["admin.pub", `${key(1)} me@example.invalid\n`, RUNNER], ["runner.pub", ADMIN, `${key(2)} me@example.invalid\n`]])("the gateway build refuses a comment in %s", (name, admin, runner) => {
+  expect(gatewayAs(0, admin, runner)).toBe(`STOP ${name} ${MORE}\n`);
+});
 
-test("root on the gateway takes the admin key and gate the runner's, both without the comment", () => {
+test("root on the gateway takes the admin key and gate the runner's, both without a comment or a carriage return", () => {
   const dir = mkdtempSync(join(tmpdir(), "keys-"));
   folders.push(dir);
-  const script = gateway({ "admin.pub": ADMIN, "runner.pub": `${key(2)}\tsomeone@example.invalid\n` });
+  const script = gateway({ "admin.pub": `${key(1)}\r\n`, "runner.pub": `${key(2)}\tsomeone@example.invalid\n` });
   expect(bash("-c", `. '${script}'; write_keys '${dir.replaceAll("\\", "/")}'`)).toEqual({ code: 0, out: "", err: "" });
   expect(readdirSync(dir).sort()).toEqual(["gate", "root"]);
   expect(readFileSync(join(dir, "root"), "utf8")).toBe(`${key(1)}\n`);
@@ -515,11 +560,13 @@ test("the build puts the broker in place without its tests, and stops when its c
   folders.push(dir);
   mkdirSync(`${dir}/units`);
   const values = GATE.trim().replaceAll("\n", " ");
-  const build = (answer: string) => bash("-c", `. ./gateway-setup.sh; ${values}; opt='${dir}/opt/broker' etc='${dir}/etc' units='${dir}/units'
+  // A file that is on no list, beside the one that Bun would load it in place of. The hash does not cover it.
+  const from = sandboxCopy((text) => text).replaceAll("\\", "/");
+  writeFileSync(`${from}/broker/server.tsx`, "x");
+  const build = (answer: string) => bash("-c", `. '${from}/image/gateway-setup.sh'; ${values}; opt='${dir}/opt/broker' etc='${dir}/etc' units='${dir}/units'
     mktemp() { mkdir -p '${dir}/tmp'; echo '${dir}/tmp'; }; install_bun() { :; }; cd() { :; }; runuser() { echo '${answer}'; }; systemctl() { echo "systemctl $*"; }; install_broker api-key`);
   expect(build('{"error":"unknown"}')).toEqual({ code: 0, out: "systemctl enable broker\n", err: "" });
-  const broker = readdirSync(join(import.meta.dir, "../broker"));
-  expect(readdirSync(`${dir}/opt/broker`).sort()).toEqual(broker.filter((f) => !f.endsWith(".test.ts")).sort());
+  expect(readdirSync(`${dir}/opt/broker`).sort()).toEqual(filesOf("gateway").filter((f) => f.startsWith("broker/")).map((f) => f.slice(7)).sort());
   expect(readdirSync(`${dir}/opt`).sort()).toEqual(["broker", "json.ts"]);
   expect(JSON.parse(readFileSync(`${dir}/etc/config.json`, "utf8"))).toMatchObject({ listen: "198.51.100.1", kind: "api-key", files: filesHash("gateway") });
   expect(JSON.parse(readFileSync(`${dir}/etc/probe.json`, "utf8"))).toEqual({ host: "192.0.2.9", port: 443 });

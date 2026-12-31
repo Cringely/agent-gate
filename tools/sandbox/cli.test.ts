@@ -619,7 +619,7 @@ describe("publish", () => {
         if (words === "status") say(JSON.stringify({ ...lease, gatewayAgeDays: 3, kind: "api-key", files: "${filesHash("gateway")}", probe: ${JSON.stringify(config.probe)} }));
         else if (words === "open") say(JSON.stringify({ ...lease, state: "open", reason: null, minutesLeft: 480, run: JSON.parse(readFileSync(0, "utf8")).run }));
         else if (words === "probe") say('{"probe":"blocked"}');
-        else if (last === "probe") console.log("blocked"); else if (last === "files") console.log("${filesHash("worker")}"); else if (last === "done") console.log("no");
+        else if (words.endsWith(" probe broker")) console.log("answered"); else if (last === "probe") console.log("blocked"); else if (last === "files") console.log("${filesHash("worker")}"); else if (last === "done") console.log("no");
         else if (words.includes(" put ")) writeFileSync(${JSON.stringify(slashes(got))} + "/" + last, readFileSync(0)); else if (last !== "start") process.exit(255);`);
       try {
         const { code, line } = await round();
