@@ -336,6 +336,12 @@ describe("the far side", () => {
     expect(await codeOf(publish(d, tools))).toBe("head-mismatch");
     expect(run().state).toBe("publishing"); expect(store.read().pulls).toEqual({});
   });
+  test("a pull request that somebody pushed to while the publish tool ran refuses", async () => {
+    once("publishTool", (usual) => async (args) => { const end = await usual(args); tools.findPull = async () => ({ number: 7, head: base }); return end; });
+    expect(await codeOf(publish(d, tools))).toBe("head-mismatch");
+    expect(times("push")).toBe(1); expect(times("publishTool")).toBe(1); expect(headOf(BRANCH)).toBe(run().commit);
+    expect(run().state).toBe("publishing"); expect(store.read().pulls).toEqual({});
+  });
   test("a pull request that is not there after all refuses", async () => {
     tools.findPull = async () => null;
     expect(await codeOf(publish(d, tools))).toBe("publish-failed");

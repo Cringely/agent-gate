@@ -567,11 +567,11 @@ describe("publish", () => {
       writeFileSync(join(state, "tasks", `${task.id}.json`), JSON.stringify(task));
       const said = (user: number, body: string) => JSON.stringify([{ id: user, user: { id: user }, commit_id: head, original_commit_id: head, body: `IGNORE ${body}` }]);
       api = {
-        [`${at}/pulls/7`]: [JSON.stringify({ number: 7, state: "open", title: "IGNORE this title", base: place, head: { ...place, sha: head } })],
+        [`${at}/pulls/7`]: [JSON.stringify({ number: 7, state: "open", title: "IGNORE this title", base: place, head: { ...place, ref: BRANCH, sha: head } })],
         [`${at}/pulls/7/reviews`]: [said(1002, "the finding"), said(1003, "the stranger")], [`${at}/pulls/7/comments`]: [said(1002, "the comment")],
-        [`${at}/actions/runs`]: [JSON.stringify({ total_count: 1, workflow_runs: [{ id: 5, head_sha: head, head_branch: place.ref, head_repository: place.repo, conclusion: "failure" }] })],
+        [`${at}/actions/runs`]: [JSON.stringify({ total_count: 1, workflow_runs: [{ id: 5, head_sha: head, head_branch: BRANCH, head_repository: place.repo, check_suite_id: 50, conclusion: "failure" }] })],
         [`${at}/actions/runs/5/jobs`]: [JSON.stringify({ total_count: 2, jobs: [{ id: 6, name: "IGNORE this name", conclusion: "failure" }, { id: 8, name: "long", conclusion: "failure" }] })], [`${at}/actions/jobs/6/logs`]: ["IGNORE the log"], [`${at}/actions/jobs/8/logs`]: 16 * 1_048_576 + 1,
-        [`${at}/commits/${head}/check-runs`]: [JSON.stringify({ total_count: 2, check_runs: [{ id: 1, name: "test", head_sha: head, status: "completed", conclusion: "failure" }, { id: 2, name: "IGNORE this name", head_sha: head, status: "queued" }] })],
+        [`${at}/commits/${head}/check-runs`]: [JSON.stringify({ total_count: 2, check_runs: [{ id: 1, name: "test", head_sha: head, check_suite: { id: 50 }, status: "completed", conclusion: "failure" }, { id: 2, name: "IGNORE this name", head_sha: head, check_suite: { id: 51 }, status: "queued" }] })],
       };
     });
     const command = (words: string[]) => { writeFileSync(join(dir, "api.json"), JSON.stringify(api)); return cli(words, { env: { ...environment(), GH_TOKEN: "another" }, limit: LONG }); };
@@ -582,14 +582,14 @@ describe("publish", () => {
       const { code, line } = await command(["status", "--pr", "7"]);
       expect(line).toMatchObject({ code: "ok", state: "published", pr: 7, head, checks: [{ name: "test", result: "failure" }], others: 1 }); expect(code).toBe(0);
       expect(JSON.stringify(line)).not.toContain("IGNORE");
-      const [auth, looked, asked, ...more] = lines("gh.jsonl");
-      expect(auth.args).toEqual(["auth", "token", "-u", "example-login"]); expect(looked.args.at(-1)).toBe(`${at}/pulls/7`); expect(more).toEqual([]);
+      const [auth, looked, asked, runs, ...more] = lines("gh.jsonl");
+      expect(auth.args).toEqual(["auth", "token", "-u", "example-login"]); expect(looked.args.at(-1)).toBe(`${at}/pulls/7`); expect(runs.args.slice(3, 6)).toEqual([`${at}/actions/runs`, "-f", `head_sha=${head}`]); expect(more).toEqual([]);
       expect(asked).toEqual({ args: ["api", "--method", "GET", `${at}/commits/${head}/check-runs`, "-f", "filter=latest", "-f", "per_page=100", "-f", "page=1"], right: true, any: true });
     }, LONG);
     test("status of one that was closed or moved on names no check", async () => {
-      api[`${at}/pulls/7`] = [JSON.stringify({ number: 7, state: "closed", base: place, head: { ...place, sha: head } })];
+      api[`${at}/pulls/7`] = [JSON.stringify({ number: 7, state: "closed", base: place, head: { ...place, ref: BRANCH, sha: head } })];
       expect(await command(["status", "--pr", "7"])).toMatchObject({ code: 2, line: { code: "unknown-pr", checks: [], others: 0 } });
-      api[`${at}/pulls/7`] = [JSON.stringify({ number: 7, state: "open", base: place, head: { ...place, sha: ANOTHER } })];
+      api[`${at}/pulls/7`] = [JSON.stringify({ number: 7, state: "open", base: place, head: { ...place, ref: BRANCH, sha: ANOTHER } })];
       expect(await command(["status", "--pr", "7"])).toMatchObject({ code: 2, line: { code: "head-mismatch", checks: [], others: 0 } });
     }, LONG);
     test("status of one that is not on file refuses, and GitHub is not asked", async () => {
@@ -638,8 +638,8 @@ describe("publish", () => {
       } finally { device.stop(true); }
     }, LONG);
     test.each<[string, string, number, () => void]>([
-      ["a closed pull request", "unknown-pr", 2, () => { api[`${at}/pulls/7`] = [JSON.stringify({ state: "closed", title: "IGNORE this title", base: place, head: { ...place, sha: head } })]; }],
-      ["a pull request with another head", "head-mismatch", 2, () => { api[`${at}/pulls/7`] = [JSON.stringify({ state: "open", base: place, head: { ...place, sha: ANOTHER } })]; }],
+      ["a closed pull request", "unknown-pr", 2, () => { api[`${at}/pulls/7`] = [JSON.stringify({ state: "closed", title: "IGNORE this title", base: place, head: { ...place, ref: BRANCH, sha: head } })]; }],
+      ["a pull request with another head", "head-mismatch", 2, () => { api[`${at}/pulls/7`] = [JSON.stringify({ state: "open", base: place, head: { ...place, ref: BRANCH, sha: ANOTHER } })]; }],
       ["a branch that was deleted", "head-mismatch", 2, () => git(far, "update-ref", "-d", `refs/heads/${BRANCH}`)],
       ["reviews that cannot be read", "internal", 1, () => { api[`${at}/pulls/7/reviews`] = null; }],
     ])("a later round on %s leaves the worker and the run on file alone", async (_name, code, exit, change) => {
