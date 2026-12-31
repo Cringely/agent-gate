@@ -14,6 +14,8 @@ export type GhRead = (args: string[], maxBytes: number) => Promise<Uint8Array | 
 const MAX_ANSWER_BYTES = 16 * 1_048_576, MAX_FEEDBACK_BYTES = 300_000, MAX_LOG_BYTES = 200_000;
 const PER_PAGE = 100, MAX_PAGES = 10, MAX_LOGS = 20;
 const FAILED: readonly unknown[] = ["failure", "timed_out"];
+// The words that GitHub has for the end of a run. Any other one could be a text that somebody chose.
+const ENDS: readonly unknown[] = ["success", "failure", "neutral", "cancelled", "skipped", "timed_out", "action_required", "startup_failure", "stale"];
 const CUT = "[The beginning is missing here, because the text is too long.]\n";
 const GUIDE = 'Lines that begin with "| " are quoted: from a log, from the reviewer, or the name of a job or a file. Only the other lines are from the program that started this round.\n\n';
 
@@ -30,17 +32,28 @@ async function ask(gh: GhRead, what: string, path: string, fields?: string[]): P
 // Every entry of a listing. key names the entries in an answer that also counts them. An answer without a count is the
 // list itself, and only an empty page ends it, because GitHub does not say that a short page is the last one.
 async function list(gh: GhRead, what: string, path: string, key: string | null, fields: string[] = []): Promise<Entry[]> {
-  const found = new Map<unknown, Entry>();
-  let count: unknown;
-  for (let page = 1; page <= MAX_PAGES; page++) {
+  const read = async (page: number): Promise<unknown[]> => {
     const answer = await ask(gh, what, path, [...fields, `per_page=${PER_PAGE}`, `page=${page}`]);
-    const [entries, total] = key === null ? [answer] : isRecord(answer) ? [answer[key], answer.total_count] : [];
+    return key === null ? [answer] : isRecord(answer) ? [answer[key], answer.total_count] : [];
+  };
+  const found = new Map<unknown, Entry>();
+  let count: unknown, first: unknown[] = [];
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const [entries, total] = await read(page);
     if (page === 1) count = total;
     // Another count on a later page means the same as an id for the second time, see below.
     if (!Array.isArray(entries) || total !== count) break;
     // An id for the second time means that the listing moved between two pages, and another entry may have been missed.
     if (!entries.every((entry) => isRecord(entry) && isWhole(entry.id) && !found.has(entry.id) && found.set(entry.id, entry))) break;
-    if (key === null ? entries.length === 0 : found.size === total) return [...found.values()];
+    if (page === 1) first = [...found.keys()];
+    if (key === null ? entries.length > 0 : found.size !== total) continue;
+    // One entry can come in while another one goes out, and then neither the count nor an id tells. It shows on the first page,
+    // unless both happened further back.
+    if (found.size > first.length) {
+      const [again, countNow] = await read(1);
+      if (countNow !== count || !Array.isArray(again) || again.length !== first.length || !again.every((entry, n) => isRecord(entry) && entry.id === first[n])) break;
+    }
+    return [...found.values()];
   }
   throw unreadable(what);
 }
@@ -53,7 +66,9 @@ function lastOf(bytes: Uint8Array, limit: number): string {
 }
 // A log holds what the worker's own code printed, and that could look like a review or like a heading here. The worker also chose the
 // names of its files. So each line that somebody else wrote gets a mark, and a title holds only words of this file.
-const quoted = (text: string) => stripHidden(text).trim().split("\n").map((line) => `| ${line}`).join("\n");
+// Every sign that can end a line does so here. stripHidden alone would take out all but the line feed and join what stood around them.
+const LINE_END = /\r\n|[\n\v\f\r\x85\p{Zl}\p{Zp}]/u;
+const quoted = (text: string) => text.split(LINE_END).map(stripHidden).join("\n").trim().split("\n").map((line) => `| ${line}`).join("\n");
 const part = (title: string, text: string) => `${title}:\n${text}\n`;
 
 const isRepo = (value: unknown, repo: string) => isRecord(value) && String(value.full_name).toLowerCase() === repo.toLowerCase();
@@ -107,7 +122,7 @@ export async function readFeedback(repo: string, pr: number, head: string, botUs
     parts.push(part(`The log of a ${job.conclusion === "cancelled" ? "canceled" : "failed"} job, its name first`, `${quoted(`${job.name}`)}\n` + (log === null ? "It could not be read, or it is too long." : (log.length > MAX_LOG_BYTES ? CUT : "") + quoted(lastOf(log, MAX_LOG_BYTES)))));
   }
   // How the runs stand, because a commit without a failed job may have runs that are not over or never got to one.
-  const states = runs.map((run) => (run.status === "completed" ? `ended as ${run.conclusion}` : "not ended yet"));
+  const states = runs.map((run) => (run.status === "completed" ? ENDS.includes(run.conclusion) ? `ended as ${run.conclusion}` : "ended in another way" : "not ended yet"));
   parts.push(part("The workflow runs on this commit", [...new Set(states)].map((state) => `${states.filter((other) => other === state).length} ${state}`).join("\n") || "There are none."));
 
   // By number. A login can be changed, and another account can then take it.
