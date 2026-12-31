@@ -72,7 +72,7 @@ export function openDeps(config: SandboxConfig, borrowed: Borrowed, store: Store
     // Never with a longer limit. A device that is off would then read as refused and not as blocked, see broker/probe.ts.
     homeProbe: () => tcpProbe(config.probe.host, config.probe.port),
     feedback: (at) => readFeedback(config.repo, at, borrowed.botUserId, openGhRead(d)),
-    checkTexts: (texts, named) => checkTexts({ hooks: hooksOf(borrowed.toolClone), owner: borrowed.owner, termsFile: borrowed.termsFile, identityHome: homedir() }, texts, named),
+    checkTexts: (texts, named) => checkTexts({ hooks: hooksOf(borrowed.toolClone), owner: borrowed.owner, termsFile: borrowed.termsFile, identityHome: homedir() }, texts, named, (what) => log(d, d.store.read().run, what)),
     runDir: (run) => join(stateDir, "runs", run),
   };
   return d;
@@ -133,7 +133,7 @@ export function openPublishTools(config: SandboxConfig, borrowed: Borrowed, note
   const failed = (what: string, end: { code: number | null; failure?: string | null }) => new SandboxError("publish-failed", `${what}: ${end.failure ?? `exit ${end.code}`}`);
   const token = () => ghToken(config, borrowed);
   return {
-    gate: runGateChild, checks: runChecks, token,
+    gate: runGateChild, checks: (input) => runChecks(input, note), token,
     toolState: () => toolState(toolClone, childEnv(process.env), note),
     async goesToGitHub() {
       // git's curl takes a login from here before it asks the helper, so the push would come from another account.

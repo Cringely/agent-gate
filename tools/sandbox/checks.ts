@@ -10,7 +10,7 @@ import { SandboxRefusal } from "./errors";
 import { stripHidden } from "./gate/gate";
 import { childEnv, containsTerm, holdsToken, loadTerms, plain, searched } from "./guard";
 import { isRecord } from "./json";
-import { runBounded } from "./proc";
+import { runBounded, type ProcEnd } from "./proc";
 
 // base is the default branch commit the gate judged the change against, and paths is the gate's whole list. parent is
 // the commit the new one stands on. In a later round that is the pull request's head.
@@ -35,6 +35,7 @@ const CLOSING_KEYWORD_RE =
   /(close[sd]?|fix(e[sd])?|resolve[sd]?)[ \t]*:?[ \t]*(?:(?:[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)?#|https?:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/(?:issues|pull)\/)[0-9]+/i;
 
 const setup = () => new SandboxRefusal("check-setup");
+const endOf = (end: ProcEnd) => end.failure ?? `exit ${end.code}`;
 
 // The first name and the first email the hooks look for. A file that lacks either is refused, although the hooks take one with only
 // one of the two, because a misspelt key would then look like a clean change.
@@ -74,18 +75,21 @@ async function hookTools(): Promise<{ git: string; sh: string; path: string }> {
 
 export type HookInput = Pick<CheckInput, "hooks" | "owner" | "termsFile" | "identityHome">;
 
-export async function runChecks(i: CheckInput): Promise<{ commit: string }> {
-  return { commit: (await judge(i, i))! };
+// note gets a line for the run's log.
+type Note = (what: string) => void;
+
+export async function runChecks(i: CheckInput, note: Note = () => {}): Promise<{ commit: string }> {
+  return { commit: (await judge(i, i, note))! };
 }
 
 // Refuses when one of the texts holds a listed name, email or term, by the same search as before the push. named are the ones that
 // hold no blanks, such as a path.
-export async function checkTexts(i: HookInput, texts: string[], named: string[]): Promise<void> {
-  await judge(i, null, texts, named);
+export async function checkTexts(i: HookInput, texts: string[], named: string[], note: Note = () => {}): Promise<void> {
+  await judge(i, null, note, texts, named);
 }
 
 // The commit for a change, or null when there are only texts.
-async function judge(i: HookInput, change: CheckInput | null, plainTexts: string[] = [], named: string[] = []): Promise<string | null> {
+async function judge(i: HookInput, change: CheckInput | null, note: Note, plainTexts: string[] = [], named: string[] = []): Promise<string | null> {
   const { name, email } = firstListed(i.identityHome), list = loadTerms(i.termsFile);
   if (!list.ok) throw setup();
   // The hooks search for a term letter by letter, so a blank around it or a hidden character would hide the bare word
@@ -109,16 +113,19 @@ async function judge(i: HookInput, change: CheckInput | null, plainTexts: string
   type Env = ReturnType<typeof envFor>;
   async function git(env: Env, args: string[], stdin?: string, maxBytes = MAX_OUTPUT): Promise<string> {
     const end = await runBounded([tools.git, ...args], { cwd: dir, env, stdin: stdin === undefined ? undefined : bytes(stdin), timeoutMs: GIT_LIMIT_MS, maxBytes });
-    if (end.code !== 0) throw setup();
+    if (end.code !== 0) { note(`git ${args[0]} ended with ${endOf(end)} in the checks`); throw setup(); }
     return new TextDecoder().decode(end.stdout).replace(/\n$/, "");
   }
   async function hook(env: Env, name: string, args: string[] = [], stdin?: string): Promise<Said> {
     const end = await runBounded([tools.sh, `${i.hooks.replaceAll("\\", "/")}/${name}`, ...args], { cwd: dir, env, stdin: stdin === undefined ? undefined : bytes(stdin), timeoutMs: HOOK_LIMIT_MS, maxBytes: MAX_OUTPUT });
-    // One that was cut off or never started has no code.
-    if (end.code !== 0 && end.code !== 1) throw setup();
     if (end.code === 0) return "ok";
-    const text = new TextDecoder().decode(end.stderr);
-    return WORDS.find(([words]) => text.includes(words))?.[1] ?? "unexplained";
+    // One that was cut off or never started has no code.
+    const text = new TextDecoder().decode(end.stderr), hit = end.code === 1 ? WORDS.find(([words]) => text.includes(words)) : undefined;
+    if (hit !== undefined) return hit[1];
+    // What it printed can hold a listed term or text of the worker.
+    note(`the hook ${name} ended with ${endOf(end)} and named no hit. What it printed can be private and is not kept. Repeat the command, and when it says the same, look at core/claude/hooks/${name} in the pinned clone`);
+    if (end.code !== 1) throw setup();
+    return "unexplained";
   }
   // Without the key, the hooks skip the terms in silence.
   const setTerms = (env: Env) => git(env, ["config", "--local", TERMS_KEY, termsFile]);

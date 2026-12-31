@@ -3,6 +3,8 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { checkTexts, runChecks, type CheckInput } from "./checks";
+import { openPublishTools } from "./cli";
+import type { Borrowed, SandboxConfig } from "./config";
 import { SandboxRefusal } from "./errors";
 import { childEnv } from "./guard";
 
@@ -78,9 +80,9 @@ function inputOf({ files = { "docs/a.md": `two${LF}` }, ...rest }: Case = {}): C
     title: "docs: describe the example pattern", body: "It was missing.", owner: OWNER, termsFile: TERMS, identityHome: HOME, ...rest,
   };
 }
-async function codeOf(input: CheckInput): Promise<string> {
+async function codeOf(input: CheckInput, noted: string[] = []): Promise<string> {
   try {
-    return (await runChecks(input)).commit === "" ? "no commit" : "ok";
+    return (await runChecks(input, (what) => noted.push(what))).commit === "" ? "no commit" : "ok";
   } catch (error) {
     if (error instanceof SandboxRefusal) return error.code;
     throw error;
@@ -269,11 +271,21 @@ describe("a check that does not work", () => {
   }, LIMIT_MS);
 
   // These hooks work on the throwaway repository and go wrong on the real one.
-  const wrongOnClone = (name: string, code: number) => hooksWith(name, (old) => old.replace(LF, `${LF}case "$GIT_DIR" in *clone.git) exit ${code};; esac${LF}`));
+  const wrongOnClone = (name: string, code: number) => hooksWith(name, (old) => old.replace(LF, `${LF}case "$GIT_DIR" in *clone.git) echo "PRIVATE words"; echo "PRIVATE words" >&2; exit ${code};; esac${LF}`));
   test.each([["pre-commit", 1], ["pre-commit", 3], ["commit-msg", 1], ["commit-msg", 3], ["pre-push", 1]] as const)(
-    "a %s that ends with %d and does not say why refuses, and not for the change", async (name, end) => {
-      expect(await codeOf(inputOf({ hooks: wrongOnClone(name, end) }))).toBe("check-setup");
+    "a %s that ends with %d and does not say why refuses, and not for the change, and the log names it without its words", async (name, end) => {
+      const noted: string[] = [];
+      expect(await codeOf(inputOf({ hooks: wrongOnClone(name, end) }), noted)).toBe("check-setup");
+      expect(noted).toEqual([expect.stringMatching(new RegExp(`^the hook ${name} ended with exit ${end} and named no hit\\. .*core/claude/hooks/${name} in the pinned clone$`))]);
+      expect(noted.join()).not.toContain("PRIVATE");
     }, LIMIT_MS);
+
+  // As publish calls them, so that the words reach the run's log.
+  test("a git that fails is named in the log by its word only", async () => {
+    const noted: string[] = [], { checks } = openPublishTools({ paths: {} } as SandboxConfig, {} as Borrowed, (what) => noted.push(what));
+    await expect(checks({ ...inputOf(), tree: "0".repeat(40) })).rejects.toThrow("check-setup");
+    expect(noted).toEqual(["git read-tree ended with exit 128 in the checks"]);
+  }, LIMIT_MS);
 
   const setups: [string, () => Case][] = [
     ["an empty identity file", () => ({ identityHome: homeWith("") })],

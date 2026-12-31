@@ -430,8 +430,14 @@ describe("a later round", () => {
   });
 });
 
+const logged = () => readFileSync(join(d.runDir(ID), "runner.log"), "utf8").split(LF).slice(0, -1).map((line) => line.slice(line.indexOf(" ") + 1));
+test.each(["check-setup", "canary-missed"] as const)("checks that end with %s leave the run open and a word in its log", async (code) => {
+  once("checks", () => async () => { throw new SandboxRefusal(code); });
+  expect(await codeOf(publish(d, tools))).toBe(code);
+  expect(run().state).toBe("publishing"); expect(store.read().failedInARow).toBe(2); NOT_PUBLISHED();
+  expect(logged()).toEqual([`the checks before the push could not be made: ${code}`]);
+});
 describe("a clone that moves in between", () => {
-  const logged = () => readFileSync(join(d.runDir(ID), "runner.log"), "utf8").split(LF).slice(0, -1).map((line) => line.slice(line.indexOf(" ") + 1));
   test("a git that is set to push elsewhere in between refuses while nothing is public and the token for the push is not read", async () => {
     once("checks", (usual) => (input) => { tools.goesToGitHub = async () => false; return usual(input); });
     expect(await codeOf(publish(d, tools))).toBe("check-setup");

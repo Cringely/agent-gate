@@ -407,6 +407,9 @@ describe("publish", () => {
     const log = read(join("state", "runs", RUN.id, "runner.log"));
     expect(log).toMatch(/^[-0-9T:.]+Z the task holds a listed name or email\n$/); expect(JSON.stringify(line)).not.toMatch(/quagmire/i);
     expect((await begin("Describe it.")).line.code).toBe("probe-target"); expect(asked.length).toBeGreaterThan(0);
+    writeFileSync(join(clone, "core", "claude", "hooks", "commit-msg"), `#!/bin/sh${LF}exit 3${LF}`);
+    expect((await begin("Describe it.")).line.code).toBe("canary-missed");
+    expect(read(join("state", "runs", RUN.id, "runner.log"))).toContain("Z the hook commit-msg ended with exit 3 and named no hit.");
   }, LONG);
 
   test("a push that fails leaves its exit code in the log and nothing it said", async () => {
