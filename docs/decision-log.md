@@ -556,3 +556,13 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: `start` and `status` refuse with `head-mismatch` when GitHub names another branch for the pull request than the one on file.
 - Choice: `start --pr` runs again, because the feedback is read now. This replaces the refusal with `usage` in the entry on what ends a run at publish.
 - Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-31: the token for reads of a later round (agent-harness-core #236)
+
+- Choice: `start --pr` and `status --pr` read from GitHub with the token of the publish account.
+- Why: GitHub refuses a job's log without a login, also in a public repository (403, seen 2026-12-31). Any program that runs as the operator can already get that token from gh, as the runner itself does, so a second token beside it would protect very little.
+- The token goes to each gh that is started for a question as a variable of that one child, and never to the worker or an agent.
+- Rejected: a read-only token of its own, because it has to be made, kept and replaced, and it leaves the first one where it is.
+- Accepted: a flaw in gh itself, met while it reads an answer that a stranger wrote, would meet a token that can push.
+- Looked at again when the runner moves to a machine or an account without that login.
+- Drafted by: coordinator. Decided by: operator.
