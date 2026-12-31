@@ -572,7 +572,7 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: the runner keeps the agent's event stream, its error output and the broker's lines about the run, each fetched before the worker is reset. Until now the reset wiped the first two, and the third was only in the gateway's journal without the run, the model or the cost.
 - Choice: the runner asks for them only when the lease is closed. Each has 30 seconds, and the worker's files are the last, so a worker that is off or answers slowly holds up a stop or a reset for a minute and a half, and for about 105 seconds when both records are hostile and have to be written. The stream comes before the error output, because it says more.
 - Choice: of a record over 32 MB the worker sends both ends. The end alone would let an agent that writes a lot hide how it began, and a refusal of the whole would let it hide everything.
-- Choice: the worker ends an agent whose stream reaches 200 MB, and the run fails with `stream-full`. The client goes on when nobody reads what it says, so the record would have ended before the agent did.
+- Choice: the worker ends an agent whose stream goes past 200 MB, and the run fails with `stream-full`. The client goes on when nobody reads what it says, so the record would have ended before the agent did.
 - Rejected: only writing down that the record ended early, because such a run could still have counted as good.
 - Choice: a job always says that it is done, also when its disk is full and it cannot write a status. The run then fails on the status, and not only when its lease ends.
 - Rejected: a file that keeps some room for the status, because the run fails either way and the code would only be a nicer one.
