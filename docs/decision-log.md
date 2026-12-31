@@ -453,11 +453,11 @@ One entry per consequential choice, written when the choice is made. Entries nam
 
 - Choice: `start` and `publish` refuse with `unknown-pr` when the pull request is closed or merged, and no new one is opened in its place. A branch that was deleted refuses with `head-mismatch` and is not made again.
 - Rejected: a code of its own for each, because the list of codes is fixed and these two say what is wrong: the number names no pull request that takes a round, and the branch does not stand where the runner left it.
-- Drafted by: worker agent. Decided by: coordinator for the refusals, worker agent for the codes, both as reversible defaults the operator may overturn.
+- The two refusals and their codes, above this line. Drafted by: worker agent. Decided by: coordinator for the refusals, worker agent for the codes, both as reversible defaults the operator may overturn.
 - Choice: both are read before the worker is reset, together with the feedback. A GitHub that does not answer then costs no failed run.
 - Choice: a later push names the commit it expects on the branch, with `--force-with-lease`. A plain push makes a branch again that was deleted after the last look. The new commit always stands on the expected one, so nothing can be overwritten.
 - Choice: the number of a pull request goes into the run as soon as `publish` sees it. A repeat of a first round then opens no second one after the first was closed.
-- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+- The three choices after them: when both are read, the commit a later push expects, and the number in the run. Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
 
 ## 2026-12-29: how the feedback for a later round is read (agent-harness-core #236)
 
