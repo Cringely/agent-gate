@@ -81,7 +81,7 @@ fingerprint() { key_only "$1" | ssh-keygen -l -f - | cut -d ' ' -f 2; }
 # because what was deleted can stay in free blocks of the disk, and whoever becomes root in a run can read them.
 need_one_key() {
   [ "$(grep -c '' "$here/$1")" = 1 ] && fingerprint "$1" > /dev/null || stop "$1 is not one public key"
-  [ "$(wc -w < "$here/$1")" -eq 2 ] || stop "$1 has more in it than the key, so take away what stands behind it"
+  [ "$(wc -w < "$here/$1")" -eq 2 ] || stop "$1 has more in it than the key. Take that away on the workstation, destroy this machine and build it anew, because the text can stay on its disk"
 }
 
 # check_cpu <cpuinfo file>: the host must not pass on its virtualization support, and Bun needs AVX2.

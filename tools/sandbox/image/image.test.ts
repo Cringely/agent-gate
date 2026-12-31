@@ -193,8 +193,9 @@ function mainAs(uid: number, key: string, harness = "x") {
 test("the build goes on as root with one public key", () => expect(mainAs(0, KEY)).toBe("STOP at the processor\n"));
 test("the build refuses another harness.tar than the one worker.env names", () => expect(mainAs(0, KEY, "y")).toBe("STOP harness.tar is not the file that worker.env names\n"));
 test("the build refuses to run without root", () => expect(mainAs(1000, KEY)).toBe("STOP this needs root\n"));
+const MORE = "has more in it than the key. Take that away on the workstation, destroy this machine and build it anew, because the text can stay on its disk";
 test.each([[" me@example.invalid"], ["\tme"], [" me@example.invalid\r"]])("the build refuses a runner.pub with the comment %j, which can name a person or a machine", (comment) => {
-  expect(mainAs(0, `${key(0)}${comment}\n`)).toBe("STOP runner.pub has more in it than the key, so take away what stands behind it\n");
+  expect(mainAs(0, `${key(0)}${comment}\n`)).toBe(`STOP runner.pub ${MORE}\n`);
 });
 test.each([["two keys", KEY + KEY], ["two keys and no last line end", KEY + KEY.trimEnd()], ["something else", "no key\n"]])("the build refuses a runner.pub with %s", (_what, key) => {
   expect(mainAs(0, key)).toEndWith("STOP runner.pub is not one public key\n");
@@ -464,7 +465,7 @@ test.each([
   expect(gatewayAs(0, admin, runner)).toEndWith(`STOP ${name} is not one public key\n`);
 });
 test.each([["admin.pub", `${key(1)} me@example.invalid\n`, RUNNER], ["runner.pub", ADMIN, `${key(2)} me@example.invalid\n`]])("the gateway build refuses a comment in %s", (name, admin, runner) => {
-  expect(gatewayAs(0, admin, runner)).toBe(`STOP ${name} has more in it than the key, so take away what stands behind it\n`);
+  expect(gatewayAs(0, admin, runner)).toBe(`STOP ${name} ${MORE}\n`);
 });
 
 test("root on the gateway takes the admin key and gate the runner's, both without a comment or a carriage return", () => {
