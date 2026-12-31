@@ -257,12 +257,21 @@ They print `OK` or `STOP` and no name or address of the host, except that `prefl
 
 When something is wrong, the watch stops the machines first and then mails root, so they stop whether or not the mail arrives. The mail may well not arrive, because many home providers block port 25. Prove it before the first run: `POOL_LIMIT=0 bash host-watch.sh` on the host sends the mail about the disk pool, and says STOP for it. It is a full look apart from that, so it stops the machines if the sandbox is not closed off. That the host took the mail does not mean that it left the host, so look for it where you read it. The same text goes out at most once an hour, so run a plain `host-watch.sh` between two tries. A machine that has one of the two numbers and was not made by these scripts, because the number in `host.env` is wrong for example, is left as it is, and the mail says so. The watch tells it by its settings, which show neither the name of a sandbox machine nor the start check. A full disk pool stops no machine and is only mailed, so without the mail nobody hears of it. When the mail does not get out, Proxmox can carry it: `proxmox-mail-forward` hands root's mail to Proxmox's own notifications when `/root/.forward` names it, and a matcher on the type `system-mail` picks it out for the target you want. Postfix needs its alias index for that. Run `newaliases` once, or nothing arrives. This way was seen to work on a real host.
 
-Before the first run, see once that the worker's probe notices a missing filter. The probe calls the broker from source port 1023, and only the worker's firewall file stops that. This opens nothing but that one source port:
+Before the first run, see once that the worker's probe notices a missing filter. The probe calls the broker from source port 1023, and only the worker's firewall file stops that. Step 2 lets the source ports 0 to 1023 out as well, and only to the broker.
+
+The broker has to run for this, and it does not listen before `credential` is in place. It does not look at what the file holds, so a dummy will do and the real one can wait: use the command under "The gateway image" with `"dummy"` in place of `op read --no-newline <reference>`, and later the same command with the real one. Run the runner's `status` once too, because that writes `ssh_config`.
 
 1. With both machines finished, the gateway running and the timer on, run `qm start <number of the worker>` on the host and then `bash /root/sandbox/host-watch.sh timer-off`.
 2. In `/etc/pve/firewall/<number of the worker>.fw` delete ` -sport 1024:65535`, and wait half a minute.
-3. On the workstation run `<ssh program> -F <stateDir>/ssh_config sandbox-worker '/opt/sandbox/sbx probe'`. It has to say `answered`. When it says `blocked`, the probe shows nothing on this host, so start no run.
-4. On the host run `cp /root/sandbox/worker.fw /etc/pve/firewall/<number of the worker>.fw`, wait half a minute and ask again. Now it has to say `blocked`.
+3. On the workstation run these two. Both have to say `answered`:
+
+   ```bash
+   <ssh program> -F <stateDir>/ssh_config sandbox-worker '/opt/sandbox/sbx probe broker'
+   <ssh program> -F <stateDir>/ssh_config sandbox-worker '/opt/sandbox/sbx probe'
+   ```
+
+   When the first says anything else, the broker is not there and the second means nothing. When the first says `answered` and the second `blocked`, the probe shows nothing on this host, so start no run. Do steps 4 and 5 whatever they say.
+4. On the host run `cp /root/sandbox/worker.fw /etc/pve/firewall/<number of the worker>.fw`. Wait a minute, because source port 1023 stays taken that long after an `answered`, and run the two again. Now the first has to say `answered` and the second `blocked`. When the second says nothing at all, the port is still taken, so wait and ask again.
 5. Run `qm stop <number of the worker>` and `bash /root/sandbox/host-watch.sh timer-on`.
 
 To destroy a finished machine, run these as root on the host. Check the number first, because the last line deletes every disk with it on every storage, along with the firewall file and all rights to the machine:

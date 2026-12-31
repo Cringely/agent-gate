@@ -307,15 +307,19 @@ export async function start(d: Deps, task: Task, pr: number | null): Promise<Coo
       log(d, run, "the worker was built from other files than this checkout holds, so build it again");
       throw new SandboxRefusal("tool-stale");
     }
-    // First, because the worker's probe calls the same address and port, and where nobody answers it would be silent without any firewall.
-    step = "the worker's call of the broker";
-    if ((await d.remote.probeBroker()) !== "answered") {
-      log(d, run, "the worker gets no answer from the broker, so compare GATEWAY_SBX_IP and BROKER_PORT in host.env, gateway.env and worker.env");
+    // Before and after the worker's probe, because that one calls the same address and port, and where nobody answers it would be silent
+    // without any firewall.
+    const needBroker = async (name: string, hint: string) => {
+      step = name;
+      if ((await d.remote.probeBroker()) === "answered") return;
+      log(d, run, `the worker gets no answer from the broker, so ${hint}`);
       throw new SandboxRefusal("probe-target");
-    }
+    };
+    await needBroker("the worker's call of the broker", "compare GATEWAY_SBX_IP and BROKER_PORT in host.env, gateway.env and worker.env");
     // Two firewalls stand behind the two probes, so the log says which one.
     step = "the worker's probe";
     if ((await d.remote.probeWorker()) !== "blocked") throw new SandboxRefusal("probe-answered");
+    await needBroker("the worker's second call of the broker", "look whether it keeps running, because it answered a moment ago");
     step = "the call of the home device";
     await needHomeDevice(d);   // once more, because the reset took minutes
     step = "the gateway's probe";
