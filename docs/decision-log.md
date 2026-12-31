@@ -470,6 +470,7 @@ One entry per consequential choice, written when the choice is made. Entries nam
 
 ## 2026-12-29: a pull request that is closed takes no other round (agent-harness-core #236)
 
+- This replaces the refusal of `start --pr` with `usage` in an entry above, because the feedback is read now.
 - Choice: `start` and `publish` refuse with `unknown-pr` when the pull request is closed or merged, and no new one is opened in its place. A branch that was deleted refuses with `head-mismatch` and is not made again.
 - Rejected: a code of its own for each, because the list of codes is fixed and these two say what is wrong: the number names no pull request that takes a round, and the branch does not stand where the runner left it.
 - Drafted by: worker agent. Decided by: coordinator for the refusals, worker agent for the codes, both as reversible defaults the operator may overturn.
@@ -534,6 +535,15 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: a run of CodeQL's default setup counts when its branch reads `refs/pull/<n>/head` with the number of this pull request. GitHub's API gave that form, with the repository itself as the run's own, for this repository and for agent-harness-core on 2026-12-30.
 - Not seen: what the API gives for the CodeQL run of a pull request from a fork.
 - Choice: a review or comment without a readable author, text or commit is an error. It used to be left out, and the text could then say that the reviewer wrote nothing. An author that is null is an account that is gone and is left out.
-- Rejected: the same filter for `status --pr`, because a check does not name its branch, and a stranger's result can only make it look worse.
+- Rejected: the same filter for `status --pr`, because a check does not name its branch. A stranger's result never hides a failure. It can make a check look worse, and it can read as a success before this pull request's own check has reported.
 - Accepted: enough reviews or comments of strangers stop the later rounds of a pull request, because a list has to be read whole before anybody's words in it count. Closing it and starting without `--pr` is the way out.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-30: a listing that changes while it is read (agent-harness-core #236)
+
+- Choice: when a listing had entries on more than one page, the first page is read once more at the end. Another count, another entry or another order there is an error. A check that is run again takes the old one off the list and puts a new one on it, so the count stayed, and the old success stood for a check that was still running.
+- Accepted: a change that the first page does not show is not seen, such as a comment further back that is deleted.
+- Rejected: reading the whole list twice, because a list can have ten pages, and a change after the second look would still be missed.
+- Choice: every sign that can end a line does so in quoted text, and each piece gets its mark. They were taken out before, which kept a heading behind one from standing alone and glued two lines together.
+- Choice: the word for how a run ended comes from a fixed list, and any other one reads as "ended in another way".
 - Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
