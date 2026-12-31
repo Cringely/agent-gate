@@ -572,7 +572,7 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: the runner keeps the agent's event stream, its error output and the broker's lines about the run, each fetched before the worker is reset. Until now the reset wiped the first two, and the third was only in the gateway's journal without the run, the model or the cost.
 - Choice: the runner asks for them only when the lease is closed. Each has 30 seconds, and the worker's files are the last, so a worker that is off or answers slowly holds up a stop or a reset for a minute and a half, and for about 105 seconds when both records are hostile and have to be written. The stream comes before the error output, because it says more.
 - Choice: of a record over 32 MB the worker sends both ends. The end alone would let an agent that writes a lot hide how it began, and a refusal of the whole would let it hide everything.
-- Choice: the worker ends an agent whose stream reaches 200 MB, and the run fails with `stream-full`. The client goes on when nobody reads what it says, so the record would have ended before the agent did.
+- Choice: the worker ends an agent whose stream goes past 200 MB, and the run fails with `stream-full`. The client goes on when nobody reads what it says, so the record would have ended before the agent did.
 - Rejected: only writing down that the record ended early, because such a run could still have counted as good.
 - Choice: a job always says that it is done, also when its disk is full and it cannot write a status. The run then fails on the status, and not only when its lease ends.
 - Rejected: a file that keeps some room for the status, because the run fails either way and the code would only be a nicer one.
@@ -620,11 +620,13 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Choice: the builds delete the files that were put beside their scripts, and refuse a key file with a comment. Every run starts from the same snapshot, so a name in it could be read in each of them and leave in a patch in a form that no search finds.
 - Why both: a deleted file can stay in free blocks of the disk, and root can read those.
 - Rejected: cutting the comment off without a word, as before, because the file itself still holds it.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
 
 ## 2026-12-31: a run whose lease the broker no longer knows (agent-harness-core #236)
 
 - Choice: `collect` fails such a run with a code of its own, `lease-lost`, and the printed line has `null` for the calls and the cost. The broker keeps a lease in memory only, so a restart during a run loses both. Before, the line said `no-model-call` and zero cents, although up to the whole budget may have been spent.
 - Rejected: `gateway-down`, because that code asks for a repeat, and here a repeat finds nothing. `null` with the old code, because `no-model-call` says that nothing was called.
+- This departs from the entries above that rejected a new code because the list of codes is fixed. In those cases a code on the list told the reader what was wrong and what to do next. Here each one says something false about the money or about a repeat. `stream-full` was added for a like reason.
 - Rejected: reading the numbers back from the journal, because the runner's user on the gateway would then need a right to it.
 - Accepted: the change of such a run is thrown away, also when it is good.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
@@ -635,4 +637,45 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Why: `pre-commit` also ends with 1 when it cannot read something, and `commit-msg` names itself in every refusal, so a 1 without words is none. The codes `secret` and `attribution` end a run for good, so a short disturbance threw a paid run away.
 - Why it is safe: `check-setup` pushes nothing either. Both hooks name a real hit, which the planted faults have just shown in the same call.
 - Accepted: a hook that finds something in words nobody knows can be asked again and again. It refuses each time.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-29: where the sandbox departs from the approved design (agent-harness-core #236)
+
+The design is `docs/superpowers/specs/2026-12-22-agent-sandbox-design.md` in agent-harness-core. These choices were made while the plan was written, and no public document recorded them as decisions. The design was corrected there since, with pull request 387 of that repository.
+
+- Choice: code writes the text of the pull request from the task and from counts. The design has a model without tools write a summary from the diff. That would be a second model call outside the budget, and a hostile diff could steer text into a public place. The reviewer reads the diff anyway.
+- Choice: the coordinator's line names only changed files that exist on the default branch and counts the new ones. The design shows all changed paths. The worker chooses the name of a new file, so it could carry a message.
+- Choice: when a failed rollback leaves the worker's machine locked, the next `start` refuses with `worker-locked` until a person unlocks it on the host. The design only says that the next start repeats the rollback, which it does when there is no lock. The runner's token cannot take a lock away.
+- Choice: the budget of a run is in dollars, not in tokens. Reading the cache again makes up most of a long run's tokens and costs a small part of what fresh input or output does, so a count of tokens says little about the harm.
+- Choice: the patch gate refuses the whole of `account/claude` and `packs` and every name that begins with a dot. The design names two folders of skills and a list of dot names. The two folders hold what agents load or run, hooks and settings among them, and a list of names misses the next tool.
+- Choice: the worker's disk may have up to 60 GB, and the host's values set the size. The design says 60 GB. The disk shares a pool with other machines, and a full pool stops all of them.
+- Choice: the model credential is an API key in its own workspace with a monthly limit. The design tries a subscription token first and has the key as the fallback. The provider's published terms do not settle whether one person may put a subscription token behind a broker, and a wrong guess could cost the account.
+- Drafted by: coordinator. Decided by: operator for the API key, coordinator for the rest, as reversible defaults the operator may overturn.
+
+## 2026-12-29: what a rebuild does about the credentials (agent-harness-core #236)
+
+- Choice: after a suspected compromise the model credential is revoked and made anew before the gateway is built again. A monthly rebuild may keep it. The design asked only for the rebuild, and that would have put a stolen credential back to work.
+- Rejected: a new credential every month, because the operator would have to make it each time.
+- Choice: the administrator's SSH key belongs in an agent that asks for each use, or behind a passphrase. It is `root` on the gateway, so as a plain file it would open the model credential to every program of the operator and go around the password manager's prompt.
+- Accepted: nothing in the code can see how that key is kept. It is also not enough alone, because the key of `root` on the host opens the gateway's disk.
+- Accepted: the GitHub token is the account's general one, because the publish tool asks gh for the same one and a narrower token needs a change there. The Proxmox token has no end date. Both stand in `tools/sandbox/README.md` under "What stays open".
+- Drafted by: coordinator. Decided by: coordinator, as reversible defaults the operator may overturn.
+
+## 2026-12-30: what keeps the owner of the sandbox's files (agent-harness-core #236)
+
+- Choice: a test fails for a path that lands in an owned one only when case is ignored, and for a path outside the plain names that the patch gate takes, which are ASCII letters, digits, dots, hyphens and underscores. GitHub and the publish tool compare paths by case. A file `tools/Sandbox/errors.tsx` had no owner, lay beside `errors.ts` in a checkout on Windows and was loaded in its place, and the look at the checkout called it clean.
+- Rejected: a fold of every letter that some file system takes for another one, such as a long s for an s, because no list of them here would be whole. The paths of this repository are plain already.
+- Choice: the test also fails for a file that Bun reads for owned code and that has no owner, in any folder: `package.json`, `tsconfig.json`, `jsconfig.json`, `bunfig.toml`, an `.env` file and `node_modules`. `/jsconfig.json` gets a line of its own, because no test can guard it: with one in the root that sent every import to another file, `bun test` ended with exit code 0 and ran no test, on Windows and on Linux with Bun 1.3.14. One in `tools/` changed nothing there.
+- Choice: a `.gitattributes` without an owner fails the test as well. With one in `tools/` a new checkout had Windows line ends in a script of the sandbox, and `git status` called it clean. No line in CODEOWNERS, because the test runs before a merge and such a file cannot switch it off.
+- Rejected: lines for the same names in other folders, because CODEOWNERS would need wildcards, which the publish tool refuses.
+- Rejected: the same look each time the runner starts. The change that adds such a path fails the required check before a merge, and a checkout that is not at the head of the default branch refuses already.
+- Choice: CI names the two folders with tests. One test file elsewhere, which has no owner, could end a plain `bun test` with exit code 0 before the others ran, the test above among them.
+- Choice: a test holds every line of `.github/CODEOWNERS`, so a change of the owners is made in two places.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2026-12-30: how a run ends after a suspected break-in (agent-harness-core #236)
+
+- Choice: `abandon` ends it, once the disks are copied and both machines are built again. Until then no command of the runner may touch it, and `publish` never may. Without this step every later `start` refused.
+- Choice: this comes before the last step of the rebuild and not after it, because `status` refuses while `store.lock` is there, and the tests that follow start a run.
+- Rejected: moving the store away, because that also forgets the count of failed runs and the pull requests.
 - Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
