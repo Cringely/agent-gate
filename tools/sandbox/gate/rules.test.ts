@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { addedLines, caseClash, hasHiddenCharacter, pathProblem, stripHidden } from "./gate";
 import refused from "./refused.json";
 
-test.each(["docs/a.md", "patterns/x-y_z.md", "tools/model-currency/check.ts", "test/deep/er/x.test.ts"])("%s is fine", (p) => expect(pathProblem(p)).toBeNull());
+test.each(["docs/a.md", "tools/model-currency/check.ts", "test/deep/er/x.test.ts"])("%s is fine", (p) => expect(pathProblem(p)).toBeNull());
 
 const cases = [
   ...refused.segments.flatMap((s) => [s, `docs/deep/${s}`, `docs/${s.toUpperCase()}`, `${s}/inner.md`]),
@@ -19,7 +19,7 @@ test("the whole generated trees are on the list", () => {
 // Every entry of the list is here, so taking any one out fails a test.
 test.each(["docs/x/HEAD", "HEAD/x.md", "docs/copilot-instructions.md", "docs/CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "docs/AGENT.md", "AGENTS.override.md", "GEMINI.md", "codex.md",
   "bunfig.toml", "package.json", "package-lock.json", "npm-shrinkwrap.json", "bun.lock", "bun.lockb", "yarn.lock", "pnpm-lock.yaml", "tsconfig.json", "jsconfig.json", "test/node_modules/dep/index.js", "node_modules/dep.js", "docs/a.code-workspace",
-  "tools/sandbox/gate/gate.ts", "tools/publish/cli.ts", "tools/pr-review/cli.ts", "account/claude/x.md", "core/claude/skills/x/SKILL.md", "core/claude/hooks/pre-push", "core/claude/rules/x.md", "core/claude/agents/x.md", "core/claude/templates/x.md", "core/claude/deps.json", "packs/x.md", "install/Install-Harness.ps1", "install/Deps.ps1", "test/preload-allowlist.ts",
+  "tools/sandbox/gate/gate.ts", "tools/publish/cli.ts", "tools/pr-review/cli.ts", "account/claude/x.md", "patterns/x-y_z.md", "Patterns/INDEX.md", "core/claude/skills/x/SKILL.md", "core/claude/hooks/pre-push", "core/claude/rules/x.md", "core/claude/agents/x.md", "core/claude/templates/x.md", "core/claude/deps.json", "packs/x.md", "install/Install-Harness.ps1", "install/Deps.ps1", "test/preload-allowlist.ts",
   // Refused by the dot alone, so a tool that nobody has heard of is covered too.
   ".github/workflows/x.yml", ".gemini/settings.json", ".windsurf/rules/x.md", ".Some-New-Agent/rules.md", "docs/deep/er/.hidden", "docs/.git/config", ".gitattributes", ".env.local", ".mcp.json", ".npmrc"])(
   "%s stays refused, in any letter case", (p) => expect([p, p.toLowerCase(), p.toUpperCase()].map(pathProblem)).toEqual(Array(3).fill("path-refused")));

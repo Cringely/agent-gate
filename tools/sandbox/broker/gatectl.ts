@@ -1,11 +1,11 @@
 // The only command the runner's SSH key can start on the gateway. What the runner asked for arrives in
-// SSH_ORIGINAL_COMMAND. It is compared with four fixed words and never reaches a shell.
+// SSH_ORIGINAL_COMMAND. It is compared with five fixed words and never reaches a shell.
 // Prints one line of JSON. Exits 0 when it was done, 2 when it was refused and 1 when something broke.
 import { readFileSync } from "node:fs";
 import { isDevice, tcpProbe } from "./probe";
 import type { ProbeTarget } from "./server";
 
-const COMMANDS = ["open", "close", "status", "probe"] as const;
+const COMMANDS = ["open", "close", "status", "log", "probe"] as const;
 const SOCKET = "/run/sandbox-broker/control.sock";
 const MAX_INPUT = 1024;
 
@@ -50,7 +50,7 @@ async function main(): Promise<never> {
   }
   const body = command === "open" ? await input() : undefined;
   try {
-    const res = await fetch(`http://x/${command}`, { method: command === "status" ? "GET" : "POST", unix: SOCKET, body });
+    const res = await fetch(`http://x/${command}`, { method: command === "status" || command === "log" ? "GET" : "POST", unix: SOCKET, body });
     finish(await res.json() as object, res.ok ? 0 : 2);
   } catch {
     finish({ error: "broker" }, 1);

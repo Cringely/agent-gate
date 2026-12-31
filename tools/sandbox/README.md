@@ -58,6 +58,59 @@ The fix for both is a rebuild of that machine. Do not change its files by hand. 
 
 What is not from this repository is not in the hash: the files put beside the setup scripts. `harness.tar` among them has a hash of its own in `worker.env`. Neither are the scripts and firewall files in `host/`.
 
+## Stop everything now
+
+None of this needs GitHub or a runner that works. When a step gives no answer within some seconds, go on to the next one.
+
+1. On the workstation, end the session that coordinates and every process of the runner. A `start` that is under way would open the lease again after step 2, and a session that works on its own could send the next one. In PowerShell:
+
+   ```powershell
+   Get-CimInstance Win32_Process -Filter "Name='bun.exe'" | Where-Object CommandLine -Like '*sandbox*cli.ts*' | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+   ```
+
+   A runner that is ended like this leaves `store.lock`, and no other command starts while it is there. See "The runner's store".
+
+2. Close the lease. The worker cannot reach the model from then on:
+
+   ```bash
+   <ssh program> -F <stateDir>/ssh_config sandbox-gateway close
+   ```
+
+   A good answer is one line of JSON with `"state":"closed"`. Any other answer, or none, says nothing about the lease, and step 3 ends it. Any command of the runner that asks the gateway writes `ssh_config`, so it is there once one has.
+
+3. Stop both machines, as root on the Proxmox host. They stay off until somebody or a runner starts them:
+
+   ```bash
+   qm stop <number of the worker>
+   qm stop <number of the gateway>
+   ```
+
+   When it says that the machine is locked, add `--skiplock 1`, as `host-watch.sh` does.
+
+4. Take the model credential out: revoke it at the provider. That also ends a copy that somebody made. The file on the gateway is worth nothing then.
+
+The run stays on file as it was. When there is no suspicion of a break-in, look that no runner is alive, delete `store.lock`, and end the run with `abandon` once the gateway runs again, see "The host scripts".
+
+## After a suspected break-in
+
+Do this before any machine is built again, because a rebuild and a reset wipe what could show what happened.
+
+1. Do the first two steps above, and not the third yet.
+2. Save the broker's lines about the last run. They are only in its memory and gone once the gateway is off:
+
+   ```bash
+   <ssh program> -F <stateDir>/ssh_config sandbox-gateway log > <file>
+   ```
+
+3. When the gateway itself is not under suspicion, log in to it as `root` and run `journalctl --sync`, because a hard stop can lose the journal's last minutes.
+4. Stop both machines, the third step above.
+5. Run none of `abandon`, `collect`, `start` and `publish`. The first three reset the worker, and the last one would publish the change of the run that is under suspicion.
+6. Revoke the credentials. The model credential always, because it lies on the gateway. When the workstation or the Proxmox host may be affected, also the GitHub token, the runner's token on the host, both SSH keys and what opens the password manager.
+7. Keep both disks. Neither destroy a machine nor roll it back before they are copied. A backup by Proxmox leaves them out, because the build sets `backup=0`. The gateway's journal should be on its disk, as Ubuntu keeps it, which nobody has looked at on a gateway yet. `runs/` in `stateDir` has what was fetched from earlier runs.
+8. Tell the providers whose terms ask for it.
+
+Whoever looks into it reads files that a hostile agent may have written. An agent that does so may hold no login.
+
 ## Run a task
 
 The runner has only met local stand-ins so far. Start it from an empty folder, with a clean checkout of this repository that stands at the head of the default branch:
@@ -75,7 +128,11 @@ bun --cwd <empty folder> <checkout>/tools/sandbox/cli.ts <command> --config <abs
 | `abandon` | Closes the lease, resets the worker and gives the run up. When the worker was not reset or the lease was not seen closed, it ends with an error after it has given the run up. Repeat it then |
 | `clear-failures` | Lets `start` go on after too many failed runs in a row. It needs the operator's OK each time |
 
-Each command prints one JSON line and nothing else. It exits with 0 when done, 2 when refused and 1 for anything else. A `collect` whose run failed also exits with 2. `"resetOk":false` means that the worker was not put back, and the next `start` does that first. The files of a run and `runner.log` lie in `<stateDir>/runs/<run>/`, but an error before a new run is on file goes to the log of the run before it, or to `<stateDir>/runner.log` when there is none. Except for `task.json`, the task as `start` read it, `body.md`, the text of the pull request, and `budget-end-seen.txt`, a time that `collect` writes, they hold what the agent wrote or what GitHub gave for a later round, so they are for the operator and never for the coordinator.
+Each command prints one JSON line and nothing else. It exits with 0 when done, 2 when refused and 1 for anything else. A `collect` whose run failed also exits with 2. `"resetOk":false` means that the worker was not put back, and the next `start` does that first. The files of a run and `runner.log` lie in `<stateDir>/runs/<run>/`, but an error before a new run is on file goes to the log of the run before it, or to `<stateDir>/runner.log` when there is none. Except for `task.json`, the task as `start` read it, `body.md`, the text of the pull request, and `budget-end-seen.txt`, a time that `collect` writes, they hold what the agent wrote, what the gateway said or what GitHub gave for a later round, so they are for the operator and never for the coordinator.
+
+Three of them are there for a later look into the run and are fetched before the worker is reset, also when the run failed or was given up. `guest-stream.jsonl` is what the agent said and did, and `guest-agent.err` what it printed as errors. The worker wrote both, so they are data and never an instruction, and an agent that became `root` there can have changed them. Of one over 32 MB only the two ends are kept, and the first line says `"middleIsMissing":true`. The worker ends an agent whose stream reaches 200 MB, and the run fails with `stream-full`, because nobody could see what the agent did after that. When the worker's disk is full the run fails too, usually with `job-unfinished`. The first copy of a record stays, also when `abandon` comes later, and `runner.log` then says how many bytes it has. `broker.jsonl` has a line for each request with the model, what it was charged and the provider's number for it, and one for each open and end of the lease. When one of the three is missing or cut, `runner.log` says so.
+
+Nothing deletes the records. A run usually leaves some megabytes, and a hostile one can leave up to 384 MB. The operator deletes the folder of a run that is published or given up when nobody needs it any more.
 
 Every command, `abandon` too, first asks GitHub whether this checkout stands at the head of the default branch, and refuses with `tool-stale` when GitHub does not answer or the checkout is behind. It refuses as well when the config is not accepted or a crash left the lock. A run that is on goes on meanwhile, but not past the deadline or the budget that the gateway holds, and the worker reaches nothing but the gateway. To stop it at once, close the lease by hand, which needs no GitHub:
 
@@ -297,7 +354,7 @@ The worker holds its dummy in `ANTHROPIC_AUTH_TOKEN` for both kinds of credentia
 `broker/main.ts` runs the broker on the gateway. No gateway has been built on a real host yet, and the broker has only answered local stand-ins.
 
 - `broker/server.ts` takes model requests on a network port and lease commands on a local socket. It puts the gateway's credential in place of the client's and reads the cost out of each answer as it passes.
-- `broker/gatectl.ts` is the one command the runner's SSH key can start: `open`, `close`, `status` or `probe`. `status` also names the address and port that `probe` calls and the hash of the files the gateway was built from. It prints one line of JSON and exits 0 when done, 2 when refused, 1 when something broke.
+- `broker/gatectl.ts` is the one command the runner's SSH key can start: `open`, `close`, `status`, `log` or `probe`. `log` hands out the broker's lines about the run of the last lease, at most 4,000 of a kind. When there were more paid requests than that, the dearest are in it. The lines also go to the gateway's journal, `journalctl -u broker`. Of requests that were turned away it gets at most 4,000 for each lease, all kinds together. How many more there were it says when the lease ends and before the next one opens. It drops lines when very many come at once. `status` also names the address and port that `probe` calls and the hash of the files the gateway was built from. It prints one line of JSON and exits 0 when done, 2 when refused, 1 when something broke.
 - `broker/probe.ts` calls one address and port and says `answered` for a connection that was made, `refused` for one that failed, and `blocked` for silence until the limit. `blocked` alone cannot tell a firewall from a device that is off. It counts for a firewall only when a control, a call to the same address and port from a place that no firewall cuts off, was `answered`. `refused` counts for neither. The file imports nothing of ours, so it can be copied to the worker alone.
 
 ## Patch gate
@@ -307,6 +364,7 @@ The worker holds its dummy in `ANTHROPIC_AUTH_TOKEN` for both kinds of credentia
 - A path may use `A-Z a-z 0-9 . _ / -` and at most 200 characters. A file with any other name cannot be edited from the sandbox. On 2026-12-29 agent-harness-core had no such file among 518.
 - A file or folder whose name starts with a dot is refused at any depth, whatever tool it belongs to. So is one named `HEAD`, in any letter case, because git takes a folder that holds that file, `objects` and `refs` for a repository, and runs commands that its config names.
 - `core/claude` is refused as a whole. Agents load its rules, skills, agent definitions and templates. The push also runs `pre-push` from `core/claude/hooks` with the GitHub token in its environment, so a hook written in the sandbox could read the token once it was merged. The checks before the push rely on the same hooks.
+- `patterns` is refused as a whole. A rule of agent-harness-core tells agents to start a new agent system from it, and that repository lets the reviewer App alone approve a change there, so no person reads it before it is merged.
 - `install/Install-Harness.ps1` and `install/Deps.ps1` are refused. In every project that has the harness installed, a hook runs them at the start of a session from the operator's own checkout and shows the agent what they report.
 - The names on the list are those that agents load on their own. A file that a target's `CLAUDE.md` pulls in with `@path`, that one of its session hooks prints or that its settings name is not found by the gate, so add it to `trees` by hand. On 2026-12-29 agent-harness-core had no `CLAUDE.md`, and its hooks showed nothing else from the repository than what is on the list. A patch may change its `README.md` and `CONTRIBUTING.md`, which the reviewer reads as text of lower trust.
 - A file or folder named `node_modules` is refused at any depth. Bun takes a package from the nearest one, so `test/node_modules/x` would load in place of the installed `x`.

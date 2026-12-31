@@ -118,7 +118,7 @@ function readPrivate(file: string): string {
 
 export function loadConfig(path: string): SandboxConfig {
   const config = parseConfig(readPrivate(path));
-  // It opens the worker as root and the gateway's four commands, so one git add in a checkout must not be able to publish it.
+  // It opens the worker as root and the gateway's five commands, so one git add in a checkout must not be able to publish it.
   return checkOutsideCheckout(config.ssh.keyFile, "file").ok ? config : no();
 }
 

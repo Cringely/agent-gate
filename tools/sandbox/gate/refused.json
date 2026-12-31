@@ -6,7 +6,7 @@
   "prefixes": ["."],
   "suffixes": [".code-workspace"],
   "trees": ["tools/sandbox", "tools/publish", "tools/pr-review", "account/claude",
-    "core/claude", "packs", "install/install-harness.ps1", "install/deps.ps1", "test/preload-allowlist.ts"],
+    "core/claude", "packs", "patterns", "install/install-harness.ps1", "install/deps.ps1", "test/preload-allowlist.ts"],
   "settings": { "package.json": ["name", "private", "scripts."], "bunfig.toml": ["preload", "test.preload"], "tsconfig.json": [], "jsconfig.json": [] },
   "attributes": ["text", "text=auto", "eol=lf"],
   "maxFiles": 100

@@ -1,5 +1,6 @@
 // One run's permission to use the model. Kept in memory only, so a restart leaves it closed.
 import { isRecord } from "../json";
+import type { LeaseLine } from "./log";
 import type { Kind } from "./rules";
 
 export type CloseReason = "never-opened" | "runner" | "deadline" | "budget" | "failures" | "server-tool";
@@ -24,7 +25,7 @@ type Open = OpenArgs & { deadline: number; abort: AbortController };
 type Last = Omit<LeaseStatus, "state" | "minutesLeft">;
 const EMPTY: Last = { run: null, reason: "never-opened", cutOff: false, succeeded: 0, refused: 0, errors: 0, spentMicroUsd: 0 };
 // Every comparison with NaN is false and a negative cost would give budget back, so either would lift the budget.
-const cost = (microUsd: number) => (Number.isFinite(microUsd) && microUsd >= 0 ? microUsd : Number.MAX_SAFE_INTEGER);
+export const cost = (microUsd: number) => (Number.isFinite(microUsd) && microUsd >= 0 ? microUsd : Number.MAX_SAFE_INTEGER);
 
 export class Lease {
   #open: Open | null = null;
@@ -34,7 +35,7 @@ export class Lease {
   // would take the counters below zero and so widen the budget.
   #running = new Set<Ticket>();
   #streak = 0;
-  constructor(private readonly now: () => number = () => performance.now()) {}
+  constructor(private readonly now: () => number = () => performance.now(), private readonly note: (line: Omit<LeaseLine, "at">) => void = () => {}) {}
 
   open(args: OpenArgs): LeaseStatus {
     this.tick();
@@ -43,6 +44,7 @@ export class Lease {
     this.#last = { ...EMPTY, run: args.run, reason: null };
     this.#running = new Set();
     this.#streak = 0;
+    this.#say("open");
     return this.status();
   }
 
@@ -90,10 +92,11 @@ export class Lease {
       }
       if (this.#open && this.#last.spentMicroUsd >= this.#open.budgetUsd * 1_000_000) this.#end("budget");
     }
-    // Last, so that no other reason hides it.
-    if (serverTool) {
-      if (this.#open) this.#end("server-tool");
+    // Last, so that no other reason hides it. A lease that has ended by then gets a second line with this reason.
+    if (serverTool && this.#open) this.#end("server-tool");
+    else if (serverTool && this.#last.reason !== "server-tool") {
       this.#last.reason = "server-tool";
+      this.#say("end");
     }
   }
 
@@ -123,6 +126,11 @@ export class Lease {
     if (this.#running.size > 0) this.#last.cutOff = true;
     this.#last.reason = reason;
     this.#open = null;
-    abort.abort();
+    // Before the abort, which settles the running requests. Their lines come after this one, and so does what they cost.
+    try { this.#say("end"); } finally { abort.abort(); }
+  }
+
+  #say(lease: LeaseLine["lease"]): void {
+    this.note({ run: this.#last.run!, lease, reason: this.#last.reason, microUsd: Math.min(Math.round(this.#last.spentMicroUsd), Number.MAX_SAFE_INTEGER) });
   }
 }

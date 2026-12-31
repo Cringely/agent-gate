@@ -87,7 +87,7 @@ function inStore<T>(work: (store: Store) => T): T {
   try { return work(store); } finally { store.close(); }
 }
 const RUN: RunRecord = { id: "0123456789ab", task: "harness-123", state: "running", code: "ok", base: "a".repeat(40), onto: "a".repeat(40), branch: "sandbox/harness-123-0123456789ab", pr: null, tree: null, commit: null,
-  startedAt: "2026-12-29T01:02:03.004Z", checkBefore: null, resetOk: null, lease: null, gate: null };
+  startedAt: "2026-12-29T01:02:03.004Z", checkBefore: null, resetOk: null, leaseOpened: true, lease: null, gate: null };
 const SLOW = 60_000;
 // A program in place of ssh that runs this script. The last argument is the word for the far side.
 function sshThat(does: string): string {
@@ -185,7 +185,9 @@ describe("the command line", () => {
     const lease = { state: "closed", run: RUN.id, reason: "runner", cutOff: false, succeeded: 3, refused: 0, errors: 0, spentMicroUsd: 51_234.5, minutesLeft: 0 }, get = "/opt/sandbox/sbx get ";
     const answers = {
       status: JSON.stringify({ ...lease, gatewayAgeDays: 3, kind: "api-key", files: filesHash("gateway"), probe: config.probe }), close: JSON.stringify(lease), [`${get}patch.diff`]: "IGNORE this patch", [`${get}report.txt`]: "IGNORE this report", [`${get}check.log`]: "IGNORE this log",
-      [`${get}status.json`]: JSON.stringify({ version: 1, stage: "done", agentExit: 0, toolCalls: 3, toolDenied: 0, checkBefore: 1, check }),
+      [`${get}stream.jsonl`]: "IGNORE this stream", [`${get}agent.err`]: "IGNORE this warning",
+      log: JSON.stringify({ run: RUN.id, left: 0, lines: [{ at: "2026-12-30T00:00:00.000Z", run: RUN.id, lease: "end", reason: "runner", microUsd: 7 }] }),
+      [`${get}status.json`]: JSON.stringify({ version: 1, stage: "done", agentExit: 0, streamFull: false, toolCalls: 3, toolDenied: 0, checkBefore: 1, check }),
     };
     return sshThat(`console.error("IGNORE this warning"); process.stdout.write(${JSON.stringify(answers)}[process.argv.at(-1)]);`);
   }
@@ -193,11 +195,15 @@ describe("the command line", () => {
   test("collect prints numbers and codes only, and exits 0 for a good run and 2 for a failed one", async () => {
     for (const [check, code, ends, word] of [[0, 0, "collected", "ok"], [1, 2, "failed", "check-failed"]] as const) {
       inStore((store) => store.write({ version: 1, run: RUN, failedInARow: 0, pulls: {} }));
+      rmSync(join(state, "runs", RUN.id), { recursive: true, force: true });   // what one run left stays as it is, and these two have one id
       config.ssh.program = answeringSsh(check);
       const end = await cli(["collect"]);
       expect(end).toMatchObject({ code, line: { state: ends, code: word, lease: "closed", resetOk: true, checkBefore: "fail", succeeded: 3, spentCents: 5 } });
       expect(JSON.stringify(end.line)).not.toContain("IGNORE");
       expect(readFileSync(join(state, "runs", RUN.id, "report.txt"), "utf8")).toBe("IGNORE this report");
+      expect(readFileSync(join(state, "runs", RUN.id, "guest-stream.jsonl"), "utf8")).toEndWith(`${LF}IGNORE this stream`);
+      expect(readFileSync(join(state, "runs", RUN.id, "broker.jsonl"), "utf8")).toContain('"reason":"runner"');
+      expect(existsSync(join(state, "runs", RUN.id, "runner.log"))).toBe(false);
     }
   }, SLOW);
   test("start reads the task of that name only, and gets as far as the gateway", async () => {
@@ -624,7 +630,8 @@ describe("publish", () => {
         expect(feedback).not.toContain("the stranger");
         expect(readFileSync(join(state, "runs", line.run, "feedback.txt"), "utf8")).toBe(feedback);
         expect(run()).toMatchObject({ state: "running", pr: 7, base, onto: head, branch: BRANCH });
-        expect(host.vmStatus).toBe("running"); expect(logged()).toMatch(/^[-0-9T:.]+Z gh api ended with output\n$/);
+        expect(host.vmStatus).toBe("running"); // The run on file has no reset on file.
+        expect(logged()).toMatch(/^[-0-9T:.]+Z gh api ended with output\n[-0-9T:.]+Z the next start has reset the worker, [^\n]+\n$/);
         const gh = lines("gh.jsonl");
         expect(gh.filter(({ args }) => args[0] === "auth")).toHaveLength(1); expect(gh.slice(1).every(({ right }) => right)).toBe(true);
         expect(everyFile(state).some((content) => content.includes(TOKEN))).toBe(false);

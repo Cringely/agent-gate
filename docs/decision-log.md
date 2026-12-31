@@ -453,11 +453,11 @@ One entry per consequential choice, written when the choice is made. Entries nam
 
 - Choice: `start` and `publish` refuse with `unknown-pr` when the pull request is closed or merged, and no new one is opened in its place. A branch that was deleted refuses with `head-mismatch` and is not made again.
 - Rejected: a code of its own for each, because the list of codes is fixed and these two say what is wrong: the number names no pull request that takes a round, and the branch does not stand where the runner left it.
-- Drafted by: worker agent. Decided by: coordinator for the refusals, worker agent for the codes, both as reversible defaults the operator may overturn.
+- The two refusals and their codes, above this line. Drafted by: worker agent. Decided by: coordinator for the refusals, worker agent for the codes, both as reversible defaults the operator may overturn.
 - Choice: both are read before the worker is reset, together with the feedback. A GitHub that does not answer then costs no failed run.
 - Choice: a later push names the commit it expects on the branch, with `--force-with-lease`. A plain push makes a branch again that was deleted after the last look. The new commit always stands on the expected one, so nothing can be overwritten.
 - Choice: the number of a pull request goes into the run as soon as `publish` sees it. A repeat of a first round then opens no second one after the first was closed.
-- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+- The three choices after them: when both are read, the commit a later push expects, and the number in the run. Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
 
 ## 2026-12-29: how the feedback for a later round is read (agent-harness-core #236)
 
@@ -566,3 +566,33 @@ One entry per consequential choice, written when the choice is made. Entries nam
 - Accepted: a flaw in gh itself, met while it reads an answer that a stranger wrote, would meet a token that can push.
 - Looked at again when the runner moves to a machine or an account without that login.
 - Drafted by: coordinator. Decided by: operator.
+
+## 2026-12-30: what a run leaves for a later look (agent-harness-core #236)
+
+- Choice: the runner keeps the agent's event stream, its error output and the broker's lines about the run, each fetched before the worker is reset. Until now the reset wiped the first two, and the third was only in the gateway's journal without the run, the model or the cost.
+- Choice: the runner asks for them only when the lease is closed. Each has 30 seconds, and the worker's files are the last, so a worker that is off or answers slowly holds up a stop or a reset for a minute and a half, and for about 105 seconds when both records are hostile and have to be written. The stream comes before the error output, because it says more.
+- Choice: of a record over 32 MB the worker sends both ends. The end alone would let an agent that writes a lot hide how it began, and a refusal of the whole would let it hide everything.
+- Choice: the worker ends an agent whose stream reaches 200 MB, and the run fails with `stream-full`. The client goes on when nobody reads what it says, so the record would have ended before the agent did.
+- Rejected: only writing down that the record ended early, because such a run could still have counted as good.
+- Choice: a job always says that it is done, also when its disk is full and it cannot write a status. The run then fails on the status, and not only when its lease ends.
+- Rejected: a file that keeps some room for the status, because the run fails either way and the code would only be a nicer one.
+- Choice: a record that is kept once is not replaced, and the log says how large the first copy is. The worker may still be up after a reset that failed, with changed files.
+- Choice: the store has a field of its own for whether the lease of a run was opened, set right before its job starts. Without it the worker is not asked for records, because it may still hold those of the run before.
+- Rejected: going by the numbers of the lease, because they are also missing when the broker was started again. Writing zeros there at the start, because `abandon` takes numbers on file for the final ones.
+- Choice: whether a request cost something makes a kind of its own in the broker's list, and of too many paid ones the dearest stay. Of requests that were turned away the journal gets 4,000 lines for each lease, all kinds together, because it drops lines over 10,000 in 30 seconds, and the paid ones with them. How many more there were comes when the lease ends and before the next one opens.
+- Rejected: one limit for all lines, because a worker can send any number of requests that cost nothing.
+- Choice: nothing deletes old records. The README names their size, and the operator deletes them.
+- Choice: hidden characters are written out as their numbers. The other files of a run lose them, but here they can be what somebody is looking for.
+- Choice: the gateway gets a fifth word, `log`, without a run behind it. The runner compares the run in the answer, so nothing that the runner sends has to be read there.
+- Rejected: reading the journal with the runner's key, because its user on the gateway would then need a right to all of it. Keeping the install log and the check before the change too, because both are done before the agent starts.
+- Accepted: the error output has no limit on the worker's own disk. The reset clears it.
+- Accepted: an agent that became root on the worker can change its records before they are fetched. The broker's lines are out of its reach.
+- Accepted: the broker's list is lost when the broker starts again. The journal is on the disk, and `runner.log` says that the list was not there.
+- Drafted by: worker agent. Decided by: coordinator for what is kept and for the fifth word, worker agent for the limits and forms, as reversible defaults the operator may overturn.
+
+## 2026-12-30: patterns are out of the sandbox's reach (agent-harness-core #236)
+
+- Choice: the patch gate refuses all of `patterns`, as it does `core/claude`. Agents are told to start a new agent system from these files, and the reviewer App alone may approve a change there, so a sentence written in the sandbox could steer later agents without a person having read it.
+- Rejected: asking agent-harness-core to give the folder an owner, because its own rules leave it open on purpose.
+- Cost: work on the pattern documents has to be done outside the sandbox.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.

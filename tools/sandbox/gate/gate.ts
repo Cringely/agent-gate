@@ -25,9 +25,16 @@ const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
 export function stripHidden(text: string): string {
   return text.replace(HIDDEN, (c) => (c === "\t" || c === "\n" ? c : ""));
 }
+// The same characters, and the ones that hasHiddenCharacter looks for beside them, written out as JSON would write them. A text that
+// held such a written one already reads alike afterward.
+export function showHidden(text: string): string {
+  const unit = (c: string, i: number) => `\\u${c.charCodeAt(i).toString(16).padStart(4, "0")}`;
+  return text.replace(SHOWN, (c) => (c === "\t" || c === "\n" ? c : c.split("").map((_, i) => unit(c, i)).join("")));
+}
 // Private use, the blank braille pattern and every space but the plain one look like nothing or like something else.
 // stripHidden leaves them in, because text that lost a space would join two words.
 const ODD = /[\p{Co}\u2800]|(?! )\p{Zs}/u;
+const SHOWN = new RegExp(`${HIDDEN.source}|${ODD.source}`, "gu");
 export function hasHiddenCharacter(line: string): boolean {
   return stripHidden(line) !== line || ODD.test(line);
 }

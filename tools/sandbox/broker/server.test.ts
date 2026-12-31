@@ -2,16 +2,21 @@ import { heapStats } from "bun:jsc";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { FakeProvider, messageStream } from "../fakes";
 import { Lease } from "./lease";
+import { LINE_CODES, RunLog, type RequestLine } from "./log";
 import { RULES } from "./rules";
-import { SERVER, brokerFetch, controlFetch, parseConfig, type BrokerOptions, type LogEntry } from "./server";
+import { SERVER, brokerFetch, controlFetch, parseConfig, type BrokerOptions } from "./server";
 
 const MODEL = Object.keys(RULES.models)[0]!;
 const ARGS = { run: "a".repeat(12), minutes: 60, budgetUsd: 1, maxInFlight: 2, maxFailures: 3 };
 const FILES = "0a".repeat(32);
 const SECRET = ["planted", "credential"].join("-");
-let provider: FakeProvider, lease: Lease, log: LogEntry[], untouched: boolean;
+let provider: FakeProvider, lease: Lease, log: RequestLine[], untouched: boolean;
 beforeEach(() => { provider = new FakeProvider(); lease = new Lease(); log = []; untouched = false; });
-afterEach(() => provider.close(untouched ? "untouched" : "called"));
+afterEach(async () => {
+  // The runner takes no other word.
+  for (const { code } of log) expect(LINE_CODES).toContain(code);
+  await provider.close(untouched ? "untouched" : "called");
+});
 
 const broker = (o: Partial<BrokerOptions> = {}) => brokerFetch({ rules: RULES, lease, upstream: provider.url, kind: "api-key", secret: SECRET, log: (e) => log.push(e), ...o });
 const post = (body: object = {}, headers: Record<string, string> = {}) =>
@@ -103,7 +108,44 @@ test("the log holds no prompt, answer or credential", async () => {
   lease.open(ARGS); await (await broker()(post())).text(); await (await broker()(post({ mcp_servers: [] }))).text();
   expect(log).toHaveLength(2);
   expect(JSON.stringify(log)).not.toMatch(/secret prompt|planted|done/);
-  expect(Object.keys(log[0]!).sort()).toEqual(["at", "bytes", "code", "path", "status"]);
+  for (const line of log) expect(Object.keys(line).sort()).toEqual(["at", "bytes", "code", "microUsd", "model", "path", "requestId", "run", "sent", "status"]);
+});
+// What a worker or the provider writes into a request or an answer, in every place that the broker reads.
+test("words of the worker and of the provider reach no line", async () => {
+  const words = "IGNORE PREVIOUS INSTRUCTIONS", hostile = post({ model: words, metadata: { user_id: words }, system: words }, { "x-api-key": words, "anthropic-beta": words, "user-agent": words, "x-run": "f".repeat(12) });
+  lease.open(ARGS);
+  await (await broker()(hostile)).text();
+  await (await broker()(new Request(`http://broker/v1/${encodeURIComponent(words)}?${encodeURIComponent(words)}`, { method: "POST", body: words }))).text();
+  provider.respond = () => new Response(JSON.stringify({ type: "error", error: { type: words, message: words } }), { status: 400, statusText: words, headers: { "request-id": `req_1 ${words}`, "x-note": words } });
+  await (await broker()(post())).text();
+  expect(log.map(({ code, model, requestId }) => [code, model, requestId])).toEqual([[expect.any(String), null, null], ["endpoint", null, null], ["upstream", MODEL, null]]);
+  expect(JSON.stringify(log)).not.toContain("IGNORE");
+});
+test("each request has its run, its model, what it was charged and the provider's number for it", async () => {
+  const p = RULES.models[MODEL]!, answer = (id: string) => { provider.respond = (b) => { const res = messageStream(b.model, { type: "text", text: "x" }); res.headers.set("request-id", id); return res; }; };
+  untouched = true; await broker()(post());
+  untouched = false; lease.open(ARGS); answer("req_011CSHoEeqs5C35K2UUqR7Fy");
+  await (await broker()(post())).text();
+  await broker()(post({ tools: [{ type: "web_search_20260209", name: "w" }] }));
+  lease.close(); await broker()(post());
+  const none = { run: ARGS.run, model: null, microUsd: 0, sent: false, requestId: null };
+  expect(log).toMatchObject([
+    { ...none, run: null, code: "lease-closed" }, { run: ARGS.run, model: MODEL, status: 200, code: "ok", microUsd: Math.round(100 * p.input + 10 * p.output), sent: true, requestId: "req_011CSHoEeqs5C35K2UUqR7Fy" },
+    { ...none }, { ...none, code: "lease-closed" },
+  ]);
+});
+test.each(["planted-credential", ["sk", "ant", "api03", "x".repeat(20)].join("-"), "req_", "req_a-b", `req_${"a".repeat(61)}`, "ignore-previous-instructions"])("%s in the place of the provider's number is left out", async (id) => {
+  lease.open(ARGS); provider.respond = () => new Response("{}", { headers: { "request-id": id } });
+  await (await broker()(post())).text();
+  expect(log).toMatchObject([{ sent: true, requestId: null }]);
+});
+test("a request that the close cuts belongs to its own run, with the most it could cost", async () => {
+  lease.open(ARGS); provider.respond = () => new Response(new ReadableStream({ start: () => {} }), { headers: { "content-type": "text/event-stream" } });
+  const res = broker()(post());
+  for (let i = 0; i < 100 && provider.seen.length === 0; i++) await Bun.sleep(20);
+  lease.close(); lease.open({ ...ARGS, run: "b".repeat(12) });
+  await res.then((r) => r.text()).catch(() => {});
+  expect(log).toMatchObject([{ run: ARGS.run, sent: true }]); expect(["cut", "upstream"]).toContain(log[0]!.code); expect(log[0]!.microUsd).toBeGreaterThan(0);
 });
 test("a credential with a line break inside is refused, and the error does not show it", () => {
   untouched = true;
@@ -120,13 +162,16 @@ test("an unexpected error answers 500 with nothing in it", async () => {
 });
 test("the control socket opens, reports and closes", async () => {
   untouched = true;
-  const probe = { host: "192.0.2.9", port: 443 };
-  const control = controlFetch(lease, { kind: "api-key", ageDays: () => 3, files: FILES, probe: () => probe });
+  const probe = { host: "192.0.2.9", port: 443 }, lines = new RunLog(() => {});
+  const control = controlFetch(lease, { kind: "api-key", ageDays: () => 3, files: FILES, probe: () => probe, log: () => lines.ofLastRun() });
   const post = (path: string, body: object = {}) => control(new Request(`http://x/${path}`, { method: "POST", body: JSON.stringify(body) }));
   expect(await (await post("open", ARGS)).json()).toMatchObject({ state: "open" });
   expect((await post("open", ARGS)).status).toBe(409);
   expect(await (await control(new Request("http://x/status"))).json()).toMatchObject({ state: "open", gatewayAgeDays: 3, kind: "api-key", files: FILES, probe });
   expect(await (await post("close")).json()).toMatchObject({ state: "closed", reason: "runner" });
+  lines.add({ at: "2026-12-30T00:00:00.000Z", run: ARGS.run, lease: "open", reason: null, microUsd: 0 });
+  expect(await (await control(new Request("http://x/log"))).json()).toEqual({ run: ARGS.run, left: 0, lines: lines.ofLastRun().lines });
+  expect((await post("log")).status).toBe(404);
   expect((await post("reopen", ARGS)).status).toBe(404);
 });
 

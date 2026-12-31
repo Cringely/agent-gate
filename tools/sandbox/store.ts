@@ -13,7 +13,8 @@ export interface RunRecord {
   id: string; task: string; state: RunState; code: Code; base: string; onto: string; branch: string;
   pr: number | null; tree: string | null; commit: string | null; startedAt: string;
   checkBefore: "pass" | "fail" | null; resetOk: boolean | null;
-  lease: { succeeded: number; refused: number; spentCents: number } | null;                  // kept by collect
+  leaseOpened: boolean;                                                                      // set by start right before its job, and it stays
+  lease: { succeeded: number; refused: number; spentCents: number } | null;                  // kept by collect, null when the broker no longer knew
   gate: { changed: number; added: number; diffBytes: number; paths: string[] } | null;       // kept by publish, paths without new files
 }
 export interface PullRecord { task: string; branch: string; base: string; head: string }
@@ -38,7 +39,7 @@ const isRun = object({
   state: oneOf(...RUN_STATES.filter((state) => state !== "none")),
   code: oneOf(...CODES), base: isCommit, onto: isCommit, branch: isBranch,
   pr: orNull((value) => isWhole(value) && value !== 0), tree: orNull(isCommit), commit: orNull(isCommit), startedAt: isUtcTime,
-  checkBefore: oneOf("pass", "fail", null), resetOk: oneOf(true, false, null),
+  checkBefore: oneOf("pass", "fail", null), resetOk: oneOf(true, false, null), leaseOpened: oneOf(true, false),
   lease: orNull(object({ succeeded: isWhole, refused: isWhole, spentCents: isWhole })),
   gate: orNull(object({ changed: isWhole, added: isWhole, diffBytes: isWhole, paths: (value) => Array.isArray(value) && value.every((path) => typeof path === "string") })),
 } satisfies Record<keyof RunRecord, Test>);
