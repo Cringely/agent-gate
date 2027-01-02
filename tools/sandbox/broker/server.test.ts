@@ -296,6 +296,42 @@ test("a client that leaves before the answer starts gives its place back and pay
   answered.resolve(new Response());
   await server.stop(true);
 });
+// An answer that begins, and then goes on for as long as its client stays.
+const begins = (usage: object) => () => new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: "message_start", message: { usage } })}\n\n`)) }), { headers: { "content-type": "text/event-stream" } });
+// What the client does when it leaves: before the answer starts, or once the first bytes have come.
+async function leave(fetch: ReturnType<typeof broker>, when: "before" | "after", body: object = {}): Promise<void> {
+  const client = new AbortController(), seen = provider.seen.length, answer = fetch(new Request(post(body), { signal: client.signal }));
+  if (when === "after") await (await answer).body!.getReader().read();
+  else for (let i = 0; i < 100 && provider.seen.length === seen; i++) await Bun.sleep(5);
+  client.abort(); await answer.catch(() => {});
+}
+test("a request cut after its input was seen is charged that input and all the output it could have", async () => {
+  lease.open({ ...ARGS, budgetUsd: 100 }); const p = RULES.models[MODEL]!;
+  provider.respond = begins({ input_tokens: 1000, cache_creation_input_tokens: 200_000, cache_read_input_tokens: null, output_tokens: 1 });
+  await leave(broker(), "after", { max_tokens: 100_000 });
+  expect(lease.status().spentMicroUsd).toBe(1000 * p.input + 200_000 * p.cacheWrite + 100_000 * p.output);
+});
+test("requests that the client leaves before any usage end the lease at the limit, also with good ones in between", async () => {
+  lease.open({ ...ARGS, budgetUsd: 100 }); const fetch = broker(), silent = () => new Response(new ReadableStream({ start: () => {} }), { headers: { "content-type": "text/event-stream" } });
+  for (let i = 0; i < 3; i++) {
+    expect(lease.status()).toMatchObject({ state: "open", errors: i });
+    provider.respond = silent; await leave(fetch, "before");
+    if (i === 2) break;
+    provider.respond = (b) => messageStream(b.model, { type: "text", text: "x" }); await (await fetch(post())).text();
+  }
+  expect(lease.status()).toMatchObject({ state: "closed", reason: "failures", succeeded: 2, errors: 3 });
+});
+test("requests left after the usage came, and those that fail at the provider, do not count toward that limit", async () => {
+  lease.open({ ...ARGS, budgetUsd: 100 }); const fetch = broker(), good = async () => { provider.respond = (b) => messageStream(b.model, { type: "text", text: "x" }); await (await fetch(post())).text(); };
+  const gone = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data(socket) { socket.end(); } } }), dead = broker({ upstream: `http://127.0.0.1:${gone.port}` });
+  for (let i = 0; i < 4; i++) {
+    provider.respond = begins({ input_tokens: 1, output_tokens: 1 }); await leave(fetch, "after"); await good();
+    provider.respond = () => new Response(": x\n\n", { headers: { "content-type": "text/event-stream" } }); await (await fetch(post())).text(); await good();
+    await dead(post()); await good();
+  }
+  expect(lease.status()).toMatchObject({ state: "open", succeeded: 12, errors: 12 });
+  gone.stop(true);
+});
 test("a client that had already left is not forwarded", async () => {
   untouched = true; lease.open(ARGS);
   await broker()(new Request(post(), { signal: AbortSignal.abort() }));
@@ -322,6 +358,42 @@ test("an answer that is not a stream is charged by its usage", async () => {
   await (await broker()(post({ stream: false }))).text();
   const p = RULES.models[MODEL]!;
   expect(lease.status()).toMatchObject({ succeeded: 1, spentMicroUsd: 1000 * p.input + 10 * p.output });
+});
+test.each<[string, unknown]>([
+  ["an empty object", {}], ["a list", [1, 2]], ["numbers as text", { input_tokens: "1", output_tokens: "1" }], ["other names", { input: 1, output: 1 }],
+  ["no output", { input_tokens: 1 }], ["no input", { output_tokens: 1 }], ["a negative number", { input_tokens: 1, output_tokens: -1 }], ["part of a token", { input_tokens: 1.5, output_tokens: 1 }],
+  ["a cached count as text", { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: "9" }],
+])("an answer whose usage is %s is charged at the most it could cost and is a failure", async (_name, usage) => {
+  lease.open(ARGS); provider.respond = () => Response.json({ type: "message", usage });
+  await (await broker()(post({ stream: false }))).text();
+  expect(lease.status()).toMatchObject({ succeeded: 0, errors: 1 }); expect(log).toMatchObject([{ status: 200, code: "cut" }]);
+  expect(lease.status().spentMicroUsd).toBeGreaterThanOrEqual(100 * RULES.models[MODEL]!.output);
+});
+test.each<[string, object, object]>([["ends without an output count", { input_tokens: 1, output_tokens: 1 }, {}], ["has no input count", {}, { output_tokens: 1 }]])("a stream that %s is a failure as well", async (_name, first, last) => {
+  lease.open(ARGS);
+  provider.respond = () => new Response([{ type: "message_start", message: { usage: first } }, { type: "message_delta", usage: last }].map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
+  await (await broker()(post())).text();
+  expect(lease.status()).toMatchObject({ succeeded: 0, errors: 1 }); expect(log).toMatchObject([{ code: "cut" }]);
+  expect(lease.status().spentMicroUsd).toBeGreaterThanOrEqual(100 * RULES.models[MODEL]!.output);
+});
+test.each(["099", "600", "999"])("the status %s of the provider, which no answer can carry, is a failure like another and frees its place", async (status) => {
+  untouched = true; lease.open({ ...ARGS, maxInFlight: 1 });
+  const odd = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data(socket) { socket.write(`HTTP/1.1 ${status} x\r\ncontent-length: 2\r\n\r\n{}`); } } });
+  const res = await broker({ upstream: `http://127.0.0.1:${odd.port}` })(post());
+  expect(res.status).toBe(502); expect(log).toMatchObject([{ status: 502, code: "upstream", sent: true, microUsd: 0 }]);
+  expect(lease.status()).toMatchObject({ state: "open", errors: 1, spentMicroUsd: 0 }); expect(typeof lease.admit("messages", 0)).toBe("object");
+  odd.stop(true);
+});
+test("a request whose Host header makes its address unreadable is refused with a line", async () => {
+  untouched = true; lease.open(ARGS);
+  const server = Bun.serve({ ...SERVER, hostname: "127.0.0.1", port: 0, fetch: broker() });
+  const said = Promise.withResolvers<string>();
+  const client = await Bun.connect({ hostname: "127.0.0.1", port: server.port!, socket: { data(_, chunk) { said.resolve(String(chunk)); } } });
+  client.write("POST /v1/messages?beta=true HTTP/1.1\r\nhost: a b\r\ncontent-length: 2\r\n\r\n{}");
+  expect(await said.promise).toStartWith(`HTTP/1.1 ${RULES.refusalStatus} `);
+  expect(log).toMatchObject([{ path: "other", code: "endpoint", sent: false }]); expect(JSON.stringify(log)).not.toContain("a b");
+  expect(lease.status().refused).toBe(1);
+  client.end(); await server.stop(true);
 });
 test("counting tokens is free and not a model call", async () => {
   lease.open(ARGS);
