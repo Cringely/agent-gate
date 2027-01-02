@@ -410,7 +410,11 @@ Claude Code 2.1.358 on Linux x64, 2026-12-29, a dummy credential, 18 runs, 34 re
 - **Payload:** neither the main agent nor a subagent sent a new field, header or beta value. Something in it looks up a name through DNS, and the lookup failed.
 - **Identifiers:** `metadata.user_id` holds a device id, a session id, an account id and the entry point. The account id is empty with a dummy.
 
-Not seen, because the scripted answers never cause them: thinking blocks sent back, images, documents, and a conversation long enough to be compacted. Every run used the default effort, `medium`.
+Not seen, because the scripted answers never cause them: images and documents. Every run used the default effort, `medium`.
+
+On 2027-01-02 every scenario ran again on all three models, also with the turn limit of 1 and with the payload. That made 39 runs and 72 requests. Each request went through `checkRequest` with its headers, and none was refused. Changed copies of the capture server, which are not in this repository, then answered with thinking blocks, calls that fail and several calls at once. Those 21 requests passed too.
+
+Another copy claimed a very long conversation, so that Claude Code compacted it. **The rules refuse the request that asks for the summary, on every model.** It carries a `cache_control` on a `tool_use` block, and for Opus and Sonnet also the beta value `fallback-credit-2026-06-01`. Neither is on the lists. With the broker's refusal in place Claude Code went on without a summary and tried again later. Each try counts in `refused` and as a failure of the lease, which the next request that works clears. What a run does once its conversation no longer fits the model was not tried. So keep tasks short enough not to get there.
 
 ## Credential test
 
@@ -424,7 +428,7 @@ A subscription token was not tried.
 
 ## Broker rules
 
-`broker/rules.ts` decides whether one request may go to the model provider, and `broker/rules.json` holds the lists it goes by. Anything not listed is refused. A listed field that should be a word, a text, a number or a yes or no is refused when it holds anything else, and a message needs its role and its content. Which words the provider takes there is left to the provider, except for the models and the types of blocks, tools and sources.
+`broker/rules.ts` decides whether one request may go to the model provider, and `broker/rules.json` holds the lists it goes by. Anything not listed is refused. Every listed field of a message, a block, a tool, a source or an inner object has to hold text, except `is_error`, which is yes or no, and those that `broker/rules.ts` names as holding an object or a list. Of the fields that hold text, only `user_id` and `effort` may be `null`. `stream` is yes or no, and `max_tokens` is a whole number up to the limit in `rules.json`. A message needs its role and its content. Which words the provider takes is left to the provider, except for the models and the types of blocks, tools and sources.
 
 The names come from `capture/shape.json`. `broker/rules.test.ts` lists the few that no capture could show and that were only read in the provider's docs. For a new Claude Code release, run the captures again, merge the shapes and let that test say what is missing. Never add a tool that the provider runs.
 
@@ -439,7 +443,7 @@ The worker holds its dummy in `ANTHROPIC_AUTH_TOKEN` for both kinds of credentia
 `broker/lease.ts` is one run's permission to use the model. The runner opens it with a time limit, a budget, a limit on requests at once and a limit on failures in a row. It sits in memory only, so a restart leaves it closed.
 
 - A request gets a ticket, and the most it could cost is held until the ticket is settled. While spent plus held has reached the budget, the next request is told to wait. The most it could cost is a guess by size, so when it is too low, all the requests running at once can pass the budget together.
-- A request that is cut after the provider's input count came is charged that input and all the output it was allowed. One that is cut earlier is charged the guess, and that is not corrected later. So the lease also counts the model requests that the worker left before any input count, and ends with `failures` when there are `maxFailures` of them. A request that worked does not set this count back. One that failed at the provider, or that the end of the lease cut, is not in it.
+- A request that is cut after the provider's input count came is charged that input and all the output it was allowed. One that is cut earlier is charged the guess, and that is not corrected later. So the lease also counts the model requests that the worker left before any input count, and ends with `failures` when there are `maxFailures` of them. A request that worked does not set this count back. One that failed at the provider, or that the end of the lease cut, is not in it. But a provider that stays silent until the client gives up does count, and so does an answer that only holds an error event and stays open until the client leaves. The broker sees the client leave in both cases and does not tell them from a worker that leaves on purpose. So an outage of that kind can end a lease.
 - An answer counts as worked only when its input and output counts are there as whole numbers. An answer with an error status is a failure and costs nothing. Any other answer without those counts is charged like one that was cut.
 - A lease that ends cuts its running requests. What they cost still counts.
 - Only a model request that worked sets the count of failures back to zero. A count of tokens, which is free, does not.

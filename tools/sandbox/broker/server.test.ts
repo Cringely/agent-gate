@@ -298,6 +298,8 @@ test("a client that leaves before the answer starts gives its place back and pay
 });
 // An answer that begins, and then goes on for as long as its client stays.
 const begins = (usage: object) => () => new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: "message_start", message: { usage } })}\n\n`)) }), { headers: { "content-type": "text/event-stream" } });
+// One that says an error, no count of anything, and then stays open.
+const fails = () => new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode('event: error\ndata: {"type":"error","error":{"type":"overloaded_error","message":"m"}}\n\n')) }), { headers: { "content-type": "text/event-stream" } });
 // What the client does when it leaves: before the answer starts, or once the first bytes have come.
 async function leave(fetch: ReturnType<typeof broker>, when: "before" | "after", body: object = {}): Promise<void> {
   const client = new AbortController(), seen = provider.seen.length, answer = fetch(new Request(post(body), { signal: client.signal }));
@@ -311,11 +313,11 @@ test("a request cut after its input was seen is charged that input and all the o
   await leave(broker(), "after", { max_tokens: 100_000 });
   expect(lease.status().spentMicroUsd).toBe(1000 * p.input + 200_000 * p.cacheWrite + 100_000 * p.output);
 });
-test("requests that the client leaves before any usage end the lease at the limit, also with good ones in between", async () => {
+test("requests that the client leaves before any usage end the lease at the limit, also when the provider was silent or said an error, and with good ones in between", async () => {
   lease.open({ ...ARGS, budgetUsd: 100 }); const fetch = broker(), silent = () => new Response(new ReadableStream({ start: () => {} }), { headers: { "content-type": "text/event-stream" } });
   for (let i = 0; i < 3; i++) {
     expect(lease.status()).toMatchObject({ state: "open", errors: i });
-    provider.respond = silent; await leave(fetch, "before");
+    provider.respond = i === 1 ? fails : silent; await leave(fetch, i === 1 ? "after" : "before");
     if (i === 2) break;
     provider.respond = (b) => messageStream(b.model, { type: "text", text: "x" }); await (await fetch(post())).text();
   }

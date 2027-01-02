@@ -150,6 +150,31 @@ test("what the provider's docs allow in these fields passes", () => {
   ]) expect(change(fill)).toBe("ok");
 });
 
+// Every field and every kind of value in the 93 requests of real Claude Code that were held against these rules, see "What the
+// capture showed" in the README. All values are made up.
+test("a request with the fields and the kinds of values that Claude Code sends passes", () => {
+  const ephemeral = { type: "ephemeral" };
+  const body = {
+    model: MODEL, max_tokens: 32000, stream: true, thinking: { type: "adaptive" }, output_config: { effort: "medium" }, metadata: { user_id: "u" },
+    system: [{ type: "text", text: "s" }, { type: "text", text: "s", cache_control: ephemeral }],
+    tools: [{ name: "Read", description: "d", input_schema: { type: "object", properties: { a: { type: "string" } }, required: ["a"], additionalProperties: false } }],
+    messages: [
+      { role: "user", content: [{ type: "text", text: "t" }, { type: "text", text: "t", cache_control: ephemeral }] },
+      { role: "system", content: "s" },
+      { role: "assistant", content: [
+        { type: "thinking", thinking: "t", signature: "s" }, { type: "redacted_thinking", data: "d" }, { type: "text", text: "t", citations: null },
+        { type: "tool_use", id: "a", name: "Read", input: { a: "x", b: 1, c: [null, true] } }, { type: "tool_use", id: "b", name: "Read", input: {} },
+      ] },
+      { role: "user", content: [
+        { type: "tool_result", tool_use_id: "a", content: "t", is_error: true },
+        { type: "tool_result", tool_use_id: "b", content: [{ type: "text", text: "t" }], is_error: false, cache_control: ephemeral },
+      ] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "c", content: [{ type: "text", text: "t" }] }] },
+    ],
+  };
+  expect(code(send(body, { headers: { ...Object.fromEntries(shape.headers.map((name) => [name, "v"])), "anthropic-beta": RULES.betas.join(",") } }))).toBe("ok");
+});
+
 // The tool's input as text, because JSON.stringify would write an escaped key plain.
 const input = (raw: string) => {
   const body = JSON.stringify({ ...good(), messages: [{ role: "user", content: [{ type: "tool_use", id: "t", name: "Write", input: "~" }] }] });
