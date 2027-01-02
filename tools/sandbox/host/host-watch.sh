@@ -340,7 +340,14 @@ END
 # after a first build that failed.
 timer_off() {
   local end=$((SECONDS + 700)) said=""
-  if [ ! -e "$units/sandbox-watch.timer" ] && ! watch_runs; then echo "OK there is no timer"; return; fi
+  # By the word as well, because systemctl ends with an error both for no timer and when it gives no answer.
+  if [ ! -e "$units/sandbox-watch.timer" ]; then
+    case "$(limited 20 systemctl is-active sandbox-watch.timer 2> /dev/null)" in
+      inactive | failed) echo "OK there is no timer"; return ;;
+      active) ;;
+      *) stop "the timer's file is gone, and systemd does not say whether the timer runs" ;;
+    esac
+  fi
   systemctl disable --quiet --now sandbox-watch.timer || stop "the timer did not stop"
   # One that found something wrong ends as "failed". Any other word, or none, does not show an end. Only the word counts here,
   # because systemctl says both of these with an exit code of its own that is not 0.

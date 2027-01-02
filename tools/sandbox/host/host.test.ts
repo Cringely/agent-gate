@@ -1280,10 +1280,14 @@ test.each([
 test("timer-off says no when the timer does not stop", () => {
   expect(play("host-watch.sh", "timer-off", `${WATCH}systemctl() { [ "$1" != disable ]; }`, TIMED)).toMatchObject({ code: 1, out: "", err: "STOP the timer did not stop\n" });
   // Its file is gone, and it runs all the same.
-  expect(play("host-watch.sh", "timer-off", `${WATCH}systemctl() { [ "$1" = is-active ]; }`, WATCH_FILES)).toMatchObject({ code: 1, out: "" });
+  expect(play("host-watch.sh", "timer-off", `${WATCH}systemctl() { [ "$1" = is-active ] && echo active; }`, WATCH_FILES)).toMatchObject({ code: 1, out: "", err: "STOP the timer did not stop\n" });
 });
 test("timer-off says OK when no timer was ever made, as after a first build that failed", () => {
-  expect(play("host-watch.sh", "timer-off", `${WATCH}systemctl() { return 1; }`, WATCH_FILES)).toMatchObject({ code: 0, err: "", out: "OK there is no timer\n" });
+  expect(play("host-watch.sh", "timer-off", `${WATCH}systemctl() { echo inactive; return 4; }`, WATCH_FILES)).toMatchObject({ code: 0, err: "", out: "OK there is no timer\n" });
+});
+test.each([["hangs", "hangs=systemctl"], ["fails without a word", "systemctl() { return 1; }"]])("timer-off does not say OK when the timer's file is gone and systemctl %s", (_what, setup) => {
+  const run = play("host-watch.sh", "timer-off", WATCH + setup, WATCH_FILES);
+  expect(run).toMatchObject({ code: 1, out: "", calls: [], err: "STOP the timer's file is gone, and systemd does not say whether the timer runs\n" });
 });
 // The check at each start. Proxmox runs start-check.sh with the machine's number and a phase, and a pre-start that fails ends the start.
 const hook = (id: string | undefined, phase: string, setup = "", files: Record<string, string> = WATCH_FILES) => play("host-watch.sh", `hook ${id} ${phase}`, WATCH + setup, files);
