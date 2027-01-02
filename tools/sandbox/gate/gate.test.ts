@@ -310,14 +310,14 @@ test("the gate stops when git left a file beside its index", () => {
   try { expect(() => gate(patch)).toThrow("git wrote a file"); } finally { rmSync(hook); }
   expect(gate(patch)).toBe("ok");
 });
-test("no git of the gate reads the settings of the user or of the machine", () => {
+test("no git of the gate reads the settings or the attributes of the user or of the machine", () => {
   // On Linux no such file would be found in a test, so this looks at what git is told. A hook gets git's own environment.
   const patch = patchOf([{ path: "docs/a.md", content: "two\n" }]);
   const hook = join(gitDir, "hooks", "post-index-change"), seen = join(dir, "seen.txt");
   mkdirSync(join(gitDir, "hooks"), { recursive: true });
-  writeFileSync(hook, `#!/bin/sh\necho "$GIT_CONFIG_NOSYSTEM $GIT_CONFIG_GLOBAL" >> '${seen.replaceAll("\\", "/")}'\n`, { mode: 0o755 });
+  writeFileSync(hook, `#!/bin/sh\necho "$GIT_CONFIG_NOSYSTEM $GIT_CONFIG_GLOBAL $GIT_ATTR_NOSYSTEM $(git config core.attributesFile)" >> '${seen.replaceAll("\\", "/")}'\n`, { mode: 0o755 });
   try { expect(gate(patch)).toBe("ok"); } finally { rmSync(hook); }
-  expect([...new Set(readFileSync(seen, "utf8").trim().split("\n"))]).toEqual(["1 /dev/null"]);
+  expect([...new Set(readFileSync(seen, "utf8").trim().split("\n"))]).toEqual(["1 /dev/null 1 /dev/null"]);
 });
 test("an executable file can be edited and stays executable", () => {
   const old = commit(base, [{ path: "docs/run.sh", content: "a\n", mode: "100755" }]);
@@ -380,16 +380,20 @@ test("git settings in the caller's environment do not reach the gate's git", () 
 });
 // This can only fail on Windows. Elsewhere HOME is not handed on to the gate's git, so it finds no user file either way.
 // The test of what git is told about these settings holds there as well.
-test("the user's git settings do not reach the gate's git", () => {
+test("the user's git settings and attributes do not reach the gate's git", () => {
   const home = join(dir, "home"), names = ["HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"], saved = names.map((n) => process.env[n]);
-  const patch = patchOf([{ path: "docs/a.md", content: "two\n" }]);
-  mkdirSync(home);
+  // git writes a line from above the change into the diff, and an attribute chooses which one. The size of the diff shows it.
+  const text = (end: string) => `def first():\n${"x\n".repeat(9)}${end}\n`;
+  const onto = commit(base, [{ path: "docs/a.md", content: text("one") }]), patch = patchOf([{ path: "docs/a.md", content: text("two") }], onto);
+  const usual = runGate(full({ onto, base: onto }), patch);
+  mkdirSync(join(home, ".config", "git"), { recursive: true });
   writeFileSync(join(home, ".gitconfig"), "[broken\n"); // Any git that reads this file stops.
+  writeFileSync(join(home, ".config", "git", "attributes"), "*.md diff=python\n");
   try {
     process.env.HOME = process.env.USERPROFILE = home;
     delete process.env.HOMEDRIVE;
     delete process.env.HOMEPATH;
-    expect(gate(patch)).toBe("ok");
+    expect(usual.ok).toBe(true); expect(runGate(full({ onto, base: onto }), patch)).toEqual(usual);
   } finally {
     names.forEach((n, j) => { if (saved[j] === undefined) delete process.env[n]; else process.env[n] = saved[j]; });
   }

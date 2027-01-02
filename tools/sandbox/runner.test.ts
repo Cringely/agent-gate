@@ -551,6 +551,15 @@ describe("the repository a run starts from", () => {
     expect(files).toEqual(listed);
     expect(listTar(tar, (_name, content) => expect(content.includes(CR)).toBe(false))).toEqual(listed);
   });
+  test("the user's own git attributes change nothing in it", async () => {
+    const home = folder(), names = ["HOME", "USERPROFILE", "XDG_CONFIG_HOME"], saved = names.map((name) => process.env[name]);
+    mkdirSync(join(home, "git")); writeFileSync(join(home, "git", "attributes"), `*.md eol=crlf${LF}test/** export-ignore${LF}`);
+    try {
+      for (const name of names) process.env[name] = home;
+      const { tar, files } = await openRepo(folder(), shared.dir).export(null);
+      expect(listTar(tar, (name, content) => expect(content.toString()).toBe(readFileSync(join(shared.dir, name), "utf8")))).toEqual(files);
+    } finally { names.forEach((name, n) => { if (saved[n] === undefined) delete process.env[name]; else process.env[name] = saved[n]; }); }
+  });
   test("a second export sees what was pushed since, and the branch's own commit", async () => {
     const { dir, head } = upstreamRepo(), state = folder();
     expect((await openRepo(state, dir).export(null)).onto).toBe(head);
