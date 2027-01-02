@@ -112,6 +112,44 @@ test.each([
   ["content sources nested past the limit", () => { let b: object = { type: "text", text: "t" }; for (let i = 0; i < 9; i++) b = { type: "document", source: { type: "content", content: [b] } }; return media(b); }, "block"],
 ])("%s is refused", (_name, run, expected) => expect(run()).toBe(expected));
 
+// Every field that holds a word, a text or a yes or no, with something else in it.
+const OBJECT = { type: "image", source: { type: "url", url: "https://example.test/a.png" } };
+const held = (b: object, field: string, value: unknown) => block({ ...b, [field]: value });
+const USE = { type: "tool_use", id: "t", name: "Read", input: {} }, RESULT = { type: "tool_result", tool_use_id: "t" };
+test.each<[string, (value: unknown) => string, string]>([
+  ["role", (v) => change((b) => { b.messages[0].role = v; }), "field"],
+  ["stream", (v) => change((b) => { b.stream = v; }), "field"],
+  ["thinking.type", (v) => change((b) => { b.thinking = { type: v }; }), "field"],
+  ["output_config.effort", (v) => change((b) => { b.output_config = { effort: v }; }), "field"],
+  ["metadata.user_id", (v) => change((b) => { b.metadata = { user_id: v }; }), "field"],
+  ["text", (v) => held({ type: "text" }, "text", v), "block"],
+  ["text in the system prompt", (v) => change((b) => { b.system[0].text = v; }), "block"],
+  ["cache_control.type", (v) => held({ type: "text", text: "t" }, "cache_control", { type: v }), "block"],
+  ["cache_control.ttl", (v) => held({ type: "text", text: "t" }, "cache_control", { type: "ephemeral", ttl: v }), "block"],
+  ["thinking", (v) => held({ type: "thinking", signature: "s" }, "thinking", v), "block"],
+  ["signature", (v) => held({ type: "thinking", thinking: "t" }, "signature", v), "block"],
+  ["redacted data", (v) => held({ type: "redacted_thinking" }, "data", v), "block"],
+  ["a tool call's id", (v) => held(USE, "id", v), "block"],
+  ["a tool call's name", (v) => held(USE, "name", v), "block"],
+  ["tool_use_id", (v) => held(RESULT, "tool_use_id", v), "block"],
+  ["is_error", (v) => held(RESULT, "is_error", v), "block"],
+  ["a tool's name", (v) => change((b) => { b.tools[0].name = v; }), "tool"],
+  ["a tool's description", (v) => change((b) => { b.tools[0].description = v; }), "tool"],
+  ["a source's data", (v) => media({ type: "image", source: { type: "base64", media_type: "image/png", data: v } }), "source"],
+  ["max_tokens of a count", (v) => code(send({ ...good(), max_tokens: v }, { path: "/v1/messages/count_tokens" })), "max-tokens"],
+])("%s is refused when it holds an object, a list or a value of another kind", (name, run, expected) => {
+  for (const value of [OBJECT, [OBJECT], name === "is_error" || name === "stream" ? "true" : true]) expect(run(value)).toBe(expected);
+});
+test.each(["role", "content"])("a message without %s is refused", (name) => expect(change((b) => { delete b.messages[0][name]; })).toBe("field"));
+test("what the provider's docs allow in these fields passes", () => {
+  for (const fill of [
+    (b: any) => { b.metadata = { user_id: null }; b.output_config = { effort: null }; },
+    (b: any) => { b.metadata = { user_id: "u" }; b.output_config = { effort: "medium" }; b.thinking = { type: "adaptive" }; b.stream = false; },
+    (b: any) => { b.system = "s"; b.messages[0].content = [{ type: "text", text: "t", cache_control: { type: "ephemeral", ttl: "1h" }, citations: null }, { type: "text", text: "t", cache_control: null }]; },
+    (b: any) => { b.messages[0].content = [{ ...RESULT, is_error: true, content: "t" }, { ...RESULT, is_error: false }]; },
+  ]) expect(change(fill)).toBe("ok");
+});
+
 // The tool's input as text, because JSON.stringify would write an escaped key plain.
 const input = (raw: string) => {
   const body = JSON.stringify({ ...good(), messages: [{ role: "user", content: [{ type: "tool_use", id: "t", name: "Write", input: "~" }] }] });

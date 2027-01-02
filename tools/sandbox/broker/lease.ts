@@ -35,6 +35,9 @@ export class Lease {
   // would take the counters below zero and so widen the budget.
   #running = new Set<Ticket>();
   #streak = 0;
+  // Requests that the client left before any usage was seen. They are charged by a guess, so only their number limits how
+  // far the guesses can be off together. A request that works does not set it back.
+  #left = 0;
   constructor(private readonly now: () => number = () => performance.now(), private readonly note: (line: Omit<LeaseLine, "at">) => void = () => {}) {}
 
   open(args: OpenArgs): LeaseStatus {
@@ -44,6 +47,7 @@ export class Lease {
     this.#last = { ...EMPTY, run: args.run, reason: null };
     this.#running = new Set();
     this.#streak = 0;
+    this.#left = 0;
     this.#say("open");
     return this.status();
   }
@@ -75,7 +79,7 @@ export class Lease {
     return ticket;
   }
 
-  settle(ticket: Ticket, microUsd: number, ok: boolean, serverTool = false): void {
+  settle(ticket: Ticket, microUsd: number, ok: boolean, serverTool = false, left = false): void {
     this.tick();
     if (!this.#running.delete(ticket)) return;
     this.#last.spentMicroUsd += cost(microUsd);
@@ -88,6 +92,7 @@ export class Lease {
         }
       } else {
         this.#last.errors++;
+        if (left && ticket.kind === "messages") this.#left++;
         this.#failed();
       }
       if (this.#open && this.#last.spentMicroUsd >= this.#open.budgetUsd * 1_000_000) this.#end("budget");
@@ -118,7 +123,7 @@ export class Lease {
   }
 
   #failed(): void {
-    if (this.#open && ++this.#streak >= this.#open.maxFailures) this.#end("failures");
+    if (this.#open && Math.max(++this.#streak, this.#left) >= this.#open.maxFailures) this.#end("failures");
   }
 
   #end(reason: CloseReason): void {

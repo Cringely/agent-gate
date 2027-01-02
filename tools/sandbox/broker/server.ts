@@ -41,13 +41,16 @@ function refuse(status: number, code: string): Response {
   return Response.json(body, { status, headers });
 }
 
+const COUNTS = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"];
 // Reads the usage numbers out of an answer as it passes by. The provider's numbers are running totals, so
-// the last one counts. complete is false until the final numbers have been seen.
+// the last one counts. complete is false until the final numbers have been seen. A count that is there and is no whole number
+// makes the whole usage unreadable, because as zero it would make the answer look cheap.
 class UsageMeter {
   #text = "";
   readonly #decoder = new TextDecoder();
   readonly #usage: Record<string, number> = {};
-  complete = false;
+  #final = false;
+  #unreadable = false;
   serverTool = false;
   constructor(private readonly streaming: boolean) {}
   push(chunk: Uint8Array): void {
@@ -60,32 +63,39 @@ class UsageMeter {
   end(): void {
     if (!this.streaming) this.#take(this.#text);
   }
-  microUsd(p: Price): number {
+  get inputSeen(): boolean { return !this.#unreadable && this.#usage.input_tokens !== undefined; }
+  get complete(): boolean { return this.#final && this.inputSeen; }
+  // leastOutput is for an answer that was cut, whose last count of output came before its end.
+  microUsd(p: Price, leastOutput = 0): number {
     const n = (name: string) => this.#usage[name] ?? 0;
-    return n("input_tokens") * p.input + n("cache_creation_input_tokens") * p.cacheWrite + n("cache_read_input_tokens") * p.cacheRead + n("output_tokens") * p.output;
+    return n("input_tokens") * p.input + n("cache_creation_input_tokens") * p.cacheWrite + n("cache_read_input_tokens") * p.cacheRead + Math.max(n("output_tokens"), leastOutput) * p.output;
   }
   #take(json: string): void {
     let event: any;
     try { event = JSON.parse(json); } catch { return; }
     const usage = event?.usage ?? event?.message?.usage;
     if (typeof usage !== "object" || usage === null) return;
-    for (const [name, value] of Object.entries(usage)) if (typeof value === "number") this.#usage[name] = value;
+    for (const name of COUNTS) {
+      const value = usage[name] ?? null;
+      if (Number.isSafeInteger(value) && value >= 0) this.#usage[name] = value; else if (value !== null) this.#unreadable = true;
+    }
     if (Object.values(usage.server_tool_use ?? {}).some((n) => typeof n === "number" && n > 0)) this.serverTool = true;
-    if (!this.streaming || event.type === "message_delta") this.complete = true;
+    if (!this.streaming || event.type === "message_delta") this.#final ||= Number.isSafeInteger(usage.output_tokens);
   }
 }
 
-// Passes the stream on unchanged. onEnd(false) means that the client went away or the stream broke.
-function tap(body: ReadableStream<Uint8Array>, onChunk: (c: Uint8Array) => void, onEnd: (whole: boolean) => void): ReadableStream<Uint8Array> {
+type End = "whole" | "left" | "broken";
+// Passes the stream on unchanged, and says whether it came whole, its client left or it broke.
+function tap(body: ReadableStream<Uint8Array>, onChunk: (c: Uint8Array) => void, onEnd: (end: End) => void): ReadableStream<Uint8Array> {
   const reader = body.getReader();
   return new ReadableStream({
     async pull(controller) {
       try {
         const { done, value } = await reader.read();
-        if (done) { onEnd(true); controller.close(); } else { onChunk(value); controller.enqueue(value); }
-      } catch (error) { onEnd(false); controller.error(error); }
+        if (done) { onEnd("whole"); controller.close(); } else { onChunk(value); controller.enqueue(value); }
+      } catch (error) { onEnd("broken"); controller.error(error); }
     },
-    async cancel(reason) { onEnd(false); await reader.cancel(reason); },
+    async cancel(reason) { onEnd("left"); await reader.cancel(reason); },
   });
 }
 
@@ -97,15 +107,17 @@ export function brokerFetch(o: BrokerOptions): (req: Request, server?: Timeouts)
   if (!/^[!-~]+$/.test(o.secret)) throw new Error("the credential is not one printable word");
   let reading = 0;
   return async (req, server) => {
-    const url = new URL(req.url);
-    const known = o.rules.endpoints.some((e) => e.path === url.pathname);
+    const url = URL.parse(req.url);
+    const path = o.rules.endpoints.find((e) => e.path === url?.pathname)?.path ?? "other";
     // A request that was turned away belongs to the run whose lease is open or was the last one.
     const log = (line: Pick<RequestLine, "status" | "code" | "bytes"> & Partial<RequestLine>) =>
-      o.log({ at: new Date().toISOString(), run: o.lease.status().run, path: known ? url.pathname : "other", model: null, microUsd: 0, sent: false, requestId: null, ...line });
+      o.log({ at: new Date().toISOString(), run: o.lease.status().run, path, model: null, microUsd: 0, sent: false, requestId: null, ...line });
     const deny = (status: number, code: RequestLine["code"], bytes: number, model: string | null = null) => { log({ status, code, bytes, model }); return refuse(status, code); };
 
     // Both before the body is read, so a hostile worker cannot fill the gateway's memory.
     if (o.lease.turnedAway()) return deny(o.rules.refusalStatus, "lease-closed", 0);
+    // Bun builds the address with the Host header, which a worker can fill with anything.
+    if (url === null) { o.lease.refused(); return deny(o.rules.refusalStatus, "endpoint", 0); }
     if (reading >= MAX_READING) return deny(429, "busy", 0);
     let body: Uint8Array;
     const late = Promise.withResolvers<null>();
@@ -151,20 +163,22 @@ export function brokerFetch(o: BrokerOptions): (req: Request, server?: Timeouts)
     let res: Response | null = null;
     let meter: UsageMeter | null = null;
     let settled = false;
-    const settle = (status: number, code: RequestLine["code"], cost: number, ok: boolean) => {
+    const settle = (status: number, code: RequestLine["code"], cost: number, ok: boolean, left = false) => {
       if (settled) return;
       settled = true;
       for (const signal of ends) signal.removeEventListener("abort", stop);
-      o.lease.settle(ticket, cost, ok, meter?.serverTool);
+      o.lease.settle(ticket, cost, ok, meter?.serverTool, left);
       const requestId = res?.headers.get("request-id") ?? "";
       log({ run: ticket.run, model: checked.model, status, code, bytes: body.length, microUsd: Math.round(priced(cost)), sent: true, requestId: REQUEST_ID.test(requestId) ? requestId : null });
     };
-    const finish = (whole: boolean) => {
+    const finish = (end: End) => {
       if (res !== null && !res.ok) return settle(res.status, "upstream", 0, false);
       meter?.end();
-      const complete = whole && (checked.kind === "count" || meter?.complete === true);
-      const seen = checked.kind === "count" ? 0 : (meter?.microUsd(price) ?? 0);
-      settle(res?.status ?? 502, complete ? "ok" : "cut", complete ? seen : Math.max(worst, seen), complete);
+      const status = res?.status ?? 502, usage = checked.kind === "count" ? null : meter;
+      if (end === "whole" && (checked.kind === "count" || usage?.complete)) return settle(status, "ok", usage?.microUsd(price) ?? 0, true);
+      // Once the input was seen, only the output is not known. Until then the guess stands for both.
+      if (usage?.inputSeen) return settle(status, "cut", usage.microUsd(price, checked.maxTokens), false);
+      settle(status, "cut", Math.max(worst, usage?.microUsd(price) ?? 0), false, end === "left");
     };
     // Settled here and not when the stream notices. The answer to the runner's close then holds this cost, and a client
     // that leaves before the first byte does not keep its place: Bun never reads or cancels an answer nobody waits for.
@@ -172,7 +186,7 @@ export function brokerFetch(o: BrokerOptions): (req: Request, server?: Timeouts)
     // AbortSignal.any was rejected for that reason: it kept every body.
     const cut = new AbortController();
     const ends = [ticket.signal, req.signal];
-    const stop = () => { finish(false); cut.abort(); };
+    const stop = () => { finish(req.signal.aborted ? "left" : "broken"); cut.abort(); };
     for (const signal of ends) signal.addEventListener("abort", stop);
     if (req.signal.aborted) stop();
 
@@ -185,13 +199,15 @@ export function brokerFetch(o: BrokerOptions): (req: Request, server?: Timeouts)
       settle(502, "upstream", worst, false);
       return refuse(502, "upstream");
     }
+    // new Response throws for these, and the request would keep its place until the lease ends.
+    if (res.status < 200 || res.status > 599) { settle(502, "upstream", 0, false); return refuse(502, "upstream"); }
     if (res.status >= 300 && res.status < 400) { settle(502, "redirect", 0, false); return refuse(502, "redirect"); }
 
     const usage = new UsageMeter((res.headers.get("content-type") ?? "").startsWith("text/event-stream"));
     meter = usage;
     const out = new Headers();
     for (const [name, value] of res.headers) if (RESPONSE_HEADERS.includes(name) || name.startsWith("anthropic-ratelimit-")) out.set(name, value);
-    if (res.body === null) { finish(true); return new Response(null, { status: res.status, headers: out }); }
+    if (res.body === null) { finish("whole"); return new Response(null, { status: res.status, headers: out }); }
     return new Response(tap(res.body, (c) => usage.push(c), finish), { status: res.status, headers: out });
   };
 }

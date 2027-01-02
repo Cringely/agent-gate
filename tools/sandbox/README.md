@@ -344,7 +344,7 @@ Never write a token into `secretCommand` itself, because it would then lie in th
 - The runner's SSH key, the saved login to the password manager and the GitHub token are open to every program that runs as the operator. The patch gate, the hooks and the publish tool run as that user as well, and nothing stops code in them from reading what is stored.
 - The hooks of the pinned clone hold the GitHub token during a push. The sandbox cannot change them, but any other merged change to `core/claude/hooks` in agent-harness-core can, once the clone has moved to it.
 - The GitHub token can do more than this job needs, and the Proxmox token has no end date.
-- A run can pass its budget. A request is let in while what was spent and what the running requests are expected to cost is below the budget, and that expectation goes by the size of a request. All requests that run at that moment, up to `maxInFlight`, can add to the excess, and how much they add depends on how good the estimate is. Nobody has compared it with a real bill. After that only the provider's monthly limit on the workspace holds.
+- A run can pass its budget. A request is let in while what was spent and what the running requests are expected to cost is below the budget, and that expectation goes by the size of a request. So the requests that run when the lease ends can add to the excess, and so can those that the worker left before any usage came, because they stay charged at that estimate. Together these are fewer than `maxInFlight` and `maxFailures` added up, whatever the budget is. How much each one adds depends on how good the estimate is, and nobody has compared it with a real bill. Nobody knows either whether the provider bills a request whose client left. A request that fails at the provider or on the way to it without an error status is charged at the estimate too and is not in that number, because the worker is not expected to be able to cause that. After that only the provider's monthly limit on the workspace holds.
 - The text of an error from the provider reaches the worker unchanged. If one names the account, it can end up in a patch. Nobody has looked at a real one for that.
 - Whatever a run is given may become public. The branch is pushed before anybody reviews it, so a task may hold nothing private.
 - A harmful change can pass the reviewer, be merged and run on the workstation later. The operator orders the merge of owned paths, but an agent that holds the operator's token can get around that.
@@ -424,7 +424,7 @@ A subscription token was not tried.
 
 ## Broker rules
 
-`broker/rules.ts` decides whether one request may go to the model provider, and `broker/rules.json` holds the lists it goes by. Anything not listed is refused.
+`broker/rules.ts` decides whether one request may go to the model provider, and `broker/rules.json` holds the lists it goes by. Anything not listed is refused. A listed field that should be a word, a text, a number or a yes or no is refused when it holds anything else, and a message needs its role and its content. Which words the provider takes there is left to the provider, except for the models and the types of blocks, tools and sources.
 
 The names come from `capture/shape.json`. `broker/rules.test.ts` lists the few that no capture could show and that were only read in the provider's docs. For a new Claude Code release, run the captures again, merge the shapes and let that test say what is missing. Never add a tool that the provider runs.
 
@@ -439,6 +439,8 @@ The worker holds its dummy in `ANTHROPIC_AUTH_TOKEN` for both kinds of credentia
 `broker/lease.ts` is one run's permission to use the model. The runner opens it with a time limit, a budget, a limit on requests at once and a limit on failures in a row. It sits in memory only, so a restart leaves it closed.
 
 - A request gets a ticket, and the most it could cost is held until the ticket is settled. While spent plus held has reached the budget, the next request is told to wait. The most it could cost is a guess by size, so when it is too low, all the requests running at once can pass the budget together.
+- A request that is cut after the provider's input count came is charged that input and all the output it was allowed. One that is cut earlier is charged the guess, and that is not corrected later. So the lease also counts the model requests that the worker left before any input count, and ends with `failures` when there are `maxFailures` of them. A request that worked does not set this count back. One that failed at the provider, or that the end of the lease cut, is not in it.
+- An answer counts as worked only when its input and output counts are there as whole numbers. Any other is charged like one that was cut.
 - A lease that ends cuts its running requests. What they cost still counts.
 - Only a model request that worked sets the count of failures back to zero. A count of tokens, which is free, does not.
 - `cutOff` in the status says that work was still going on or still wanted when the lease ended.

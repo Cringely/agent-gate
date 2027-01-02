@@ -679,3 +679,21 @@ The design is `docs/superpowers/specs/2026-12-22-agent-sandbox-design.md` in age
 - Choice: this comes before the last step of the rebuild and not after it, because `status` refuses while `store.lock` is there, and the tests that follow start a run.
 - Rejected: moving the store away, because that also forgets the count of failed runs and the pull requests.
 - Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2027-01-01: the cost of a request that was cut (agent-harness-core #236)
+
+- Choice: a model request that the client left before any input count came adds to a second count in the lease. When that count reaches `maxFailures`, the lease ends with `failures`. A request that worked does not set it back.
+- Why: such a request stays charged at a guess by size. A worker could leave one, send a small good one to clear its failures, and start over. With a guess that is too low by some factor, the spend could pass the whole budget by that factor. What a run can spend beyond its budget now depends on a fixed number of requests and does not grow with the budget.
+- Choice: after an input count has come, a cut request is charged that input and all the output it was allowed. Before, it was the larger of the guess and the usage seen, and that can be less than the two parts together.
+- Choice: a request that failed at the provider or on the way to it does not add to the second count, because an outage there is not the worker's doing. One that the end of the lease cut does not either.
+- Rejected: a guess of one token for each byte, because one honest cut of a large request would use up most of a usual budget.
+- Measured: with a stand-in that bills one token for each byte, one tiny good request between the rounds, a budget of 100 dollars, ten failures and four requests at once, the lease ended after 12 requests that were left before any usage.
+- Accepted: a run whose client gives up on that many requests over its whole length ends early, also when it did nothing wrong.
+- Not proven: how the guess compares with a real bill, and whether the provider bills a request whose client left.
+- Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2027-01-01: fields with one plain value hold nothing else (agent-harness-core #236)
+
+- Choice: every listed field of a message, a block, a tool, a source or an inner object has to hold text, except `is_error`, which is yes or no, and those that `tools/sandbox/broker/rules.ts` names as holding an object or a list. So a name that is added to the lists later is strict until somebody says otherwise. `null` passes only where the provider's docs allow it, in `user_id` and `effort`.
+- Rejected: a list of the allowed words for `role`, `effort`, `ttl` and the type of `thinking`. A new word from Claude Code would then end a run, and the provider checks the words itself.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
