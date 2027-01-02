@@ -28,6 +28,11 @@ test("the runner's git reads no settings of the machine or the user", () => {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+// A test may not write the machine's file of attributes, so git is asked whether it would read one.
+test("the runner's git reads no attributes of the machine", () => {
+  const read = (env: Record<string, string>) => Bun.spawnSync(["git", "var", "GIT_ATTR_SYSTEM"], { env: childEnv(process.env, env), stdout: "pipe", stderr: "pipe" }).stdout.toString().trim();
+  expect(read({})).not.toBe(""); expect(read(OWN_GIT)).toBe("");
+});
 
 // What keeps the tests off the real GitHub when a refusal is missing. The runner's own git runs here, with the settings it always has.
 test.each([["ssh", "git@github.com:Cringely/agent-harness-core.git", "a test may not reach a real host"], ["https", "https://github.com/Cringely/agent-harness-core.git", "127.0.0.1"]])("a test's clone reaches no github.com over %s", async (_name, address, words) => {

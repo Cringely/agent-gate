@@ -697,3 +697,13 @@ The design is `docs/superpowers/specs/2026-12-22-agent-sandbox-design.md` in age
 - Choice: every listed field of a message, a block, a tool, a source or an inner object has to hold text, except `is_error`, which is yes or no, and those that `tools/sandbox/broker/rules.ts` names as holding an object or a list. So a name that is added to the lists later is strict until somebody says otherwise. `null` passes only where the provider's docs allow it, in `user_id` and `effort`.
 - Rejected: a list of the allowed words for `role`, `effort`, `ttl` and the type of `thinking`. A new word from Claude Code would then end a run, and the provider checks the words itself.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2027-01-01: git attributes of the workstation, and a file that moves under a run (agent-harness-core #236)
+
+- Choice: the `git archive` for the worker and every git of the gate get an empty file of attributes for the user and none of the machine. git reads both without any settings file. In a test, two lines in the user's file gave the worker one file with Windows line ends and left another one out. A third line changed the size that the gate measures.
+- Rejected: the same for the checks before the push, because the hooks read whole blobs and lists of names, which no attribute changes. The look at the runner's own checkout and at the pinned clone keeps the user's attributes, because those also wrote the files there.
+- Choice: the README says that a move into a refused folder on the default branch needs a look at open runs and sandbox pull requests first. In a trial, git's merge put an edit of the old path into the moved file.
+- Rejected: a trial merge with the default branch before the push. It does not see a move that comes between the push and the merge.
+- Choice: `publish` also looks for a `.netrc` or `_netrc` in the folder that `HOMEDRIVE` and `HOMEPATH` name. In a trial without `HOME`, Git for Windows took that folder before the user's own.
+- Rejected: a `HOME` of the runner's choosing for the push, because it changes what the `pre-push` hook gets, and the look for the file has to stay anyway.
+- Drafted by: worker agent. Decided by: coordinator for the README and the folder, worker agent within the coordinator's brief for the rest, as reversible defaults the operator may overturn.
