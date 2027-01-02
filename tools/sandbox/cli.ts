@@ -137,7 +137,9 @@ export function openPublishTools(config: SandboxConfig, borrowed: Borrowed, note
     toolState: () => toolState(toolClone, childEnv(process.env), note),
     async goesToGitHub() {
       // git's curl takes a login from here before it asks the helper, so the push would come from another account.
-      if ([homedir(), process.env.HOME ?? ""].some((home) => home !== "" && [".netrc", "_netrc"].some((name) => existsSync(join(home, name))))) {
+      // Without HOME, Git for Windows takes the folder that HOMEDRIVE and HOMEPATH name before the user's own.
+      const { HOME = "", HOMEDRIVE, HOMEPATH } = process.env;
+      if ([homedir(), HOME, HOMEDRIVE && HOMEPATH ? HOMEDRIVE + HOMEPATH : ""].some((home) => home !== "" && [".netrc", "_netrc"].some((name) => existsSync(join(home, name))))) {
         note("a .netrc or _netrc in the home folder would log the push in");
         return false;
       }

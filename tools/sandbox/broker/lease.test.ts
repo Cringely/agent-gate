@@ -66,6 +66,22 @@ test("counting tokens does not set the failures back to zero, and a count that f
   expect(lease.status().state).toBe("open");
   count(false); expect(lease.status()).toMatchObject({ state: "closed", reason: "failures", refused: 1, errors: 2 });
 });
+test("model requests that the client left unseen end the lease at the limit, whatever works in between", () => {
+  const { lease } = make(); lease.open(ARGS);
+  const leave = () => lease.settle(ticket(lease), 1, false, false, true), works = () => lease.settle(ticket(lease), 1, true);
+  leave(); works(); leave(); works(); works();
+  expect(lease.status()).toMatchObject({ state: "open", errors: 2, succeeded: 3 });
+  leave(); expect(lease.status()).toMatchObject({ state: "closed", reason: "failures", errors: 3 });
+  lease.open(ARGS); leave(); expect(lease.status().state).toBe("open");
+});
+test("a count of tokens that the client left is no such request, because it is free", () => {
+  const { lease } = make(); lease.open(ARGS);
+  for (let i = 0; i < 4; i++) {
+    const t = lease.admit("count", 0); if (typeof t === "string") throw new Error(t);
+    lease.settle(t, 0, false, false, true); lease.settle(ticket(lease), 1, true);
+  }
+  expect(lease.status()).toMatchObject({ state: "open", errors: 4 });
+});
 test("close ends it, and a second close keeps the first reason", () => {
   const { lease } = make(); lease.open({ ...ARGS, maxFailures: 1 }); lease.refused();
   expect(lease.close()).toMatchObject({ state: "closed", reason: "failures", run: ARGS.run });

@@ -22,9 +22,17 @@ const MAX_DEPTH = 5;
 // one the pattern gives up on a string of some million digits and finds nothing behind it.
 const NUMBER_KEY = /"(?:\d|\\u003\d){1,10}"\s*:/;
 
-const only = (value: Record<string, unknown>, names: readonly string[]) => Object.keys(value).every((key) => names.includes(key));
-// An object that sits inside a request, a block or a tool may hold only the names the capture saw there. A tool's
-// input and input_schema are the tool's own data and are not looked into, and neither are citations and caller.
+// The fields that may hold an object or a list. A tool's input and input_schema are the tool's own data and are not looked
+// into, and neither are citations and caller. The others have a check of their own below.
+const NESTED = ["input", "input_schema", "citations", "caller", "content", "source", "cache_control"];
+// Of the rest, those that the provider's docs also allow to be null.
+const NULLABLE = ["user_id", "effort"];
+const plain = (name: string, value: unknown) =>
+  name === "is_error" ? typeof value === "boolean" : typeof value === "string" || (value === null && NULLABLE.includes(name));
+// A name that is new on the lists counts as a word or a text until it is named above.
+const only = (value: Record<string, unknown>, names: readonly string[]) =>
+  Object.keys(value).every((key) => names.includes(key) && (NESTED.includes(key) || plain(key, value[key])));
+// An object that sits inside a request, a block or a tool may hold only the names the capture saw there.
 const innerFine = (value: unknown, name: string, rules: Rules) =>
   value === undefined || value === null || (isRecord(value) && only(value, rules.inner[name]!));
 
@@ -80,15 +88,16 @@ export function checkRequest(req: Incoming, rules: Rules = RULES): Checked {
     return no("json");
   }
   const fields = body;
-  if (!only(fields, rules.bodyFields) || !Object.keys(rules.inner).every((name) => innerFine(fields[name], name, rules))) return no("field");
+  if (!Object.keys(fields).every((name) => rules.bodyFields.includes(name)) || !Object.keys(rules.inner).every((name) => innerFine(fields[name], name, rules))) return no("field");
+  if (fields.stream !== undefined && typeof fields.stream !== "boolean") return no("field");
   if (typeof body.model !== "string" || !Object.hasOwn(rules.models, body.model)) return no("model");
-  const maxTokens = endpoint.kind === "count" ? 0 : body.max_tokens;
+  const maxTokens = body.max_tokens === undefined && endpoint.kind === "count" ? 0 : body.max_tokens;
   if (!Number.isSafeInteger(maxTokens) || (maxTokens as number) < 0 || (maxTokens as number) > rules.maxTokens) return no("max-tokens");
   const tools = toolsProblem(body.tools, rules);
   if (tools !== null) return no(tools);
   if (!Array.isArray(body.messages)) return no("field");
   for (const message of body.messages) {
-    if (!isRecord(message) || !only(message, rules.messageFields)) return no("field");
+    if (!isRecord(message) || !only(message, rules.messageFields) || message.role === undefined || message.content === undefined) return no("field");
     const problem = blocksProblem(message.content, rules, 1);
     if (problem !== null) return no(problem);
   }

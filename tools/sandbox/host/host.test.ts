@@ -167,11 +167,13 @@ test.each([["build-gateway.fw", VALUES.GATEWAY_HOME_IP], ["build-worker.fw", VAL
 });
 
 // The host's own rule.
-test("the host drops what comes from the sandbox bridge and from the firewall bridge of each card", () => {
+test("the host drops what comes from the sandbox bridge, from each card and from its firewall bridge, ARP too", () => {
   const nft = rows(FILES["sandbox-host.nft"]!), w = VALUES.WORKER_ID, g = VALUES.GATEWAY_ID, b = VALUES.SBX_BRIDGE;
-  expect(nft.slice(0, 3)).toEqual(["table inet sandbox_host", "delete table inet sandbox_host", "table inet sandbox_host {"]);
-  expect(nft.slice(nft.indexOf("chain input {"), nft.indexOf("chain forward {"))).toEqual(["chain input {", "type filter hook input priority -300; policy accept;",
-    `iifname { "${b}", "fwbr${w}i0", "fwbr${g}i0", "fwbr${g}i1" } counter drop`, "}"]);
+  expect(nft.slice(0, 5)).toEqual(["table inet sandbox_host", "delete table inet sandbox_host", "table arp sandbox_host", "delete table arp sandbox_host", "table inet sandbox_host {"]);
+  const input = ["chain input {", "type filter hook input priority -300; policy accept;",
+    `iifname { "${b}", "fwbr${w}i0", "fwbr${g}i0", "fwbr${g}i1", "tap${w}i0", "tap${g}i0", "tap${g}i1" } counter drop`, "}"];
+  expect(nft.slice(nft.indexOf("chain input {"), nft.indexOf("chain forward {"))).toEqual(input);
+  expect(nft.slice(nft.indexOf("table arp sandbox_host {"))).toEqual(["table arp sandbox_host {", ...input, "}"]);
   expect(nft.slice(nft.indexOf("chain forward {"), nft.indexOf("chain forward {") + 11)).toEqual(["chain forward {", "type filter hook forward priority -300; policy accept;",
     `iifname "${b}" oifname != "${b}" counter drop`, `oifname "${b}" iifname != "${b}" counter drop`,
     // What a machine sends to the hardware address of its own firewall bridge, which the host would route.
@@ -354,7 +356,11 @@ test("preflight also runs from stdin, and stops where there is no Proxmox", () =
 const NET = `
 net="$at/net" ipv4="$at/ipv4" ipv6="$at/ipv6" stanza="$at/interfaces.d/sandbox" rules="$at/nftables.d/sandbox-host.nft"
 ${log("systemd-run", "ifup", "ifdown", "nft", "ip")}
-up() { mkdir -p "$net/$SBX_BRIDGE/brif" "$ipv4/$SBX_BRIDGE" "$ipv6/$SBX_BRIDGE"; echo 1 > "$ipv6/$SBX_BRIDGE/disable_ipv6"; echo 8 > "$ipv4/$SBX_BRIDGE/arp_ignore"; }
+up() {
+  mkdir -p "$net/$SBX_BRIDGE/brif" "$net/$SBX_BRIDGE/bridge" "$ipv4/$SBX_BRIDGE" "$ipv6/$SBX_BRIDGE"
+  echo 1 > "$ipv6/$SBX_BRIDGE/disable_ipv6"; echo 8 > "$ipv4/$SBX_BRIDGE/arp_ignore"; echo 0 > "$net/$SBX_BRIDGE/bridge/ageing_time"
+}
+eval "$(declare -f up | sed '1s/up/all_up/')"
 ifup() { echo "ifup $*" >> "$at/calls"; [ "$1" = -s ] || up; }
 ifdown() { echo "ifdown $*" >> "$at/calls"; rm -rf "$net/$1"; }
 `;
@@ -370,10 +376,11 @@ test("net-up arms its undo first, checks both files and brings up only the new b
     `ifup -s ${BRIDGE}`,
     `ifup ${BRIDGE}`,
     "nft list table inet sandbox_host",
+    "nft list table arp sandbox_host",
     `ip -o address show dev ${BRIDGE}`,
   ]);
   expect(run.text("nftables.d/sandbox-host.nft")).toBe(FILES["sandbox-host.nft"]!);
-  expect(rows(run.text("interfaces.d/sandbox"))).toEqual([`auto ${BRIDGE}`, `iface ${BRIDGE} inet manual`, "bridge-ports none", "bridge-stp off", "bridge-fd 0",
+  expect(rows(run.text("interfaces.d/sandbox"))).toEqual([`auto ${BRIDGE}`, `iface ${BRIDGE} inet manual`, "bridge-ports none", "bridge-stp off", "bridge-fd 0", "bridge-ageing 0",
     "pre-up /usr/sbin/nft -f /etc/nftables.d/sandbox-host.nft", `post-up /sbin/sysctl -q -w net.ipv6.conf.${BRIDGE}.disable_ipv6=1`,
     `post-up /sbin/sysctl -q -w net.ipv4.conf.${BRIDGE}.arp_ignore=8`]);
 });
@@ -404,19 +411,22 @@ test("net-up says so when the bridge does not come up", () => {
 });
 test.each([
   ["the rules are not loaded", `nft() { [ "$1" = -c ]; }`],
+  ["the rules on ARP are not loaded", `nft() { [ "$3" != arp ]; }`],
   ["the bridge has an address", `ip() { echo '3: x inet 192.0.2.1/24'; }`],
   ["the addresses cannot be read", "ip() { return 1; }"],
-  ["IPv6 is still on", `up() { mkdir -p "$net/$SBX_BRIDGE" "$ipv4/$SBX_BRIDGE" "$ipv6/$SBX_BRIDGE"; echo 0 > "$ipv6/$SBX_BRIDGE/disable_ipv6"; echo 8 > "$ipv4/$SBX_BRIDGE/arp_ignore"; }`],
-  ["the host would answer ARP", `up() { mkdir -p "$net/$SBX_BRIDGE" "$ipv4/$SBX_BRIDGE" "$ipv6/$SBX_BRIDGE"; echo 1 > "$ipv6/$SBX_BRIDGE/disable_ipv6"; echo 0 > "$ipv4/$SBX_BRIDGE/arp_ignore"; }`],
+  ["IPv6 is still on", `up() { all_up; echo 0 > "$ipv6/$SBX_BRIDGE/disable_ipv6"; }`],
+  ["the host would answer ARP", `up() { all_up; echo 0 > "$ipv4/$SBX_BRIDGE/arp_ignore"; }`],
+  ["it still learns who sends", `up() { all_up; echo 30000 > "$net/$SBX_BRIDGE/bridge/ageing_time"; }`],
 ])("net-up reports a bridge that came up although %s", (_what, setup) => {
   expect(play("net-up.sh", "", NET + setup, NET_FILES)).toMatchObject({ code: 1, out: "" });
 });
+const TABLES_GO = ["inet", "arp"].flatMap((family) => [`nft list table ${family} sandbox_host`, `nft delete table ${family} sandbox_host`]);
 const UP = { ...NET_FILES, "interfaces.d/sandbox": `iface ${BRIDGE} inet manual\n`, "nftables.d/sandbox-host.nft": "x", [`net/${BRIDGE}/address`]: "" };
 test("net-down takes away the bridge, then its files and the table, and nothing else", () => {
   const run = play("net-down.sh", "", NET, UP);
   expect(run).toMatchObject({ code: 0, err: "" });
   quiet(run.out);
-  expect(run.calls).toEqual([`ifdown ${BRIDGE}`, "nft list table inet sandbox_host", "nft delete table inet sandbox_host"]);
+  expect(run.calls).toEqual([`ifdown ${BRIDGE}`, ...TABLES_GO]);
   expect(run.has("interfaces.d/sandbox") || run.has("nftables.d/sandbox-host.nft") || run.has(`net/${BRIDGE}`)).toBe(false);
   expect(run.has("interfaces.d/other") && run.has("nftables.d/other")).toBe(true);
 });
@@ -439,7 +449,7 @@ test.each([
 });
 test("net-down goes by the bridge that was made, also from a folder that names another one", () => {
   const other = { ...VALUES, SBX_BRIDGE: "vmbr8" };
-  expect(play("net-down.sh", "", NET, UP, other)).toMatchObject({ code: 0, calls: [`ifdown ${BRIDGE}`, "nft list table inet sandbox_host", "nft delete table inet sandbox_host"] });
+  expect(play("net-down.sh", "", NET, UP, other)).toMatchObject({ code: 0, calls: [`ifdown ${BRIDGE}`, ...TABLES_GO] });
   const run = play("net-down.sh", "", NET, { ...UP, [`net/${BRIDGE}/brif/fwpr902p0`]: "" }, other);
   expect(run).toMatchObject({ code: 1, out: "", calls: [] });
   expect(run.has("nftables.d/sandbox-host.nft")).toBe(true);
@@ -459,10 +469,11 @@ test.each([
   ["a rules file that names no bridge", NO_TABLE, { "nftables.d/sandbox-host.nft": "x" }],
   ["a rules file that names two", NO_TABLE, { "nftables.d/sandbox-host.nft": FILES["sandbox-host.nft"]! + FILES["sandbox-host.nft"]!.replaceAll(BRIDGE!, "vmbr8") }],
   ["loaded rules and no file", "", {}],
+  ["loaded rules on ARP and no file", `nft() { echo "nft $*" >> "$at/calls"; [ "$3" = arp ]; }`, {}],
 ])("net-down leaves %s alone, because it cannot tell which bridge they are for", (_what, setup, files) => {
   const run = play("net-down.sh", "", NET + setup, { ...NET_FILES, ...files });
   expect(run).toMatchObject({ code: 1, out: "", err: expect.stringContaining("which bridge") });
-  expect(run.calls).not.toContain("nft delete table inet sandbox_host");
+  expect(run.calls.filter((c) => c.startsWith("nft delete"))).toEqual([]);
   expect(run.has("nftables.d/sandbox-host.nft")).toBe("nftables.d/sandbox-host.nft" in files);
 });
 test("net-down goes by the folder's name when no file and no rules are left", () => {
@@ -478,12 +489,19 @@ test("net-down clears what a stopped net-up left when there is no bridge", () =>
 
 // vm-build.sh and vm-finish.sh. The image is a small file whose hash the test puts in pins.env.
 const IMAGE = "an image";
-// The host's rule as nft 1.0.9 lists it with -s and -y: with tabs, an empty line and the four names in an order of its own.
-const listed = (rules: string) => rules.split("\n").slice(2).join("\n").replaceAll("    ", "\t").replace("\tchain forward", "\n\tchain forward")
-  .replace(/\{ (".*") \}/, (_, names: string) => `{ ${names.split(", ").reverse().join(", ")} }`);
+// The host's rule as nft 1.0.9 lists it with -s and -y: with tabs, an empty line and the names in an order of its own.
+const listed = (rules: string) => rules.split("\n").slice(4).join("\n").replaceAll("    ", "\t").replace("\tchain forward", "\n\tchain forward")
+  .replace(/\{ (".*") \}/g, (_, names: string) => `{ ${names.split(", ").reverse().join(", ")} }`);
 const NFT = FILES["sandbox-host.nft"]!;
 const HOST_RULE = { table: listed(NFT), "nftables.d/sandbox-host.nft": NFT };
-const LOADED = `timeout() { echo "$2" >> "$at/bounded"; shift; "$@"; }\nrules="$at/nftables.d/sandbox-host.nft"\nnft() { [ "$*" = "-s -y list table inet sandbox_host" ] && cat "$at/table"; }`;
+// A command that hangs is one that $hangs names, by its name alone or with the end of its arguments.
+const LOADED = `hangs=""; timeout() {
+  [ "$1" != -k ] || shift 2; shift; echo "$1" >> "$at/bounded"
+  [ -z "$hangs" ] || [[ "$1" != $hangs && "$*" != $hangs ]] || { echo hung >> "$at/hung"; return 124; }
+  "$@"
+}
+mailed="$at/mailed" rules="$at/nftables.d/sandbox-host.nft"
+nft() { case "$*" in "-s -y list table inet sandbox_host" | "-s -y list table arp sandbox_host") sed -n "/^table $5 /,/^}/p" "$at/table" ;; *) return 1 ;; esac; }`;
 // What else has to be true of the host: the bridge as net-up.sh made it, and a firewall that sees what passes a bridge.
 const BRIDGED = `host_firewall="$at/host.fw" bridge_nf="$at/nf" net="$at/net" ipv4="$at/ipv4" ipv6="$at/ipv6"
 ip() { [ "$*" = "-o address show dev ${VALUES.SBX_BRIDGE}" ]; }
@@ -496,7 +514,7 @@ const ports = (...names: string[]) => Object.fromEntries(names.map((name) => [`n
 const BRIDGED_FILES = {
   "firewall/cluster.fw": "[OPTIONS]\n\nenable: 1\n", "host.fw": "[OPTIONS]\n\nlog_level_in: info\n", "nf/bridge-nf-call-iptables": "1\n", "nf/bridge-nf-call-ip6tables": "1\n",
   "saved/iptables": SAVED, "saved/ip6tables": SAVED, "saved/ebtables": SAVED,
-  ...ports(`fwpr${VALUES.WORKER_ID}p0`, `fwpr${VALUES.GATEWAY_ID}p1`), [`ipv6/${BRIDGE}/disable_ipv6`]: "1\n", [`ipv4/${BRIDGE}/arp_ignore`]: "8\n",
+  ...ports(`fwpr${VALUES.WORKER_ID}p0`, `fwpr${VALUES.GATEWAY_ID}p1`), [`ipv6/${BRIDGE}/disable_ipv6`]: "1\n", [`ipv4/${BRIDGE}/arp_ignore`]: "8\n", [`net/${BRIDGE}/bridge/ageing_time`]: "0\n",
 };
 const NOT_SEEN: [string, string, Record<string, string>][] = [
   ["the firewall is handed to another program", "", { "host.fw": "[OPTIONS]\n\nnftables: 1\n" }],
@@ -521,16 +539,19 @@ const NOT_CLOSED: [string, string, Record<string, string>][] = [
   ["the addresses of the sandbox bridge cannot be read", "ip() { return 1; }", {}],
   ["the sandbox bridge has IPv6", "", { [`ipv6/${BRIDGE}/disable_ipv6`]: "0\n" }],
   ["the host answers ARP on the sandbox bridge", "", { [`ipv4/${BRIDGE}/arp_ignore`]: "0\n" }],
+  ["the sandbox bridge learns who sends", "", { [`net/${BRIDGE}/bridge/ageing_time`]: "30000\n" }],
 ];
 // One name or line changed at a time. The rules of an older render are whole, and name machines that are gone.
 const older = (name: string, value: string) => renderAll({ ...VALUES, [name]: value })["sandbox-host.nft"]!;
+// By place, because both tables hold the same line.
+const swapped = (found: RegExpMatchArray, to: string) => ({ ...HOST_RULE, table: listed(NFT.slice(0, found.index) + to + NFT.slice(found.index! + found[0].length)) });
 const WRONG_RULE: [string, Record<string, string>][] = [
   ...Object.entries({ WORKER_ID: "903", GATEWAY_ID: "904", SBX_BRIDGE: "vmbr8" }).map(([name, value]): [string, Record<string, string>] =>
     [`the host's rule is of a render with another ${name}`, { table: listed(older(name, value)), "nftables.d/sandbox-host.nft": older(name, value) }]),
-  ...[...NFT.matchAll(/"[^"]+"(?=[, ]+["}])/g)].map(([name]): [string, Record<string, string>] =>
-    [`the loaded rule does not drop ${name}`, { ...HOST_RULE, table: listed(NFT.replace(name, '"other0"')) }]),
-  ...rows(NFT).filter((l) => l.endsWith(" drop")).map((line, i): [string, Record<string, string>] => [`the loaded table has lost rule ${i + 1}`, { ...HOST_RULE, table: listed(NFT.replace(line, "")) }]),
-  ...rows(NFT).filter((l) => l.endsWith(" drop")).map((line, i): [string, Record<string, string>] => [`rule ${i + 1} of the loaded table accepts`, { ...HOST_RULE, table: listed(NFT.replace(line, line.replace(/drop$/, "accept"))) }]),
+  ...[...NFT.matchAll(/"[^"]+"(?=[, ]+["}])/g)].map((name, i): [string, Record<string, string>] => [`name ${i + 1} of the loaded rules, ${name[0]}, is another one`, swapped(name, '"other0"')]),
+  ...[...NFT.matchAll(/\S.* drop$/gm)].map((line, i): [string, Record<string, string>] => [`the loaded tables have lost rule ${i + 1}`, swapped(line, "")]),
+  ...[...NFT.matchAll(/drop$/gm)].map((line, i): [string, Record<string, string>] => [`rule ${i + 1} of the loaded tables accepts`, swapped(line, "accept")]),
+  ["the table on ARP is gone", { ...HOST_RULE, table: listed(NFT).replace(/^table arp [^]*/m, "") }],
   ...([
     ["an accept in front", ["priority -300; policy accept;", "priority -300; policy accept;\n        accept"]],
     ["an accept at the end", ["counter drop\n    }\n}", "counter drop\n        accept\n    }\n}"]],
@@ -543,8 +564,8 @@ const WRONG_RULE: [string, Record<string, string>][] = [
   ] as [string, [string, string]][]).map(([what, [from, to]]): [string, Record<string, string>] => [`the loaded table has ${what}`, { ...HOST_RULE, table: listed(NFT.replace(from, to)) }]),
   ["the file the host loads the rule from is an older one", { ...HOST_RULE, "nftables.d/sandbox-host.nft": older("WORKER_ID", "903") }],
 ];
-test("there is a wrong rule for each of the four names, two for each of the nine lines and eight more, and none is the right one", () => {
-  expect(WRONG_RULE).toHaveLength(34);
+test("there is a wrong rule for each of the seven names in both tables, two for each of the ten lines and thirteen more, and none is the right one", () => {
+  expect(WRONG_RULE).toHaveLength(47);
   for (const [, files] of WRONG_RULE) expect(files).not.toEqual(HOST_RULE);
 });
 // The real nft in a network namespace of its own, which the kernel drops with the last process in it.
@@ -553,7 +574,8 @@ test.skipIf(process.platform !== "linux" || Bun.which("nft") === null || Bun.whi
   const check = `. '${at}/host-watch.sh'; rules='${at}/sandbox-host.nft'; nft -f "$rules" || exit 9`;
   const run = (more: string) => Bun.spawnSync(["unshare", "-n", "bash", "-c", `${check}; ${more}; table_loaded`]).exitCode;
   expect(run(":")).toBe(0);
-  for (const change of ["insert rule inet sandbox_host input accept", "add rule inet sandbox_host forward accept", "add chain inet sandbox_host other", "flush chain inet sandbox_host forward", "delete table inet sandbox_host"])
+  for (const change of ["insert rule inet sandbox_host input accept", "add rule inet sandbox_host forward accept", "add chain inet sandbox_host other", "flush chain inet sandbox_host forward", "delete table inet sandbox_host",
+    "insert rule arp sandbox_host input accept", "flush chain arp sandbox_host input", "delete table arp sandbox_host"])
     expect([change, run(`nft ${change} || exit 9`)]).toEqual([change, 1]);
 });
 const USER = `${VALUES.RUNNER_USER}@pve`, TOKEN = `${USER}!${VALUES.RUNNER_TOKEN_NAME}`;
@@ -588,6 +610,75 @@ look; nft -f "$1"; look
   const lines = (what: string) => [`machine to far: ${what}`, `far to machine: ${what}`, "on the bridge: arrived"];
   expect(rows(run.stdout.toString())).toEqual([...lines("arrived"), ...lines("dropped")]);
 });
+// Frames that no filter of Proxmox sees, from a worker that makes up its senders. The bridges and pairs are put together as
+// Proxmox's code does it, with a pair in place of each machine's card. The last three kinds go to an address that a bridge never
+// passes on and hands to the host as if they had come in over the card itself.
+const FORGE = `import socket, struct, sys
+kind, count = sys.argv[1], int(sys.argv[2])
+s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW); s.bind(("e", 0))
+host = socket.inet_aton("192.0.2.100")
+def sum16(b):
+    t = sum(struct.unpack("!%dH" % (len(b) // 2), b)); t = (t >> 16) + (t & 0xffff); return ~(t + (t >> 16)) & 0xffff
+for i in range(count):
+    mac, ip = b"\\x02\\0\\0\\0" + struct.pack("!H", i + 1), socket.inet_aton("192.0.2.%d" % (110 + i))
+    if kind.endswith("mac"): body = b"\\x88\\xb5" + bytes(46)
+    elif kind.endswith("arp"): body = b"\\x08\\x06" + struct.pack("!HHBBH", 1, 0x800, 6, 4, 1) + mac + ip + bytes(6) + host
+    else:
+        echo = struct.pack("!BBHHH", 8, 0, sum16(struct.pack("!BBHHH", 8, 0, 0, 7, i)), 7, i)
+        head = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 28, i, 0, 64, 1, 0, ip, host)
+        body = b"\\x08\\0" + head[:10] + struct.pack("!H", sum16(head)) + head[12:] + echo
+    s.send((bytes.fromhex("0180c200000e") if kind.startswith("near") else b"\\xff" * 6) + mac + body)
+`;
+test.skipIf(!canRoute || Bun.which("python3") === null || Bun.which("bridge") === null)("a worker with made-up senders leaves nothing in the host's tables, and its next runs reach the gateway", () => {
+  const at = folder({ ...renderAll(VALUES), "forge.py": FORGE });
+  writeFileSync(join(at, "trial.sh"), `set -e
+. "${at}/host-watch.sh"; rules=$here/sandbox-host.nft mailed=$here/mailed
+mount -t sysfs none /sys; mount -t tmpfs none /run; mkdir /run/netns
+for n in worker gateway home; do ip netns add $n; done
+for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 0 > $f; done
+for b in ${BRIDGE} ${VALUES.HOME_BRIDGE}; do ip link add $b type bridge; ip link set $b up; done
+ip link set ${VALUES.HOME_BRIDGE} type bridge vlan_filtering 1; ip addr add 192.0.2.100/24 dev ${VALUES.HOME_BRIDGE}
+ip link add vhome type veth peer name e netns home; ip link set vhome master ${VALUES.HOME_BRIDGE} up; ip -n home link set e up; ip -n home addr add 192.0.2.9/24 dev e
+# plug <number> <slot> <bridge> <namespace> <card there> <address>
+plug() {
+  local c=$1i$2 far=fwpr$1p$2 i
+  ip link add tap$c type veth peer name $5 netns $4; ip link add fwbr$c type bridge; ip link set fwbr$c up
+  cat /sys/class/net/$3/bridge/ageing_time > /sys/class/net/fwbr$c/bridge/ageing_time
+  ip link add fwln$c type veth peer name $far; ip link set $far master $3; ip link set fwln$c master fwbr$c; ip link set tap$c master fwbr$c
+  for i in $far fwln$c tap$c; do ip link set $i up; echo 0 > /proc/sys/net/ipv4/conf/$i/rp_filter; done; echo 0 > /proc/sys/net/ipv4/conf/fwbr$c/rp_filter
+  ip -n $4 link set $5 address 02:00:01:00:0$2:\${1:1} up; ip -n $4 addr add $6 dev $5
+}
+unplug() { ip link del tap${W}i0; ip link del fwln${W}i0; ip link del fwbr${W}i0; }
+ping_once() { local i; for i in {1..30}; do ! ip netns exec $1 ping -c 1 -W 0.2 $2 > /dev/null || { echo "$1 to $2: arrived"; return; }; done; echo "$1 to $2: dropped"; }
+echos() { awk '/^Icmp:/ && $2 ~ /^[0-9]/ { print $10 }' /proc/net/snmp; }
+# What 40 frames of each kind leave behind: senders in the two bridges, neighbors, and pings that the host took in
+attack() {
+  local kind before
+  for kind in mac arp ping nearmac neararp nearping; do
+    before=$(echos); ip netns exec worker python3 $here/forge.py $kind 40; sleep 0.3
+    echo "$kind: $(for b in fwbr${W}i0 ${BRIDGE}; do bridge fdb show br $b; done | grep -c ' *02:00:00:00:' ) $(ip neigh | grep -c 02:00:00:00:) $(($(echos) - before))"
+    for b in fwbr${W}i0 ${BRIDGE}; do ip link set $b type bridge fdb_flush; done; ip neigh flush all
+  done
+}
+if [ "$1" = after ]; then age=$(sed -n 's/^ *bridge-ageing //p' $here/net-up.sh); ip link set ${BRIDGE} type bridge ageing_time $((\${age:-300} * 100)); nft -f "$rules"; fi
+plug ${G} 0 ${VALUES.HOME_BRIDGE} gateway home0 192.0.2.10/24; plug ${G} 1 ${BRIDGE} gateway e 198.51.100.1/28; plug ${W} 0 ${BRIDGE} worker e 198.51.100.2/28
+ping_once worker 198.51.100.1
+attack || true
+if [ "$1" = after ]; then
+  for run in {1..5}; do unplug; plug ${W} 0 ${BRIDGE} worker e 198.51.100.2/28; ping_once worker 198.51.100.1; ip netns exec worker python3 $here/forge.py mac 40; done
+  ping_once gateway 198.51.100.2; ping_once gateway 192.0.2.9
+  table_loaded && cards_are_filtered && echo "the watch is content"
+  ip link set eth9 master fwbr${W}i0 2> /dev/null || { ip link add eth9 type dummy; ip link set eth9 master fwbr${W}i0; }
+  cards_are_filtered || echo "a strange card is seen"
+  ip link del eth9; ip link set fwpr${W}p0 master ${VALUES.HOME_BRIDGE}; cards_are_filtered || echo "another bridge is seen"
+fi
+`);
+  const run = (when: string) => { const r = Bun.spawnSync(["unshare", "-n", "-m", "bash", join(at, "trial.sh"), when]); expect(r.stderr.toString()).toBe(""); return rows(r.stdout.toString()); };
+  expect(run("before")).toEqual(["worker to 198.51.100.1: arrived", "mac: 80 0 0", "arp: 80 120 0", "ping: 80 0 120", "nearmac: 40 0 0", "neararp: 40 40 0", "nearping: 40 0 40"]);
+  const reach = "worker to 198.51.100.1: arrived";
+  expect(run("after")).toEqual([reach, ...["mac", "arp", "ping", "nearmac", "neararp", "nearping"].map((kind) => `${kind}: 0 0 0`), reach, reach, reach, reach, reach,
+    "gateway to 198.51.100.2: arrived", "gateway to 192.0.2.9: arrived", "the watch is content", "a strange card is seen", "another bridge is seen"]);
+});
 const PINS = `UBUNTU_RELEASE=release-1\nUBUNTU_SHA256=${new Bun.CryptoHasher("sha256").update(IMAGE).digest("hex")}\n`;
 const KEYS = "-----BEGIN SSH HOST KEY KEYS-----\nssh-ed25519 AAAA root@x\n-----END SSH HOST KEY KEYS-----\n";
 const VM = `
@@ -601,7 +692,6 @@ ${LOADED}
 systemctl() { return 3; }
 users="$at/user.cfg"
 bash() { [ "$*" = "$here/preflight.sh" ] && echo "OK all"; }
-timeout() { shift; "$@"; }
 ${BRIDGED}
 pve-firewall() { echo "pve-firewall $*, files: $(ls "$firewall" | grep -v cluster)" >> "$at/calls"; echo 'Status: enabled/running'; }
 wget() { echo wget >> "$at/calls"; while [ "$1" != -O ]; do shift; done; printf '${IMAGE}' > "$2"; }
@@ -884,7 +974,7 @@ test("api-token refuses other arguments", () => {
 // host-watch.sh
 const W = VALUES.WORKER_ID, G = VALUES.GATEWAY_ID;
 const WATCH = `
-firewall="$at/firewall" storage="$at/storage.cfg" units="$at/units" mailed="$at/mailed"; mkdir -p "$units"; ${READY}
+firewall="$at/firewall" storage="$at/storage.cfg" units="$at/units"; mkdir -p "$units"; ${READY}
 ${LOADED}
 ${BRIDGED}
 pve-firewall() { echo 'Status: enabled/running'; }
@@ -985,13 +1075,52 @@ test.each([...UNSAFE, ...NO_CHECK(W!).map(([what, ...rest]): (typeof UNSAFE)[num
   expect(run.text("mail")).toContain("both are off now");
 });
 test.each([[G!, 0], [G!, 1], [W!, 0]])("the watch stops both machines when card %s i%d runs beside its firewall bridge", (id, slot) => {
-  const card = `${id}i${slot}`, running = { ...WATCH_FILES, [`net/tap${card}/x`]: "" };
-  expect(play("host-watch.sh", "", WATCH, { ...running, [`net/fwbr${card}/brif/tap${card}`]: "" })).toMatchObject({ code: 0, calls: [] });
+  const card = `${id}i${slot}`, { [`net/fwbr${card}/brif/tap${card}`]: _, ...running } = { ...WATCH_FILES, ...cardOf(id, slot) };
+  expect(play("host-watch.sh", "", WATCH, { ...WATCH_FILES, ...cardOf(id, slot) })).toMatchObject({ code: 0, calls: [] });
   const run = play("host-watch.sh", "", WATCH, running);
   expect(run.calls.filter((c) => c.startsWith("qm stop"))).toEqual(STOPPED);
   expect(run.text("mail")).toContain("does not go through its firewall bridge");
   // A card that is only being put in place.
   expect(play("host-watch.sh", "", `${WATCH}sleep() { mkdir -p "$net/fwbr${card}/brif/tap${card}"; }`, running)).toMatchObject({ code: 0, calls: [] });
+});
+// A running machine's card as Proxmox's code puts it in place: on a firewall bridge of its own, with one end of a pair whose
+// other end is on the card's bridge. The firewall bridge takes over how long the other one remembers a sender.
+function cardOf(id: string, slot: number, home = VALUES.HOME_BRIDGE!): Record<string, string> {
+  const card = `${id}i${slot}`, far = `fwpr${id}p${slot}`, atHome = card === `${G}i0`;
+  return {
+    [`net/tap${card}/x`]: "", [`net/fwbr${card}/brif/tap${card}`]: "", [`net/fwbr${card}/brif/fwln${card}`]: "", [`net/fwbr${card}/bridge/ageing_time`]: atHome ? "30000\n" : "0\n",
+    [`net/fwln${card}/iflink`]: "41\n", [`net/${far}/ifindex`]: "41\n", [`net/${atHome ? home : BRIDGE}/brif/${far}`]: "",
+    [`net/${VALUES.HOME_BRIDGE}/bridge/vlan_filtering`]: home === VALUES.HOME_BRIDGE ? "1\n" : "0\n",
+  };
+}
+const moved = (files: Record<string, string>, from: string, to?: string) => {
+  const { [from]: text, ...rest } = files;
+  if (text === undefined) throw new Error(`no ${from}`);
+  return to === undefined ? rest : { ...rest, [to]: text };
+};
+test.each([[G!, 0], [G!, 1], [W!, 0]])("the watch stops both machines when the firewall bridge of card %s i%d leads elsewhere or holds something else", (id, slot) => {
+  const card = `${id}i${slot}`, far = `fwpr${id}p${slot}`, files = { ...WATCH_FILES, ...cardOf(id, slot) }, own = card === `${G}i0` ? VALUES.HOME_BRIDGE : BRIDGE;
+  const other = own === BRIDGE ? VALUES.HOME_BRIDGE : "vmbr7";
+  const wrong: [string, Record<string, string>][] = [
+    ["its other end is on another bridge", moved(files, `net/${own}/brif/${far}`, `net/${other}/brif/${far}`)],
+    ["its other end is on no bridge", moved(files, `net/${own}/brif/${far}`)],
+    ["a card of the host is on it", { ...files, [`net/fwbr${card}/brif/eno1`]: "" }],
+    ["another machine is on it", { ...files, [`net/fwbr${card}/brif/tap100i0`]: "" }],
+    ["its way out is gone", moved(files, `net/fwbr${card}/brif/fwln${card}`)],
+    ["its way out is the end of another pair", { ...files, [`net/fwln${card}/iflink`]: "42\n" }],
+    ["nobody can tell which pair it is", moved(moved(files, `net/fwln${card}/iflink`), `net/${far}/ifindex`)],
+    ...(own === BRIDGE ? [["it learns who sends", { ...files, [`net/fwbr${card}/bridge/ageing_time`]: "30000\n" }]] as [string, Record<string, string>][] : []),
+  ];
+  for (const [what, changed] of wrong) {
+    const run = play("host-watch.sh", "", WATCH, changed);
+    expect([what, run.calls.filter((c) => c.startsWith("qm stop"))]).toEqual([what, STOPPED]);
+    expect(run.text("mail")).toContain("does not go through its firewall bridge");
+  }
+});
+test("on a home bridge that knows no tags, the gateway's card belongs on the bridge that Proxmox makes for the tag", () => {
+  const files = { ...WATCH_FILES, ...cardOf(G!, 0, `${VALUES.HOME_BRIDGE}v${VALUES.VLAN_TAG}`) };
+  expect(play("host-watch.sh", "", WATCH, files)).toMatchObject({ code: 0, calls: [] });
+  expect(play("host-watch.sh", "", WATCH, { ...files, [`net/${VALUES.HOME_BRIDGE}/bridge/vlan_filtering`]: "1\n" })).toMatchObject({ code: 1 });
 });
 test("the watch says so when a machine does not stop, and still tries the other", () => {
   const run = play("host-watch.sh", "", `${WATCH}nft() { return 1; }\nqm() { echo "qm $*" >> "$at/calls"; [ "$1" = status ] && echo 'status: running'; }`, WATCH_FILES);
@@ -1018,11 +1147,11 @@ test("the same alarm goes out once an hour, and the machines are stopped each ti
   expect(mails(play("host-watch.sh", '\ntouch -d "61 minutes ago" "$mailed".*\nmain', broken, WATCH_FILES))).toBe(2);
 });
 test.each([
-  ["all was well in between", `nft() { cat "$at/table"; }; main; nft() { return 1; }`],
+  ["all was well in between", `eval "$(declare -f nft | sed '1s/nft/no_nft/')"; nft() { listing "$@"; }; main; nft() { no_nft; }`],
   ["something else is wrong too", 'has_filter() { return 1; }'],
   ["the first mail did not go out", 'rm -f "$mailed".*'],
 ])("a second alarm goes out at once when %s", (_what, between) => {
-  expect(mails(play("host-watch.sh", `\n${between}\nmain`, `${WATCH}nft() { return 1; }`, WATCH_FILES))).toBe(2);
+  expect(mails(play("host-watch.sh", `\n${between}\nmain`, `${WATCH}eval "$(declare -f nft | sed '1s/nft/listing/')"; nft() { return 1; }`, WATCH_FILES))).toBe(2);
 });
 test("a mail that did not go out is not counted as sent", () => {
   expect(mails(play("host-watch.sh", "\nmain", `${WATCH}nft() { return 1; }\nsendmail() { echo "sendmail $*" >> "$at/calls"; return 1; }`, WATCH_FILES))).toBe(2);
@@ -1033,16 +1162,53 @@ test("a change to come that is gone within half a minute stops nothing", () => {
   expect(play("host-watch.sh", "", status(3), WATCH_FILES)).toMatchObject({ code: 1 });
 });
 test("the watch gives every command that asks the host a limit, and one that hangs counts as a no", () => {
-  expect(new Set(rows(play("host-watch.sh", "", `${WATCH}nft() { return 1; }`, WATCH_FILES).text("bounded")))).toEqual(new Set(["cmp", "nft", "pve-firewall", "iptables-save", "ip6tables-save", "ebtables-save", "awk", "ip", "lvs", "qm", "sendmail"]));
+  expect(new Set(rows(play("host-watch.sh", "", `${WATCH}nft() { return 1; }`, WATCH_FILES).text("bounded")))).toEqual(new Set(["cmp", "nft", "pve-firewall", "iptables-save", "ip6tables-save", "ebtables-save", "test", "awk", "ip", "lvs", "qm", "sendmail"]));
   for (const hangs of ["cmp", "nft", "pve-firewall", "iptables-save", "awk", "ip", "qm"]) {
-    // What timeout does with a command that hangs.
-    const run = play("host-watch.sh", "", `${WATCH}eval "$(declare -f timeout | sed '1s/timeout/real_timeout/')"; timeout() { [ "$2" != ${hangs} ] || return 124; real_timeout "$@"; }`, WATCH_FILES);
+    const run = play("host-watch.sh", "", `${WATCH}hangs=${hangs}`, WATCH_FILES);
     expect([hangs, run.code, run.calls.filter((c) => c.startsWith("qm stop"))]).toEqual([hangs, 1, hangs === "qm" ? [] : STOPPED]);
   }
 });
+// Each of them alone, because in the settings folder any read can hang.
+test.each([
+  ["whether the host has firewall options of its own", "test -e */host.fw", "do not all reach"], ["the firewall's options", "awk */cluster.fw*", "do not all reach"],
+  ["the list of storages", "awk */storage.cfg", "checks each start"], ["whether the start check may run", "test -x */sandbox-start-check.sh", "checks each start"],
+  ["a machine's firewall file", `cmp */${W}.fw`, "worker's firewall file"],
+])("a look at %s that hangs is no missing file: the watch stops both machines and mails root", (_what, hangs, said) => {
+  const run = play("host-watch.sh", "", `${WATCH}hangs='${hangs}'`, WATCH_FILES);
+  expect(run.code).toBe(1);
+  expect(run.has("hung")).toBe(true);
+  expect(run.calls.filter((c) => c.startsWith("qm stop"))).toEqual(STOPPED);
+  expect(run.text("mail")).toContain(said);
+});
+// A process that waits for the settings folder cannot always be killed, and keeps what it writes to open. Here one that is out
+// of reach does the same. "sleep" ends after the test does, should nothing end the wait.
+test.skipIf(Bun.which("setsid") === null)("a limit also ends the wait for a command that nothing can end, and hands on what others say", () => {
+  const at = folder(FILES), ask = (command: string) => bash(["-c", `. '${at}/host-watch.sh'; mailed='${at}/mailed'; said=$(limited 1 ${command} 2>&1); echo "$? $said"`]);
+  const start = performance.now();
+  expect(ask(`bash -c 'trap "" TERM; echo early; setsid sleep 50; :'`).out).toMatch(/^(124|137) early/);
+  expect(performance.now() - start).toBeLessThan(30_000);
+  expect(ask(`bash -c 'echo one; echo two >&2; exit 3'`).out).toBe("3 one\ntwo\n");
+  expect(readdirSync(at).filter((f) => f.startsWith("mailed"))).toEqual([]);
+});
+// The files of an older call can still be there, because a look may be ended in the middle and numbers of processes come round
+// again. With noclobber, a file that is there cannot be opened for writing, whoever runs the test.
+test.each([
+  ["a file that is left over", "set -C", "0 new"], ["one that can neither be written nor removed", "set -C; rm() { return 1; }", "125 "], ["no place for the files", 'mailed="$at/none/mailed"', "125 "],
+])("a limit hands on what its own command says or fails without a word: %s", (_what, setup, said) => {
+  const at = folder(FILES), old = "Status: enabled/running";
+  const run = bash(["-c", `at='${at}'; . "$at/host-watch.sh"; mailed="$at/mailed"; echo '${old}' | tee "$mailed.$$.1" > "$mailed.$$.2"; ${setup}\nlimited 5 echo new > "$at/out" 2> "$at/err"; echo "$? $(cat "$at/out")"`]);
+  expect(run.out).toBe(`${said}\n`); expect(readFileSync(join(at, "err"), "utf8")).not.toContain(old);
+});
+test.each([
+  ["the firewall's state", `pve-firewall() { echo 'Status: enabled/running'; return 1; }`, "The firewall is off or warns"],
+  ...["iptables", "ip6tables", "ebtables"].map((tables) => [`the rules of ${tables}`, `${tables}-save() { cat "$at/saved/${tables}"; return 1; }`, "do not all reach"]),
+  ["whether a machine is off", `nft() { return 1; }\neval "$(declare -f qm | sed '1s/qm/real_qm/')"; qm() { real_qm "$@" && [ "$1" != status ]; }`, "is NOT off"],
+])("the right words of a command that failed do not count: %s", (_what, setup, said) => {
+  const run = play("host-watch.sh", "", WATCH + setup, WATCH_FILES);
+  expect(run.code).toBe(1); expect(run.calls.filter((c) => c.startsWith("qm stop"))).toEqual(STOPPED); expect(run.text("mail")).toContain(said);
+});
 test("a mail program that hangs ends the look, and its mail does not count as sent", () => {
-  const hangs = `${WATCH}POOL_LIMIT=0; eval "$(declare -f timeout | sed '1s/timeout/real_timeout/')"; timeout() { [ "$2" != sendmail ] || { echo hung >> "$at/hung"; return 124; }; real_timeout "$@"; }`;
-  const run = play("host-watch.sh", "\nmain", hangs, WATCH_FILES);
+  const run = play("host-watch.sh", "\nmain", `${WATCH}POOL_LIMIT=0; hangs=sendmail`, WATCH_FILES);
   expect(run).toMatchObject({ code: 1, calls: [] }); expect(rows(run.text("hung"))).toEqual(["hung", "hung"]);
 });
 // A guest that has one of the two numbers by a mistake in host.env, or because Proxmox gave the number of a destroyed machine away.
@@ -1114,10 +1280,14 @@ test.each([
 test("timer-off says no when the timer does not stop", () => {
   expect(play("host-watch.sh", "timer-off", `${WATCH}systemctl() { [ "$1" != disable ]; }`, TIMED)).toMatchObject({ code: 1, out: "", err: "STOP the timer did not stop\n" });
   // Its file is gone, and it runs all the same.
-  expect(play("host-watch.sh", "timer-off", `${WATCH}systemctl() { [ "$1" = is-active ]; }`, WATCH_FILES)).toMatchObject({ code: 1, out: "" });
+  expect(play("host-watch.sh", "timer-off", `${WATCH}systemctl() { [ "$1" = is-active ] && echo active; }`, WATCH_FILES)).toMatchObject({ code: 1, out: "", err: "STOP the timer did not stop\n" });
 });
 test("timer-off says OK when no timer was ever made, as after a first build that failed", () => {
-  expect(play("host-watch.sh", "timer-off", `${WATCH}systemctl() { return 1; }`, WATCH_FILES)).toMatchObject({ code: 0, err: "", out: "OK there is no timer\n" });
+  expect(play("host-watch.sh", "timer-off", `${WATCH}systemctl() { echo inactive; return 4; }`, WATCH_FILES)).toMatchObject({ code: 0, err: "", out: "OK there is no timer\n" });
+});
+test.each([["hangs", "hangs=systemctl"], ["fails without a word", "systemctl() { return 1; }"]])("timer-off does not say OK when the timer's file is gone and systemctl %s", (_what, setup) => {
+  const run = play("host-watch.sh", "timer-off", WATCH + setup, WATCH_FILES);
+  expect(run).toMatchObject({ code: 1, out: "", calls: [], err: "STOP the timer's file is gone, and systemd does not say whether the timer runs\n" });
 });
 // The check at each start. Proxmox runs start-check.sh with the machine's number and a phase, and a pre-start that fails ends the start.
 const hook = (id: string | undefined, phase: string, setup = "", files: Record<string, string> = WATCH_FILES) => play("host-watch.sh", `hook ${id} ${phase}`, WATCH + setup, files);

@@ -679,3 +679,64 @@ The design is `docs/superpowers/specs/2026-12-22-agent-sandbox-design.md` in age
 - Choice: this comes before the last step of the rebuild and not after it, because `status` refuses while `store.lock` is there, and the tests that follow start a run.
 - Rejected: moving the store away, because that also forgets the count of failed runs and the pull requests.
 - Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2027-01-01: the cost of a request that was cut (agent-harness-core #236)
+
+- Choice: a model request that the client left before any input count came adds to a second count in the lease. When that count reaches `maxFailures`, the lease ends with `failures`. A request that worked does not set it back.
+- Why: such a request stays charged at a guess by size. A worker could leave one, send a small good one to clear its failures, and start over. With a guess that is too low by some factor, the spend could pass the whole budget by that factor. What a run can spend beyond its budget now depends on a fixed number of requests and does not grow with the budget.
+- Choice: after an input count has come, a cut request is charged that input and all the output it was allowed. Before, it was the larger of the guess and the usage seen, and that can be less than the two parts together.
+- Choice: a request that failed at the provider or on the way to it does not add to the second count, because an outage there is not the worker's doing. One that the end of the lease cut does not either.
+- Accepted: a provider that stays silent until the client gives up does add to it, and so does an answer that only holds an error event and stays open until the client leaves. The broker sees the client leave in both cases, as it does when a worker leaves on purpose.
+- Rejected: a guess of one token for each byte, because one honest cut of a large request would use up most of a usual budget.
+- Measured: with a stand-in that bills one token for each byte, one tiny good request between the rounds, a budget of 100 dollars, ten failures and four requests at once, the lease ended after 12 requests that were left before any usage.
+- Accepted: a run whose client gives up on that many requests over its whole length ends early, also when it did nothing wrong.
+- Not proven: how the guess compares with a real bill, and whether the provider bills a request whose client left.
+- Drafted by: coordinator. Decided by: coordinator, as a reversible default the operator may overturn.
+
+## 2027-01-01: fields with one plain value hold nothing else (agent-harness-core #236)
+
+- Choice: every listed field of a message, a block, a tool, a source or an inner object has to hold text, except `is_error`, which is yes or no, and those that `tools/sandbox/broker/rules.ts` names as holding an object or a list. So a name that is added to the lists later is strict until somebody says otherwise. `null` passes only where the provider's docs allow it, in `user_id` and `effort`.
+- Rejected: a list of the allowed words for `role`, `effort`, `ttl` and the type of `thinking`. A new word from Claude Code would then end a run, and the provider checks the words itself.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2027-01-01: git attributes of the workstation, and a file that moves under a run (agent-harness-core #236)
+
+- Choice: the `git archive` for the worker and every git of the gate get an empty file of attributes for the user and none of the machine. git reads both without any settings file. In a test, two lines in the user's file gave the worker one file with Windows line ends and left another one out. A third line changed the size that the gate measures.
+- Rejected: the same for the checks before the push, because the hooks read whole blobs and lists of names, which no attribute changes. The look at the runner's own checkout and at the pinned clone keeps the user's attributes, because those also wrote the files there.
+- Choice: the README says that a move into a refused folder on the default branch needs a look at open runs and sandbox pull requests first. In a trial, git's merge put an edit of the old path into the moved file.
+- Rejected: a trial merge with the default branch before the push. It does not see a move that comes between the push and the merge.
+- Choice: `publish` also looks for a `.netrc` or `_netrc` in the folder that `HOMEDRIVE` and `HOMEPATH` name. In a trial without `HOME`, Git for Windows took that folder before the user's own.
+- Rejected: a `HOME` of the runner's choosing for the push, because it changes what the `pre-push` hook gets, and the look for the file has to stay anyway.
+- Drafted by: worker agent. Decided by: coordinator for the README and the folder, worker agent within the coordinator's brief for the rest, as reversible defaults the operator may overturn.
+
+## 2027-01-02: what a hostile worker can leave on the host (agent-harness-core #236)
+
+- Choice: a second table, of the family `arp`, drops what ARP brings in for the host from the sandbox bridge, the sandbox cards and their firewall bridges. Before, each question with a made-up sender left an entry in the neighbor table, which the whole host shares.
+- Choice: both tables name the cards too and not only the bridges. A bridge hands a frame for the address 01:80:c2:00:00:0e to the host as if it had come in over the card. With the bridges alone such a question still left its entry, and a ping of this kind reached the host's own IP.
+- Choice: `bridge-ageing 0` on the sandbox bridge, so it remembers no sender. Proxmox's code copies the value to each firewall bridge that leads there, and the watch looks at it on every running card. Made-up senders were remembered without a limit before.
+- Rejected: a table of the family `bridge` that lets a card use only a few senders. Such a set fills up in a hostile run and would have to empty again before the next one. By the kernel's code a frame for the address above is remembered without passing that table.
+- Accepted: a bridge without that memory sends every frame to all its ports. Here each has two. By its code the kernel also cleans up such a bridge every 10 milliseconds, over a handful of entries. The gateway's home card keeps what the home bridge does, because changing that bridge would touch the home network.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2027-01-02: a settings folder that hangs (agent-harness-core #236)
+
+- Choice: the commands of the watch run through `limited`, which ends `timeout` itself when the command does not end, and passes the output through a file in `/run`.
+- Why: a process that asked `/etc/pve` cannot be killed while the service behind it has the question and does not answer. `timeout` waits for it, and so does a pipe that it holds. With a limit alone the look stood still on a folder made for this, and no mail went out.
+- Choice: `limited` removes the files of an older call first and ends with 125 when it cannot remove, write or read them. Before, a command that did not run because its file could not be opened handed on the words of an older one, and ended with 1, which `test -e` also says for a file that is missing.
+- Choice: the firewall's state, the first rule of each table and the state of a machine count only when their command ended well.
+- Rejected: a new folder for each call, because it needs one more command that can fail and has to be cleaned up as well.
+- Rejected: a limit for the whole look and a second unit that mails, because the first check that hangs would then keep the others from being made.
+- Accepted: the process stays behind until the folder answers, and systemd waits some time for it after the look. The stop of the machines reads the same folder and can fail. The mail says so then.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2027-01-02: what a long conversation and a stopped answer need (agent-harness-core #236)
+
+- Choice: `cache_control` on a `tool_use` block and the beta value `fallback-credit-2026-06-01` are on the broker's lists. Without them it refused the request with which Claude Code compacts a long conversation, and every request of Opus and Sonnet after an answer that the provider's safety check stopped. A run could end with exit code 1 for either.
+- Why it is safe: the provider's page on prompt caching allows the first. By its pages on fallback credit the second only adds fields to a stopped answer, one of them a token, and a retry that sends the token back is billed with less. The rules refuse the token, so there is no credit. With one, the real bill should be smaller than the broker's count. One case is open: for a cache written for an hour the pricing page does not say who pays the difference, so this has to be settled before the rules ever let the token in. The pages name no effect on tools or on where data goes, and the request still names the model.
+- Choice: the field `fallback_credit_token` stays refused, because Claude Code 2.1.358 never sent it. Tried were stopped answers with a token, with `null` and without the field, empty ones and ones with some text, a second stop with the move to an older model, and a stopped summary.
+- Rejected: automatic compaction switched off in `claude.env`. A run whose conversation no longer fits would then end, and a stopped answer would still end one.
+- Rejected: the newer beta value `fallback-credit-2026-07-01`, the values for a fallback on the provider's side and the field `fallbacks`. Claude Code sent none of them, and with the last one the provider would pick another model.
+- Rejected: the older models that Claude Code asks for after a second stopped answer in a run. They have prices of their own and nobody has asked for them. Such a run ends with exit code 1.
+- Measured: 24 runs and 107 requests of real Claude Code on three models, against a local stand-in with the real rules. Only the two requests for an older model were refused.
+- Not proven: what the real provider does with these requests.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.

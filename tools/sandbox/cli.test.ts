@@ -344,7 +344,7 @@ describe("publish", () => {
   function environment(): Record<string, string> {
     const found = Bun.which("git")!, PATH = [bin, dirname(found), ...(windows ? [join(process.env.SYSTEMROOT!, "System32")] : ["/usr/bin", "/bin"])].join(delimiter);
     expect(dirname(Bun.which("gh", { PATH })!)).toBe(bin);
-    const env = { PATH, HOME: home, USERPROFILE: home };
+    const env = { PATH, HOME: home, USERPROFILE: home, HOMEDRIVE: home.slice(0, 2), HOMEPATH: home.slice(2) };
     const proxy = Bun.spawnSync(["git", "--git-dir", join(state, "repo.git"), "config", "--get-urlmatch", "http.proxy", ADDRESS], { cwd: dir, env: childEnv(process.env, env) });
     expect(proxy.stdout.toString()).toStartWith("http://127.0.0.1:");
     return env;
@@ -529,10 +529,12 @@ describe("publish", () => {
     try { tools.token(); } catch (e) { error = e; }
     expect({ code: error?.code, detail: error?.detail }).toEqual({ code: "publish-failed", detail: "gh cannot be started" });
   }), LONG);
-  // git takes the one of HOME, and Windows sets that from the user's folder when it is missing. Elsewhere both are one folder.
-  test.skipIf(!windows).each(["HOME", "USERPROFILE"])("a file of logins in the folder that only %s names refuses", (name) => inside(async (tools) => {
+  // git takes the one of HOME. When that is missing, Git for Windows makes it from HOMEDRIVE and HOMEPATH, and from the user's folder
+  // when that one is not there. Elsewhere git reads HOME alone, and the same list of folders is looked through, except for the last.
+  test.each(["HOME", "HOMEDRIVE and HOMEPATH", ...(windows ? ["USERPROFILE"] : [])])("a file of logins in the folder that only %s names refuses", (name) => inside(async (tools) => {
     expect(await tools.goesToGitHub()).toBe(true);
-    process.env[name] = folder(); writeFileSync(join(process.env[name]!, ".netrc"), "");
+    const other = folder(); writeFileSync(join(other, ".netrc"), "");
+    Object.assign(process.env, name.includes(" ") ? { HOMEDRIVE: other.slice(0, 2), HOMEPATH: other.slice(2) } : { [name]: other });
     expect(await tools.goesToGitHub()).toBe(false); expect(noted).toEqual(["a .netrc or _netrc in the home folder would log the push in"]);
   }), LONG);
   test("a gh that fails to list the pull requests does not say that there is none", () => inside(async (tools) => {

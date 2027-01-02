@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # net-up.sh
-# Makes the sandbox bridge, which has no physical port and no address, and the host's own rule for it. Nothing else on
+# Makes the sandbox bridge, which has no physical port and no address, and the host's own rules for it. Nothing else on
 # the host's network is touched. The first step arms net-down.sh to run in five minutes. When everything still works:
 #   systemctl stop sandbox-net-undo.timer
 set -euo pipefail
@@ -12,6 +12,8 @@ SBX_BRIDGE=@SBX_BRIDGE@
 
 stop() { echo "STOP $*" >&2; exit 1; }
 
+# bridge-ageing 0: the bridge remembers no sender, so made-up ones cannot fill the host's memory. Proxmox's code gives each
+# firewall bridge the value of the bridge it leads to. Without that memory a bridge sends every frame to all other ports.
 stanza_file() {
   cat << 'END'
 auto @SBX_BRIDGE@
@@ -19,6 +21,7 @@ iface @SBX_BRIDGE@ inet manual
     bridge-ports none
     bridge-stp off
     bridge-fd 0
+    bridge-ageing 0
     pre-up /usr/sbin/nft -f /etc/nftables.d/sandbox-host.nft
     post-up /sbin/sysctl -q -w net.ipv6.conf.@SBX_BRIDGE@.disable_ipv6=1
     post-up /sbin/sysctl -q -w net.ipv4.conf.@SBX_BRIDGE@.arp_ignore=8
@@ -28,10 +31,11 @@ END
 # ifup brings the bridge up even when one of the lines above fails, so each of them is looked at.
 is_closed() {
   local addresses
-  nft list table inet sandbox_host > /dev/null 2>&1 &&
+  nft list table inet sandbox_host > /dev/null 2>&1 && nft list table arp sandbox_host > /dev/null 2>&1 &&
     [ -d "$net/$SBX_BRIDGE" ] &&
     [ "$(cat "$ipv6/$SBX_BRIDGE/disable_ipv6")" = 1 ] &&
     [ "$(cat "$ipv4/$SBX_BRIDGE/arp_ignore")" = 8 ] &&
+    [ "$(cat "$net/$SBX_BRIDGE/bridge/ageing_time")" = 0 ] &&
     addresses=$(ip -o address show dev "$SBX_BRIDGE") && [ -z "$addresses" ]
 }
 
