@@ -1190,6 +1190,23 @@ test.skipIf(Bun.which("setsid") === null)("a limit also ends the wait for a comm
   expect(ask(`bash -c 'echo one; echo two >&2; exit 3'`).out).toBe("3 one\ntwo\n");
   expect(readdirSync(at).filter((f) => f.startsWith("mailed"))).toEqual([]);
 });
+// The files of an older call can still be there, because a look may be ended in the middle and numbers of processes come round
+// again. With noclobber, a file that is there cannot be opened for writing, whoever runs the test.
+test.each([
+  ["a file that is left over", "set -C", "0 new"], ["one that can neither be written nor removed", "set -C; rm() { return 1; }", "125 "], ["no place for the files", 'mailed="$at/none/mailed"', "125 "],
+])("a limit hands on what its own command says or fails without a word: %s", (_what, setup, said) => {
+  const at = folder(FILES), old = "Status: enabled/running";
+  const run = bash(["-c", `at='${at}'; . "$at/host-watch.sh"; mailed="$at/mailed"; echo '${old}' | tee "$mailed.$$.1" > "$mailed.$$.2"; ${setup}\nlimited 5 echo new > "$at/out" 2> "$at/err"; echo "$? $(cat "$at/out")"`]);
+  expect(run.out).toBe(`${said}\n`); expect(readFileSync(join(at, "err"), "utf8")).not.toContain(old);
+});
+test.each([
+  ["the firewall's state", `pve-firewall() { echo 'Status: enabled/running'; return 1; }`, "The firewall is off or warns"],
+  ...["iptables", "ip6tables", "ebtables"].map((tables) => [`the rules of ${tables}`, `${tables}-save() { cat "$at/saved/${tables}"; return 1; }`, "do not all reach"]),
+  ["whether a machine is off", `nft() { return 1; }\neval "$(declare -f qm | sed '1s/qm/real_qm/')"; qm() { real_qm "$@" && [ "$1" != status ]; }`, "is NOT off"],
+])("the right words of a command that failed do not count: %s", (_what, setup, said) => {
+  const run = play("host-watch.sh", "", WATCH + setup, WATCH_FILES);
+  expect(run.code).toBe(1); expect(run.calls.filter((c) => c.startsWith("qm stop"))).toEqual(STOPPED); expect(run.text("mail")).toContain(said);
+});
 test("a mail program that hangs ends the look, and its mail does not count as sent", () => {
   const run = play("host-watch.sh", "\nmain", `${WATCH}POOL_LIMIT=0; hangs=sendmail`, WATCH_FILES);
   expect(run).toMatchObject({ code: 1, calls: [] }); expect(rows(run.text("hung"))).toEqual(["hung", "hung"]);

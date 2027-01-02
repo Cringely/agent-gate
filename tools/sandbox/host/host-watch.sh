@@ -26,12 +26,15 @@ stop() { echo "STOP $*" >&2; exit 1; }
 
 # limited <seconds> <command...>: timeout, which also comes back when the command cannot be killed. One that asked the settings
 # folder cannot, while the service behind that folder has the question and does not answer. -k ends timeout itself then. What
-# the command says goes through two files, because the one left behind would keep a pipe open.
+# the command says goes through two files, because the one left behind would keep a pipe open. Files of an older call go first:
+# when the new ones cannot be made, the command does not run, and the old words would pass for its own. That ends with 125, as
+# an error of timeout itself does, because 1 is an answer of test and cmp.
 limited() {
   local out=$mailed.$BASHPID code=0 lines
+  rm -f "$out.1" "$out.2" || return 125
   timeout -k 1 "$@" > "$out.1" 2> "$out.2" || code=$?
-  mapfile lines < "$out.1" && printf '%s' "${lines[@]}"
-  mapfile lines < "$out.2" && printf '%s' "${lines[@]}" >&2
+  if mapfile lines < "$out.1"; then printf '%s' "${lines[@]}"; else code=125; fi
+  if mapfile lines < "$out.2"; then printf '%s' "${lines[@]}" >&2; else code=125; fi
   rm -f "$out.1" "$out.2"
   return "$code"
 }
@@ -106,9 +109,9 @@ bridge_is_closed() {
 
 # For half a minute, because a change to any machine on the host shows as "pending changes" for some seconds.
 firewall_runs() {
-  local try
+  local try got
   for try in 1 2 3; do
-    [ "$(limited 20 pve-firewall status 2>&1)" != "Status: enabled/running" ] || return 0
+    if got=$(limited 20 pve-firewall status 2>&1) && [ "$got" = "Status: enabled/running" ]; then return 0; fi
     sleep 10
   done
   return 1
@@ -120,9 +123,10 @@ firewall_runs() {
 # in front of Proxmox's own rule lets everything past it. That can only happen in this chain: an accept in another table,
 # or in one of nft's, ends nothing but that table.
 filter_applies() {
-  local files=("$firewall/cluster.fw") tables
+  local files=("$firewall/cluster.fw") tables got
   for tables in iptables ip6tables ebtables; do
-    [ "$(limited 20 "$tables-save" 2> /dev/null | awk '/^\*/ { table = $1 } table == "*filter" && $1 " " $2 == "-A FORWARD" && !n++')" = "-A FORWARD -j PVEFW-FORWARD" ] || return 1
+    got=$(limited 20 "$tables-save" 2> /dev/null | awk '/^\*/ { table = $1 } table == "*filter" && $1 " " $2 == "-A FORWARD" && !n++') &&
+      [ "$got" = "-A FORWARD -j PVEFW-FORWARD" ] || return 1
   done
   limited 20 test -e "$host_firewall"
   case $? in 0) files+=("$host_firewall") ;; 1) ;; *) return 1 ;; esac   # anything else is no answer, and not a missing file
@@ -222,13 +226,13 @@ is_other() {
 # starting holds back the stop and still reads as stopped. Without a limit of its own, Proxmox waits a minute before it
 # kills a machine that does not end. What it leaves alone is named in "others".
 switch_off() {
-  local id role=gateway off=0
+  local id role=gateway off=0 got
   others=""
   for id in "$GATEWAY_ID" "$WORKER_ID"; do
     [ "$id" = "$GATEWAY_ID" ] || role=worker
     if is_other "$id"; then others+=" The machine with the number of the $role is not the sandbox's, so it was left as it is. Look at the number in host.env."; continue; fi
     limited 60 qm stop "$id" --skiplock 1 --timeout 20 > /dev/null 2>&1 || off=1
-    [ "$(limited 20 qm status "$id" 2> /dev/null)" = "status: stopped" ] || off=1
+    got=$(limited 20 qm status "$id" 2> /dev/null) && [ "$got" = "status: stopped" ] || off=1
   done
   return "$off"
 }
@@ -338,7 +342,8 @@ timer_off() {
   local end=$((SECONDS + 700)) said=""
   if [ ! -e "$units/sandbox-watch.timer" ] && ! watch_runs; then echo "OK there is no timer"; return; fi
   systemctl disable --quiet --now sandbox-watch.timer || stop "the timer did not stop"
-  # One that found something wrong ends as "failed". Any other word, or none, does not show an end.
+  # One that found something wrong ends as "failed". Any other word, or none, does not show an end. Only the word counts here,
+  # because systemctl says both of these with an exit code of its own that is not 0.
   while :; do
     case "$(limited 20 systemctl is-active sandbox-watch.service 2> /dev/null)" in inactive | failed) break ;; esac
     [ "$SECONDS" -lt "$end" ] || stop "the timer is off, but a look did not end. See whether both machines are off"

@@ -721,6 +721,9 @@ The design is `docs/superpowers/specs/2026-12-22-agent-sandbox-design.md` in age
 
 - Choice: the commands of the watch run through `limited`, which ends `timeout` itself when the command does not end, and passes the output through a file in `/run`.
 - Why: a process that asked `/etc/pve` cannot be killed while the service behind it has the question and does not answer. `timeout` waits for it, and so does a pipe that it holds. With a limit alone the look stood still on a folder made for this, and no mail went out.
+- Choice: `limited` removes the files of an older call first and ends with 125 when it cannot remove, write or read them. Before, a command that did not run because its file could not be opened handed on the words of an older one, and ended with 1, which `test -e` also says for a file that is missing.
+- Choice: the firewall's state, the first rule of each table and the state of a machine count only when their command ended well.
+- Rejected: a new folder for each call, because it needs one more command that can fail and has to be cleaned up as well.
 - Rejected: a limit for the whole look and a second unit that mails, because the first check that hangs would then keep the others from being made.
 - Accepted: the process stays behind until the folder answers, and systemd waits some time for it after the look. The stop of the machines reads the same folder and can fail. The mail says so then.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
