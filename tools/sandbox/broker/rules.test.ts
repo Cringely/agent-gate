@@ -53,6 +53,7 @@ test.each([
   ["an encoded body", () => code(send(good(), { headers: { "content-encoding": "gzip" } })), "header"],
   ["an unknown beta beside a known one", () => code(send(good(), { headers: { "anthropic-beta": `${RULES.betas[0]},files-api-2025-04-14` } })), "beta"],
   ["the broker's own OAuth beta, sent by the worker", () => code(send(good(), { headers: { "anthropic-beta": RULES.oauthBeta } })), "beta"],
+  ["the beta that lets the provider pick another model", () => code(send(good(), { headers: { "anthropic-beta": "server-side-fallback-2026-06-01" } })), "beta"],
   ["a body over the limit", () => code(send(good(), { rules: { ...RULES, maxBodyBytes: 10 } })), "body-size"],
   ["a body that is not UTF-8", () => {
     const raw = new TextEncoder().encode(JSON.stringify(good())); raw[raw.indexOf("~".charCodeAt(0))] = 255;
@@ -64,9 +65,12 @@ test.each([
   ["a repeated key", () => code(send(null, { raw: `{"tools":[{"type":"web_search_20250305"}],${JSON.stringify(good()).slice(1)}` })), "json"],
   ["mcp servers", () => change((b) => { b.mcp_servers = []; }), "field"],
   ["a container", () => change((b) => { b.container = "c"; }), "field"],
+  ["other models for the provider to fall back to", () => change((b) => { b.fallbacks = [{ model: MODEL }]; }), "field"],
+  ["the token of a fallback credit, which Claude Code never sent", () => change((b) => { b.fallback_credit_token = "t"; }), "field"],
   ["an unknown name inside thinking", () => change((b) => { b.thinking = { type: "adaptive", extra: 1 }; }), "field"],
   ["thinking that is not an object", () => change((b) => { b.thinking = ["adaptive"]; }), "field"],
   ["an unknown name inside cache_control", () => change((b) => { b.system[0].cache_control.extra = 1; }), "block"],
+  ["an unknown name inside a tool call's cache_control", () => block({ ...USE, cache_control: { type: "ephemeral", extra: 1 } }), "block"],
   ["a cache_control on a tool", () => change((b) => { b.tools[0].cache_control = { type: "ephemeral" }; }), "tool"],
   ["an unknown name inside a tool's cache_control, once tools may carry one", () => {
     const body = good(); body.tools[0].cache_control = { extra: 1 };
@@ -150,8 +154,9 @@ test("what the provider's docs allow in these fields passes", () => {
   ]) expect(change(fill)).toBe("ok");
 });
 
-// Every field and every kind of value in the 93 requests of real Claude Code that were held against these rules, see "What the
-// capture showed" in the README. All values are made up.
+// Every field and every kind of value in the requests of real Claude Code that were held against these rules, see "What the
+// capture showed" in the README. All values are made up. The mark on a tool call and the last beta value come with the request
+// for a summary of a long conversation, and the beta value also after a stopped answer.
 test("a request with the fields and the kinds of values that Claude Code sends passes", () => {
   const ephemeral = { type: "ephemeral" };
   const body = {
@@ -163,7 +168,7 @@ test("a request with the fields and the kinds of values that Claude Code sends p
       { role: "system", content: "s" },
       { role: "assistant", content: [
         { type: "thinking", thinking: "t", signature: "s" }, { type: "redacted_thinking", data: "d" }, { type: "text", text: "t", citations: null },
-        { type: "tool_use", id: "a", name: "Read", input: { a: "x", b: 1, c: [null, true] } }, { type: "tool_use", id: "b", name: "Read", input: {} },
+        { type: "tool_use", id: "a", name: "Read", input: { a: "x", b: 1, c: [null, true] } }, { type: "tool_use", id: "b", name: "Read", input: {}, cache_control: ephemeral },
       ] },
       { role: "user", content: [
         { type: "tool_result", tool_use_id: "a", content: "t", is_error: true },
@@ -172,7 +177,7 @@ test("a request with the fields and the kinds of values that Claude Code sends p
       { role: "user", content: [{ type: "tool_result", tool_use_id: "c", content: [{ type: "text", text: "t" }] }] },
     ],
   };
-  expect(code(send(body, { headers: { ...Object.fromEntries(shape.headers.map((name) => [name, "v"])), "anthropic-beta": RULES.betas.join(",") } }))).toBe("ok");
+  expect(code(send(body, { headers: { ...Object.fromEntries(shape.headers.map((name) => [name, "v"])), "anthropic-beta": "claude-code-20250219,interleaved-thinking-2025-05-14,effort-2025-11-24,fallback-credit-2026-06-01" } }))).toBe("ok");
 });
 
 // The tool's input as text, because JSON.stringify would write an escaped key plain.
@@ -240,8 +245,9 @@ test("everything the pinned Claude Code was seen to send is allowed", () => {
   for (const [type, fields] of Object.entries(shape.sources)) for (const f of fields as string[]) expect(RULES.sources[type]).toContain(f);
 });
 
-// The scripted answers of the capture could not cause these. They were read in the provider's docs and are not
-// confirmed by a capture. A name that is neither captured nor listed here does not belong in rules.json.
+// The scripted answers of the capture could not cause these, so they are not in shape.json. They were read in the provider's docs.
+// Changed copies of the capture server have drawn the beta value and the cache_control of a tool call from real Claude Code since.
+// A name that is neither captured nor listed here does not belong in rules.json.
 test("the names on the lists that no capture showed are exactly these", () => {
   const unseen = (allowed: string[], seen: string[] = []) => allowed.filter((name) => !seen.includes(name));
   const unseenEach = (allowed: Record<string, string[]>, seen: Record<string, string[]>) =>
@@ -257,14 +263,14 @@ test("the names on the lists that no capture showed are exactly these", () => {
     blocks: unseenEach(RULES.blocks, shape.blocks), sources: unseenEach(RULES.sources, shape.sources),
   }).toEqual({
     endpoints: ["POST /v1/messages/count_tokens?beta=true"],
-    headers: ["x-claude-code-parent-agent-id"], betas: [], bodyFields: [], models: [], inner: {}, messageFields: [],
+    headers: ["x-claude-code-parent-agent-id"], betas: ["fallback-credit-2026-06-01"], bodyFields: [], models: [], inner: {}, messageFields: [],
     // The docs' name for a tool the client runs. Leaving the type out, as Claude Code does, means the same.
     toolTypes: ["custom"], toolFields: ["type"],
     blocks: {
       text: ["citations"],
       thinking: ["type", "thinking", "signature"],
       redacted_thinking: ["type", "data"],
-      tool_use: ["caller"],
+      tool_use: ["caller", "cache_control"],
     },
     // No block on the lists can carry a source.
     sources: { base64: ["type", "media_type", "data"], text: ["type", "media_type", "data"], content: ["type", "content"] },

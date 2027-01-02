@@ -24,7 +24,7 @@
     "x-stainless-package-version": "pass", "x-stainless-retry-count": "pass", "x-stainless-runtime": "pass",
     "x-stainless-runtime-version": "pass", "x-stainless-timeout": "pass"
   },
-  "betas": ["claude-code-20250219", "effort-2025-11-24", "interleaved-thinking-2025-05-14"],
+  "betas": ["claude-code-20250219", "effort-2025-11-24", "interleaved-thinking-2025-05-14", "fallback-credit-2026-06-01"],
   "oauthBeta": "oauth-2025-04-20",
   "bodyFields": ["model", "max_tokens", "messages", "system", "tools", "stream", "thinking", "output_config", "metadata"],
   "inner": {
@@ -40,7 +40,7 @@
     "text": ["type", "text", "cache_control", "citations"],
     "thinking": ["type", "thinking", "signature"],
     "redacted_thinking": ["type", "data"],
-    "tool_use": ["type", "id", "name", "input", "caller"],
+    "tool_use": ["type", "id", "name", "input", "caller", "cache_control"],
     "tool_result": ["type", "tool_use_id", "content", "is_error", "cache_control"]
   },
   "sources": {

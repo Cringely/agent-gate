@@ -728,3 +728,15 @@ The design is `docs/superpowers/specs/2026-12-22-agent-sandbox-design.md` in age
 - Rejected: a limit for the whole look and a second unit that mails, because the first check that hangs would then keep the others from being made.
 - Accepted: the process stays behind until the folder answers, and systemd waits some time for it after the look. The stop of the machines reads the same folder and can fail. The mail says so then.
 - Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2027-01-02: what a long conversation and a stopped answer need (agent-harness-core #236)
+
+- Choice: `cache_control` on a `tool_use` block and the beta value `fallback-credit-2026-06-01` are on the broker's lists. Without them it refused the request with which Claude Code compacts a long conversation, and every request of Opus and Sonnet after an answer that the provider's safety check stopped. A run could end with exit code 1 for either.
+- Why it is safe: the provider's page on prompt caching allows the first. By its pages on fallback credit the second only adds fields to a stopped answer, one of them a token, and a retry that sends the token back is billed with less. So a credit can make the real bill smaller than the broker's count and never larger. The pages name no effect on tools or on where data goes, and the request still names the model.
+- Choice: the field `fallback_credit_token` stays refused, because Claude Code 2.1.358 never sent it. Tried were stopped answers with a token, with `null` and without the field, empty ones and ones with some text, a second stop with the move to an older model, and a stopped summary.
+- Rejected: automatic compaction switched off in `claude.env`. A run whose conversation no longer fits would then end, and a stopped answer would still end one.
+- Rejected: the newer beta value `fallback-credit-2026-07-01`, the values for a fallback on the provider's side and the field `fallbacks`. Claude Code sent none of them, and with the last one the provider would pick another model.
+- Rejected: the older models that Claude Code asks for after two stopped answers in a row. They have prices of their own and nobody has asked for them. Such a run ends with exit code 1.
+- Measured: 24 runs and 107 requests of real Claude Code on three models, against a local stand-in with the real rules. Only the two requests for an older model were refused.
+- Not proven: what the real provider does with these requests.
+- Drafted by: worker agent. Decided by: coordinator, as a reversible default the operator may overturn.
