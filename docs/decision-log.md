@@ -707,3 +707,20 @@ The design is `docs/superpowers/specs/2026-12-22-agent-sandbox-design.md` in age
 - Choice: `publish` also looks for a `.netrc` or `_netrc` in the folder that `HOMEDRIVE` and `HOMEPATH` name. In a trial without `HOME`, Git for Windows took that folder before the user's own.
 - Rejected: a `HOME` of the runner's choosing for the push, because it changes what the `pre-push` hook gets, and the look for the file has to stay anyway.
 - Drafted by: worker agent. Decided by: coordinator for the README and the folder, worker agent within the coordinator's brief for the rest, as reversible defaults the operator may overturn.
+
+## 2027-01-02: what a hostile worker can leave on the host (agent-harness-core #236)
+
+- Choice: a second table, of the family `arp`, drops what ARP brings in for the host from the sandbox bridge, the sandbox cards and their firewall bridges. Before, each question with a made-up sender left an entry in the neighbor table, which the whole host shares.
+- Choice: both tables name the cards too and not only the bridges. A bridge hands a frame for the address 01:80:c2:00:00:0e to the host as if it had come in over the card. With the bridges alone such a question still left its entry, and a ping of this kind reached the host's own IP.
+- Choice: `bridge-ageing 0` on the sandbox bridge, so it remembers no sender. Proxmox's code copies the value to each firewall bridge that leads there, and the watch looks at it on every running card. Made-up senders were remembered without a limit before.
+- Rejected: a table of the family `bridge` that lets a card use only a few senders. Such a set fills up in a hostile run and would have to empty again before the next one. By the kernel's code a frame for the address above is remembered without passing that table.
+- Accepted: a bridge without that memory sends every frame to all its ports. Here each has two. By its code the kernel also cleans up such a bridge every 10 milliseconds, over a handful of entries. The gateway's home card keeps what the home bridge does, because changing that bridge would touch the home network.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
+
+## 2027-01-02: a settings folder that hangs (agent-harness-core #236)
+
+- Choice: the commands of the watch run through `limited`, which ends `timeout` itself when the command does not end, and passes the output through a file in `/run`.
+- Why: a process that asked `/etc/pve` cannot be killed while the service behind it has the question and does not answer. `timeout` waits for it, and so does a pipe that it holds. With a limit alone the look stood still on a folder made for this, and no mail went out.
+- Rejected: a limit for the whole look and a second unit that mails, because the first check that hangs would then keep the others from being made.
+- Accepted: the process stays behind until the folder answers, and systemd waits some time for it after the look. The stop of the machines reads the same folder and can fail. The mail says so then.
+- Drafted by: worker agent. Decided by: worker agent within the coordinator's brief, as a reversible default the operator may overturn.
