@@ -35,7 +35,7 @@ export class Lease {
   // would take the counters below zero and so widen the budget.
   #running = new Set<Ticket>();
   #streak = 0;
-  // Requests that the client left before any usage was seen. They are charged by a guess, so only their number limits how
+  // Requests that the client left before the provider's input count came. They are charged by a guess, so only their number limits how
   // far the guesses can be off together. A request that works does not set it back.
   #left = 0;
   constructor(private readonly now: () => number = () => performance.now(), private readonly note: (line: Omit<LeaseLine, "at">) => void = () => {}) {}

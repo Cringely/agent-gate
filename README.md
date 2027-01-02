@@ -2,7 +2,7 @@
 
 Tools that stand between an AI coding agent and the things it can change.
 
-**Status:** the sandbox is built and has done complete runs on real machines with a real model, up to a collected and accepted result. It has not published a real pull request yet.
+**Status:** the sandbox is built and has done one complete run on real machines with a real model, up to a collected and accepted result. It has not published a real pull request yet.
 
 | Part | What it is for | State |
 |---|---|---|
